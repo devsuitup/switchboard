@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const { isDeepStrictEqual } = require('node:util');
 const { readSubagentMeta, classifyUserText, workflowRunDirectories } = require('./read-session-file');
 const { classifyTranscriptPath } = require('./subagent-attribution');
 const { scanContinuationIndex } = require('./session-continuations');
@@ -504,13 +505,13 @@ function readSignalsFromDisk(filePath, length) {
     let hasSnapshots = false;
     let cleared = false;
     let hasTurn = false;
+    let firstTurn = null;
     for (const line of lines) {
       const entry = JSON.parse(line);
       // Skip snapshot lines — they carry no fork/session signals
       if (entry.type === 'file-history-snapshot') { hasSnapshots = true; continue; }
       if (entry.forkedFrom) forkedFrom = entry.forkedFrom.sessionId;
       if (entry.slug && !slug) slug = entry.slug;
-      // --fork-session copies messages with original sessionId
       if (entry.sessionId && !parentSessionId) parentSessionId = entry.sessionId;
       if (entry.type === 'user') {
         const text = typeof entry.message?.content === 'string' ? entry.message.content : '';
@@ -520,11 +521,15 @@ function readSignalsFromDisk(filePath, length) {
         cleared = kind.kind === 'command' && isClearCommand(kind.text);
       }
       // Stop after finding a user or assistant message
-      if (entry.type === 'user' || entry.type === 'assistant') { hasTurn = true; break; }
+      if (entry.type === 'user' || entry.type === 'assistant') {
+        hasTurn = true;
+        firstTurn = { uuid: entry.uuid, type: entry.type, message: entry.message };
+        break;
+      }
     }
-    return { forkedFrom, slug, parentSessionId, hasSnapshots, cleared, hasTurn };
+    return { forkedFrom, slug, parentSessionId, hasSnapshots, cleared, hasTurn, firstTurn };
   } catch {
-    return { forkedFrom: null, slug: null, parentSessionId: null, hasSnapshots: false, cleared: false, hasTurn: false };
+    return { forkedFrom: null, slug: null, parentSessionId: null, hasSnapshots: false, cleared: false, hasTurn: false, firstTurn: null };
   }
 }
 
@@ -823,6 +828,12 @@ function detectSessionTransitions(folder) {
         matched = true;
       }
       const awaitingFork = Boolean(session.forkFrom && !session.realSessionId);
+      if (!matched && awaitingFork && newId !== session.forkFrom && newId !== sessionId
+        && typeof signals.firstTurn?.uuid === 'string' && signals.firstTurn.uuid && signals.firstTurn.message) {
+        const source = readNewSessionSignals(path.join(folderPath, session.forkFrom + '.jsonl')).firstTurn;
+        matched = !!source && source.uuid === signals.firstTurn.uuid && source.type === signals.firstTurn.type
+          && isDeepStrictEqual(source.message, signals.firstTurn.message);
+      }
       let pendingOwner = false;
       // see .ai/contexts/cli-session-state.md ("Owner of a /clear transcript")
       if (!matched && awaitingFork && signals.hasSnapshots && !signals.hasTurn) {

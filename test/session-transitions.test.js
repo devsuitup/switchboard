@@ -1461,3 +1461,83 @@ test('a held header-only file is read again only when it changes', () => {
     cleanup(tmp);
   }
 });
+
+const fork302 = fs.readFileSync(path.join(__dirname, 'fixtures/fork-2.1.302.jsonl'), 'utf8');
+
+function fork302Fixture(tmp, extra = {}) {
+  const folder = 'fork-302-project';
+  const dir = path.join(tmp, folder);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'source-id.jsonl'), fork302.replaceAll('fork-302', 'source-id'));
+  const h = setupForkDetection(tmp, extra);
+  const session = makePtySession(folder, {
+    forkFrom: 'source-id', knownJsonlFiles: new Set(['source-id.jsonl']), pty: { pid: 9 },
+  });
+  h.activeSessions.set('temp-id', session);
+  return { ...h, folder, dir, session };
+}
+
+function assertFork302(h) {
+  assert.equal(h.activeSessions.get('fork-302'), h.session, 'CLI 2.1.302 fork must replace the temporary tab key');
+  assert.equal(h.activeSessions.has('temp-id'), false);
+  assert.equal(h.session.realSessionId, 'fork-302');
+  assert.deepEqual(h.events.filter(e => e.channel === 'session-forked').map(e => e.args),
+    [['temp-id', 'fork-302', 'fork']], 'the existing renderer re-key event must be emitted once');
+}
+
+test('fork detection: CLI 2.1.302 custom-title first, new sessionId everywhere, no forkedFrom', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const entries = fork302.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(entries[0].type, 'custom-title');
+    assert.ok(entries.every(e => !e.sessionId || e.sessionId === 'fork-302'));
+    assert.ok(entries.every(e => !Object.hasOwn(e, 'forkedFrom')));
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+    fs.writeFileSync(path.join(h.dir, 'later-fork.jsonl'), fork302.replaceAll('fork-302', 'later-fork'));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+for (const difference of ['uuid', 'message', 'missing-uuid']) {
+  test('fork detection: concurrent session differing in ' + difference + ' is not the CLI 2.1.302 fork', () => {
+    const tmp = mkTmp();
+    try {
+      const h = fork302Fixture(tmp);
+      const unrelated = fork302.trim().split('\n').map(line => {
+        const entry = JSON.parse(line);
+        if (entry.sessionId) entry.sessionId = 'a-unrelated';
+        if (entry.type === 'user') {
+          if (difference === 'uuid') entry.uuid = '33333333-3333-4333-8333-333333333333';
+          if (difference === 'missing-uuid') delete entry.uuid;
+          if (difference === 'message') entry.message.content = 'A different conversation';
+        }
+        return JSON.stringify(entry);
+      }).join('\n') + '\n';
+      fs.writeFileSync(path.join(h.dir, 'a-unrelated.jsonl'), unrelated);
+      fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assert.equal(h.activeSessions.has('a-unrelated'), false, 'an unrelated concurrent transcript must not steal the tab');
+      assertFork302(h);
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork detection: a CLI 2.1.302 title-only write remains eligible when copied messages arrive', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const firstLineEnd = fork302.indexOf('\n') + 1;
+    const file = path.join(h.dir, 'fork-302.jsonl');
+    fs.writeFileSync(file, fork302.slice(0, firstLineEnd));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.has('temp-id'), true);
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false);
+    fs.appendFileSync(file, fork302.slice(firstLineEnd));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
