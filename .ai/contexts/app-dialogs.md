@@ -531,13 +531,15 @@ diff's Escape listener consumes only a return that already succeeded.
 
 Destructive confirmations and the live-elsewhere warning (through `appConfirm`)
 focus Cancel; the continuation chooser focuses Open; lookup-failure and
-unknown-target questions focus Open as it was. For a session live elsewhere,
-including a background session without a job id, an automatic open gets no
-notice from `guardResume`: it only reports the part through `onBlocked` and
-returns `false`. The caller owns what follows: working-set restore and reload
+unknown-target questions focus Open as it was. An automatic open the guard
+blocks gets no notice from `guardResume`: it reports the part through
+`onBlocked` and returns `false`. It blocks a session live elsewhere unless the
+caller passed `allowBgAttach` and the session is a background one; a background
+session with a job id then attaches (`{attach, cwd}`), one without a job id is
+still blocked. The caller owns what follows: working-set restore and reload
 recovery collect those parts and show them in the `Restore:batch` error notice
 (`showLiveElsewhereNotice`); a trigger-file open fails its trigger with
-`session live elsewhere`; a caller without `onBlocked` gets only `false`. An interactive open of a background session without
+`session live elsewhere`; a caller without `onBlocked` gets only `false` for a blocked open. An interactive open of a background session without
 a job id gets the guard's own error notice. `guardResume` defaults `notify` to `showAppNotice` in the renderer and requires
 an injected adapter elsewhere.
 
