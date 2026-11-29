@@ -259,7 +259,7 @@ Two orderings follow from that, and both are handled:
 | Channel | Direction | Carries |
 |---|---|---|
 | `get-activity-reporting-state` | invoke | `{enabled, destination, url, reachable, buckets}`. `reachable` is probed at the call while reporting is on, and `null` while it is off — nothing is contacted then, so there is no answer to give. |
-| `set-activity-reporting-enabled` | invoke | a boolean; persists `global.activityReporting`, returns the state. |
+| `set-activity-reporting-enabled` | invoke | a boolean; persists `global.activityReporting`, returns the state. The reporter switches only after the save resolved (`setReportingEnabled`): a failed save rejects the call with the reporter unchanged, so the panel's reverted checkbox matches what main reports and what the next launch reads. |
 | `activity-focus` | send | `{sessionId, name, project}` or `null`. Main takes a missing, empty or non-string id, or one over 200 characters, as no focus, and bounds `name` to 200 and `project` to 1024 characters before anything is forwarded. |
 | `activity-titles` | send | `[{sessionId, name}]` — every open session's title, `''` for none. Main keeps at most 500 entries, drops any whose id is missing, non-string or over 200 characters or whose name is not a string, and bounds `name` to 200 characters. |
 

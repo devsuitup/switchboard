@@ -8,7 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createActivityWatchReporter, KEEPALIVE_MS, PULSETIME_SECONDS, CHECKPOINT_MS } = require('../src/main/integrations/activitywatch/activitywatch-reporter');
+const { createActivityWatchReporter, setReportingEnabled, KEEPALIVE_MS, PULSETIME_SECONDS, CHECKPOINT_MS } = require('../src/main/integrations/activitywatch/activitywatch-reporter');
 
 // `events` is what the server holds, not what was sent: upsertSpan is modelled
 // the way aw-server behaves — an event found by start time and match value is
@@ -811,4 +811,39 @@ test('turning reporting on and off switches the client with it', () => {
   reporter.setEnabled(true);
   reporter.setEnabled(false);
   assert.deepEqual(states, [true, false]);
+});
+
+// --- The Settings toggle ---
+
+test('GIVEN the save of the toggle fails WHEN reporting is turned on THEN the reporter stays off and the call rejects', async () => {
+  const h = harness();
+  h.reporter.sessionStarted(A);
+  const logged = [];
+  const save = async () => { throw new Error('disk full'); };
+  await assert.rejects(
+    setReportingEnabled({ reporter: h.reporter, save, log: { info: (m) => logged.push(m) } }, true),
+    /disk full/,
+  );
+  assert.equal(h.reporter.enabled, false, 'the reporter is still in the saved state');
+  assert.equal(h.events.length, 0, 'and nothing was written for the state that was not saved');
+  assert.deepEqual(logged, []);
+});
+
+test('GIVEN the save of the toggle fails WHEN reporting is turned off THEN the reporter keeps reporting', async () => {
+  const h = harness();
+  h.reporter.setEnabled(true);
+  const save = async () => { throw new Error('disk full'); };
+  await assert.rejects(setReportingEnabled({ reporter: h.reporter, save, log: { info() {} } }, false), /disk full/);
+  assert.equal(h.reporter.enabled, true);
+});
+
+test('GIVEN the save succeeds WHEN the toggle is set THEN the value is saved before the reporter switches', async () => {
+  const h = harness();
+  const order = [];
+  const save = async (on) => { order.push(['save', on, h.reporter.enabled]); };
+  const logged = [];
+  await setReportingEnabled({ reporter: h.reporter, save, log: { info: (m) => logged.push(m) } }, 1);
+  assert.deepEqual(order, [['save', true, false]], 'saved as a boolean, while the reporter was still off');
+  assert.equal(h.reporter.enabled, true);
+  assert.deepEqual(logged, ['[activitywatch] reporting enabled from the UI']);
 });
