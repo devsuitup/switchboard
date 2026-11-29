@@ -99,8 +99,9 @@ replays nor clears it, and closing its parked tab drops only that tab's.
 The bridge sends each openDiff answer when its pending entry resolves, not in
 a later continuation, so `shutdownMcpServer` resolves every pending diff before
 it closes the WebSocket, while an answer can still go out. `sendResult` sends
-only on an open WebSocket: a proposal still pending after the CLI disconnected
-is resolved at shutdown with nothing sent.
+only on an open WebSocket: a proposal still pending while the CLI is
+disconnected at shutdown is resolved with nothing sent; a CLI that reconnected
+gets its answer on the new connection.
 
 Shell keeps its own lifecycle. Only Diff sets the generic
 `#tool-bar [data-badge]` hook (a Shell badge is #505).
