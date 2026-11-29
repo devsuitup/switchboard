@@ -53,8 +53,7 @@ jobs:
       - name: Install dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
 
-      - name: Report unused files, exports and dependencies
-        continue-on-error: true
+      - name: Check for unused files, exports and dependencies
         shell: bash
         run: npx --no-install knip --no-progress --reporter markdown | tee -a "$GITHUB_STEP_SUMMARY"
 

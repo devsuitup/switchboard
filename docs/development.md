@@ -117,9 +117,8 @@ modifies must be 80 % covered (`diff-cover`), `main.js`, `preload.js`, the MCP
 bridge, `claude-auth.js`, `public/app.js`, `public/terminal-manager.js`, the
 CodeMirror and Mermaid files, workers, scripts, tests and `e2e/` excepted. The
 same workflow runs the [changelog check](changelog.md#the-ci-check) on pull
-requests and the [end-to-end journeys](e2e.md). Its `deadcode` job prints the
-[dead-code report](#dead-code-report); knip's findings and errors never fail it,
-though a failed install does.
+requests and the [end-to-end journeys](e2e.md). Its `deadcode` job runs the
+[dead-code check](#dead-code-report) and fails on any finding knip reports.
 
 ### Dead-code report
 
@@ -127,8 +126,10 @@ though a failed install does.
 `devDependencies`, with `npx --no-install`: it uses the locked copy in
 `node_modules` and never downloads another. Run `task install` first after
 pulling the change that adds it. Arguments after `--` go to knip, for example
-`task deadcode -- --production`. knip exits non-zero when it reports anything;
-the report is information, not a gate, and no other task depends on it.
+`task deadcode -- --production`. knip exits non-zero when it reports anything.
+No other task depends on it, but the CI `deadcode` job fails on the same
+report, so a pull request that adds an unused file, export or dependency goes
+red.
 
 `knip.json` declares what is analysed:
 
@@ -158,10 +159,34 @@ listing them: `css-tree` through jsdom's own resolution path, and
 `app-builder-lib` and `builder-util` for electron-builder's macro helpers in
 `test/build-workflow.test.js`.
 
-Known false positive: knip does not follow CommonJS namespace access. An export
+Known false positives: knip does not follow CommonJS namespace access. An export
 read as `const ns = require('./x'); ns.name()`, destructured later from `ns`, or
-re-exported with `module.exports = { ...ns }` is reported unused. Check every
-reported export for that pattern before removing it.
+re-exported with `module.exports = { ...ns }` (as `test/fixtures/trigger-watcher.cjs`
+does) is reported unused. So is an export a test reaches by loading the module's
+source into a VM context, and one the module reads back through
+`module.exports.name`. Check every reported export for these patterns before
+removing it.
+
+The exports reached only that way are listed one by one in
+`scripts/knip-preprocessor.js`, which `knip.json` names as its `preprocessor`.
+knip hands it the report before printing it and computes its exit code from
+the counters it returns. Each entry of `ALLOWED_UNUSED_EXPORTS` is one file, one
+export and a reason: `namespace` (namespace access in app code),
+`test-namespace` (namespace access or destructuring in a test),
+`fixture-spread` (re-exported by spread from a test fixture), `source-loaded`
+(a test loads the module's source) or `self-read` (the module reads
+`module.exports.name` itself). The preprocessor drops exactly those pairs and
+decrements the counters, so any other unused export, in the same file or not,
+still fails knip. An entry knip no longer reports makes it fail with that pair
+named: remove the entry with the export, or when its last reader goes.
+
+To handle a new false positive, add one entry with its file, export and
+reason, and give in the pull request the line that reads the export. Never use
+a file-wide `ignoreIssues`, a glob or a global switch such as
+`ignoreExportsUsedInFile`; `test/deadcode-report.test.js` refuses them, and
+neither `task deadcode` nor the CI step passes `--preprocessor`, which would
+replace the configured one. Arguments after `--` reach knip unchanged, so
+`task deadcode -- --preprocessor …` drops the allow-list for that run.
 
 ## Running from source next to an installed copy
 

@@ -101,7 +101,7 @@ tasks:
       - node scripts/check-docs.js --validate
 
   deadcode:
-    desc: "Report unused files, exports and dependencies with knip (report only; see docs/development.md)"
+    desc: "Check for unused files, exports and dependencies with knip (CI fails on any finding; see docs/development.md)"
     cmds:
       - npx --no-install knip {{.CLI_ARGS}}
 

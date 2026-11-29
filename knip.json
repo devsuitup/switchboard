@@ -28,5 +28,6 @@
     "css-tree",
     "app-builder-lib",
     "builder-util"
-  ]
+  ],
+  "preprocessor": "./scripts/knip-preprocessor.js"
 }
