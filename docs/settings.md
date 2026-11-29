@@ -187,7 +187,12 @@ project has been indexed. See [Remote hosts](remote-hosts.md).
 |---|---|---|---|
 | Send session activity to ActivityWatch | `activityReporting` | off | *Live.* Reports session time to a local ActivityWatch — see [ActivityWatch](activitywatch.md) |
 
-The **What is sent** explanation expands when selected.
+The **What is sent** explanation expands when selected. It names the two
+buckets: your attention, which stops while Settings, Agent Files, Stats, the
+Agents view or another full-page view replaces the terminals; and what ran,
+every Claude or Codex session Switchboard opens in a terminal on this machine
+and the scheduled runs it starts, without remote sessions or other background
+jobs not open in a terminal. See [ActivityWatch](activitywatch.md#two-buckets).
 
 ### Archived
 
