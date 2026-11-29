@@ -1,4 +1,5 @@
 ---
+verified: e52cc6ec 2026-11-29
 covers:
   - "public/grid-view.js"
   - "public/jsonl-viewer.js"

@@ -1,4 +1,5 @@
 ---
+verified: a024e9ef 2026-11-29
 covers:
   - "public/setting-defaults.js"
   - "public/style.css"

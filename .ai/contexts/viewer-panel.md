@@ -1,4 +1,5 @@
 ---
+verified: 8d7792bc 2026-11-29
 covers:
   - "file-lists-worker-client.js"
   - "file-lists.js"

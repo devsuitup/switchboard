@@ -1,4 +1,5 @@
 ---
+verified: 9df983e1 2026-11-29
 covers:
   - "public/terminal-path-links.js"
   - "src/main/terminals/terminal-path-target.js"

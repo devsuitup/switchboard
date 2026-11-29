@@ -1,4 +1,5 @@
 ---
+verified: 2217ee18 2026-11-29
 covers:
   - "src/main/shared/normalize-project-path.js"
   - "public/schedules-view.js"

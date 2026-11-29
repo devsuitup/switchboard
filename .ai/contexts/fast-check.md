@@ -2,8 +2,7 @@
 covers:
   - ".husky/pre-commit"
   - "Taskfile.yaml"
-  - "scripts/check-doc-refs.js"
-  - "scripts/check-docs.js"
+  - "scripts/*doc*.js"
   - "scripts/check-fast.js"
   - "scripts/run-tests.js"
 ---
@@ -79,3 +78,31 @@ The hub owner sets are deliberately narrow:
 
 The PR template and checker accept `- no docs: <reason>` on its own line with
 the exact `no-docs` label. Replace the placeholder with a nonempty reason.
+
+## Documentation verification stamps
+
+Coverage front matter accepts `covers` and an optional `verified` string:
+`verified: a024e9ef 2026-11-29`. The SHA is 7–40 hexadecimal characters, followed
+by one space and a date in YYYY-MM-DD form. The checker validates the shape,
+without resolving the SHA, so shallow CI checkouts can validate docs. Other keys
+remain errors. Adding or moving a stamp never satisfies the PR gate's body-change
+requirement.
+
+`node scripts/doc-staleness.js` reports tracked coverage docs from the working
+tree, using the exported `coverageMap` and `isCoverageDoc` from
+`scripts/check-docs.js`. The coverage map also returns each doc's optional stamp.
+The report matches the same coverage patterns against the current tracked-file
+list, then passes the matching paths as literal Git pathspecs to
+`git rev-list --count <verified-sha>..HEAD -- <paths>`. Each commit counts once
+even if it changes several covered files or patterns overlap. Empty coverage
+counts zero; deleted files absent from the current tracked list are not counted.
+Uncommitted code changes are outside the commit count.
+
+Unstamped docs and unresolved commit SHAs rank first, labelled `unstamped` and
+`unknown sha`, with an unknown count rather than zero. Remaining docs sort by
+descending count; ties sort by doc path. `--json` emits rows with `doc`, `stamp`,
+`status` and `commitsSince` (null for unknown counts); `--limit N` selects the
+first N rows, and `--repo-root <dir>` selects a checkout (default: current
+directory). Staleness exits zero; invalid arguments, malformed metadata and
+Git failures exit nonzero. The report is advisory and does not run in the PR gate.
+The weekly procedure is in [agent-practices.md](../agent-practices.md#doc-verification-audit).

@@ -1,4 +1,5 @@
 ---
+verified: a0d43823 2026-11-29
 covers:
   - "public/panel-terminal.js"
   - "public/file-panel.js"

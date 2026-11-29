@@ -1,4 +1,5 @@
 ---
+verified: 62134edb 2026-11-29
 covers:
   - "main.js"
   - "preload.js"
