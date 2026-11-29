@@ -9,7 +9,7 @@ const { Worker } = require('node:worker_threads');
 const { spawnSync } = require('node:child_process');
 const {
   createHeartbeatBuffer, createActivityRecorder, readHeartbeat, createStallDetector,
-  createHangLogWriter, startMainHangWatchdog, WORKER_PATH,
+  createHangLogWriter, startMainHangWatchdog, trackLogFile, WORKER_PATH,
 } = require('../src/main/app/main-hang-watchdog');
 
 function clock(start = 1_000_000) {
@@ -199,6 +199,7 @@ function fakeWorkerClass() {
     on(event, fn) { this.handlers[event] = fn; return this; }
     unref() { this.unrefs += 1; }
     terminate() { this.terminated += 1; return Promise.resolve(0); }
+    postMessage(message) { (this.posted ||= []).push(message); }
   }
   return { FakeWorker, created };
 }
@@ -398,3 +399,117 @@ for (const mode of ['idle', 'stop']) {
     assert.ok(elapsed < 8000, `exit took ${elapsed} ms`);
   });
 }
+
+test('GIVEN the opt-out WHEN started THEN the log path is never resolved', () => {
+  let resolved = 0;
+  const watchdog = startMainHangWatchdog({ buffer: createHeartbeatBuffer(), resolveLogFile: () => { resolved += 1; return 'x'; },
+    Worker: fakeWorkerClass().FakeWorker, env: { SWITCHBOARD_MAIN_HANG_WATCHDOG: '0' }, appendFile: noticeSink().appendFile, ...fakeTimers() });
+  assert.equal(watchdog.running, false);
+  assert.equal(resolved, 0);
+});
+
+test('GIVEN a log path resolver that throws WHEN started THEN the watchdog is off, no worker starts and nothing throws', () => {
+  const { FakeWorker, created } = fakeWorkerClass();
+  const timers = fakeTimers();
+  let watchdog;
+  assert.doesNotThrow(() => {
+    watchdog = startMainHangWatchdog({ buffer: createHeartbeatBuffer(), resolveLogFile: () => { throw new Error('EACCES logs'); },
+      Worker: FakeWorker, env: {}, appendFile: noticeSink().appendFile, ...timers });
+  });
+  assert.equal(watchdog.running, false);
+  assert.equal(created.length, 0);
+  assert.equal(timers.timers.length, 0);
+  assert.doesNotThrow(() => watchdog.setLogFile('later'));
+});
+
+test('GIVEN no log path yet WHEN started THEN the worker starts without one and receives it once known', () => {
+  const { FakeWorker, created } = fakeWorkerClass();
+  const sink = noticeSink();
+  const watchdog = startMainHangWatchdog({ buffer: createHeartbeatBuffer(), resolveLogFile: () => null,
+    Worker: FakeWorker, env: {}, appendFile: sink.appendFile, ...fakeTimers() });
+  assert.equal(watchdog.running, true);
+  assert.equal(created[0].options.workerData.logFile, null);
+  watchdog.setLogFile('D:/logs/main-hang.log');
+  watchdog.setLogFile('D:/logs/main-hang.log');
+  assert.deepEqual(created[0].posted, [{ logFile: 'D:/logs/main-hang.log' }], 'an unchanged path is not posted again');
+  created[0].handlers.error(new Error('late'));
+  assert.equal(sink.notices[0][0], 'D:/logs/main-hang.log', 'notices go to the path known by then');
+  watchdog.stop();
+  watchdog.setLogFile('E:/other.log');
+  assert.equal(created[0].posted.length, 1, 'nothing is posted after stop');
+});
+
+test('GIVEN no path and a failure WHEN noticed THEN nothing is written anywhere', () => {
+  const { FakeWorker, created } = fakeWorkerClass();
+  const sink = noticeSink();
+  startMainHangWatchdog({ buffer: createHeartbeatBuffer(), resolveLogFile: () => null, Worker: FakeWorker, env: {},
+    appendFile: sink.appendFile, ...fakeTimers() });
+  created[0].handlers.error(new Error('early'));
+  assert.deepEqual(sink.notices, []);
+});
+
+test('GIVEN a writer without a file WHEN lines arrive THEN the last 32 are kept and flushed in order once the file is set', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-pending-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const writer = createHangLogWriter({ file: null });
+  for (let i = 0; i < 40; i++) writer.append(`line ${i}`);
+  const file = path.join(dir, 'main-hang.log');
+  writer.setFile(file);
+  writer.append('after');
+  const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+  assert.equal(lines.length, 33);
+  assert.equal(lines[0], 'line 8');
+  assert.equal(lines[31], 'line 39');
+  assert.equal(lines[32], 'after');
+});
+
+test('GIVEN a file transport WHEN electron-log resolves its path THEN the tracker reports it, keeps the result and this, and notifies only changes', () => {
+  const transport = { fileName: 'main.log', resolvePathFn(vars) { return path.join(vars.dir, this.fileName); } };
+  const seen = [];
+  const tracker = trackLogFile(transport, file => seen.push(file));
+  assert.equal(tracker.current(), null);
+  assert.equal(transport.resolvePathFn({ dir: 'A' }), path.join('A', 'main.log'));
+  transport.resolvePathFn({ dir: 'A' });
+  assert.equal(transport.resolvePathFn({ dir: 'B' }), path.join('B', 'main.log'));
+  assert.equal(tracker.current(), path.join('B', 'main.log'));
+  assert.deepEqual(seen, [path.join('A', 'main.log'), path.join('B', 'main.log')]);
+});
+
+test('GIVEN a transport without resolvePathFn or a throwing listener WHEN tracked THEN nothing throws and the path is still returned', () => {
+  assert.equal(trackLogFile({}, () => {}).current(), null);
+  const transport = { resolvePathFn: () => 'p/main.log' };
+  trackLogFile(transport, () => { throw new Error('listener'); });
+  assert.equal(transport.resolvePathFn({}), 'p/main.log');
+});
+
+test('GIVEN the installed electron-log WHEN the app name changes after the first write THEN the tracked path is the file electron-log actually writes', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-elog-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, APPDATA: dir, XDG_CONFIG_HOME: dir, HOME: dir, USERPROFILE: dir };
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'fixtures', 'main-hang-electron-log-path.cjs')], { env, timeout: 30_000, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const { tracked, logged } = JSON.parse(result.stdout.trim().split('\n').at(-1));
+  assert.ok(tracked.startsWith(dir), tracked);
+  assert.ok(fs.existsSync(tracked), `electron-log wrote ${tracked}`);
+  assert.equal(path.basename(tracked), 'main.log');
+  assert.match(fs.readFileSync(tracked, 'utf8'), /second line/, 'the line written after the rename went to the tracked file');
+  assert.ok(!tracked.includes('Switchboard (dev)'), 'electron-log memoised its first directory');
+  assert.equal(logged, tracked);
+});
+
+test('GIVEN the real worker started without a path WHEN main stalls and the path arrives later THEN the buffered stall-start reaches the file', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-late-'));
+  const logFile = path.join(dir, 'main-hang.log');
+  const buffer = createHeartbeatBuffer();
+  const recorder = createActivityRecorder(buffer);
+  const worker = new Worker(WORKER_PATH, { workerData: { buffer, logFile: null, thresholdMs: 150, checkMs: 25 } });
+  t.after(async () => { await worker.terminate(); fs.rmSync(dir, { recursive: true, force: true }); });
+  recorder.beat();
+  recorder.enter('ipc slow');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(fs.existsSync(logFile), false);
+  worker.postMessage({ logFile });
+  const read = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '');
+  await waitFor(() => read().includes('stall-start'), 5000, 'stall-start after the path');
+  assert.match(read(), /stall-start stalledMs=\d+ since=\S+ activity="ipc slow"/);
+});

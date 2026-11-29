@@ -157,40 +157,80 @@ function createStallDetector({ read, now, wallNow = Date.now, write,
   };
 }
 
-function createHangLogWriter({ file, maxBytes = DEFAULT_LOG_MAX_BYTES, fsImpl = fs }) {
-  const oldFile = /\.log$/.test(file) ? file.replace(/\.log$/, '.old.log') : `${file}.old`;
+function createHangLogWriter({ file = null, maxBytes = DEFAULT_LOG_MAX_BYTES, fsImpl = fs, pendingMax = 32 }) {
+  let target = null;
+  let oldFile = null;
   let size = 0;
-  try { size = fsImpl.statSync(file).size; } catch {}
+  const pending = [];
+  function write(line) {
+    const data = `${line}\n`;
+    const bytes = Buffer.byteLength(data);
+    try {
+      if (size > 0 && size + bytes > maxBytes) {
+        fsImpl.renameSync(target, oldFile);
+        size = 0;
+      }
+      fsImpl.appendFileSync(target, data);
+      size += bytes;
+    } catch {}
+  }
+  function setFile(next) {
+    if (typeof next !== 'string' || next === '' || next === target) return;
+    target = next;
+    oldFile = /\.log$/.test(next) ? next.replace(/\.log$/, '.old.log') : `${next}.old`;
+    size = 0;
+    try { size = fsImpl.statSync(next).size; } catch {}
+    for (const line of pending.splice(0)) write(line);
+  }
+  setFile(file);
   return {
+    setFile,
     append(line) {
-      const data = `${line}\n`;
-      const bytes = Buffer.byteLength(data);
-      try {
-        if (size > 0 && size + bytes > maxBytes) {
-          fsImpl.renameSync(file, oldFile);
-          size = 0;
-        }
-        fsImpl.appendFileSync(file, data);
-        size += bytes;
-      } catch {}
+      if (target) { write(line); return; }
+      pending.push(line);
+      if (pending.length > pendingMax) pending.shift();
     },
   };
 }
 
-const STOPPED = Object.freeze({ running: false, stop() {} });
+function trackLogFile(fileTransport, onChange) {
+  let current = null;
+  const original = fileTransport?.resolvePathFn;
+  if (typeof original === 'function') {
+    fileTransport.resolvePathFn = function (...args) {
+      const file = original.apply(this, args);
+      if (typeof file === 'string' && file !== current) {
+        current = file;
+        try { onChange(file); } catch {}
+      }
+      return file;
+    };
+  }
+  return { current: () => current };
+}
 
-function startMainHangWatchdog({ buffer, recorder, logFile, Worker, workerPath = WORKER_PATH,
-  appendFile = (file, data) => fs.promises.appendFile(file, data), env = process.env, setInterval: schedule = setInterval, clearInterval: cancel = clearInterval,
+const STOPPED = Object.freeze({ running: false, stop() {}, setLogFile() {} });
+
+function startMainHangWatchdog({ buffer, recorder, logFile, resolveLogFile, Worker, workerPath = WORKER_PATH,
+  appendFile = (file, data) => fs.promises.appendFile(file, data), env = process.env,
+  setInterval: schedule = setInterval, clearInterval: cancel = clearInterval,
   beatMs = DEFAULT_BEAT_MS, thresholdMs, checkMs }) {
   if (env.SWITCHBOARD_MAIN_HANG_WATCHDOG === '0' || !buffer) return STOPPED;
+  let file;
+  try {
+    file = logFile ?? (resolveLogFile ? resolveLogFile() : null);
+  } catch {
+    return STOPPED;
+  }
+  if (typeof file !== 'string' || file === '') file = null;
   const notice = text => {
-    try { Promise.resolve(appendFile(logFile, `${new Date().toISOString()} ${text}
-`)).catch(() => {}); } catch {}
+    if (!file) return;
+    try { Promise.resolve(appendFile(file, `${new Date().toISOString()} ${text}\n`)).catch(() => {}); } catch {}
   };
   const reason = error => JSON.stringify(error?.message || String(error));
   let worker;
   try {
-    worker = new Worker(workerPath, { workerData: { buffer, logFile, thresholdMs, checkMs } });
+    worker = new Worker(workerPath, { workerData: { buffer, logFile: file, thresholdMs, checkMs } });
   } catch (error) {
     notice(`watchdog-unavailable error=${reason(error)}`);
     return STOPPED;
@@ -198,7 +238,7 @@ function startMainHangWatchdog({ buffer, recorder, logFile, Worker, workerPath =
   const beats = recorder || createActivityRecorder(buffer);
   let heartbeat = null;
   let terminated = false;
-  const handle = { running: true, stop };
+  const handle = { running: true, stop, setLogFile };
   function halt() {
     handle.running = false;
     if (heartbeat) { cancel(heartbeat); heartbeat = null; }
@@ -209,17 +249,27 @@ function startMainHangWatchdog({ buffer, recorder, logFile, Worker, workerPath =
     terminated = true;
     try { Promise.resolve(worker.terminate()).catch(() => {}); } catch {}
   }
-  worker.on('error', error => {
-    notice(`watchdog-error error=${reason(error)}`);
-    halt();
-  });
-  worker.on('exit', code => {
-    if (!terminated) notice(`watchdog-exited code=${code}`);
-    halt();
-  });
-  worker.unref();
-  heartbeat = schedule(() => beats.beat(), beatMs);
-  heartbeat.unref?.();
+  function setLogFile(next) {
+    if (terminated || typeof next !== 'string' || next === '' || next === file) return;
+    file = next;
+    try { worker.postMessage({ logFile: next }); } catch {}
+  }
+  try {
+    worker.on('error', error => {
+      notice(`watchdog-error error=${reason(error)}`);
+      halt();
+    });
+    worker.on('exit', code => {
+      if (!terminated) notice(`watchdog-exited code=${code}`);
+      halt();
+    });
+    worker.unref();
+    heartbeat = schedule(() => beats.beat(), beatMs);
+    heartbeat.unref?.();
+  } catch (error) {
+    notice(`watchdog-unavailable error=${reason(error)}`);
+    stop();
+  }
   return handle;
 }
 
@@ -230,5 +280,6 @@ module.exports = {
   readHeartbeat,
   createStallDetector,
   createHangLogWriter,
+  trackLogFile,
   startMainHangWatchdog,
 };

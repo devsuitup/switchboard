@@ -1,6 +1,6 @@
 'use strict';
 
-const { workerData } = require('node:worker_threads');
+const { workerData, parentPort } = require('node:worker_threads');
 const { performance } = require('node:perf_hooks');
 const { readHeartbeat, createStallDetector, createHangLogWriter } = require('../main-hang-watchdog');
 
@@ -13,6 +13,10 @@ const detector = createStallDetector({
   thresholdMs,
   checkMs,
   write: line => writer.append(line),
+});
+
+parentPort.on('message', message => {
+  if (message && typeof message.logFile === 'string') writer.setFile(message.logFile);
 });
 
 setInterval(() => detector.check(), checkMs);

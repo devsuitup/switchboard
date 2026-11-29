@@ -1,5 +1,5 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen, session, shell } = require('electron');
-const { createHeartbeatBuffer, createActivityRecorder, startMainHangWatchdog } = require('./src/main/app/main-hang-watchdog');
+const { createHeartbeatBuffer, createActivityRecorder, startMainHangWatchdog, trackLogFile } = require('./src/main/app/main-hang-watchdog');
 const { instrumentIpcMain } = require('./src/main/app/ipc-activity');
 const mainHeartbeat = createHeartbeatBuffer();
 const mainActivity = createActivityRecorder(mainHeartbeat);
@@ -42,6 +42,8 @@ if (process.env.SWITCHBOARD_DATA_DIR) {
 log.transports.file.level = app.isPackaged ? 'info' : 'debug';
 log.transports.console.level = app.isPackaged ? 'info' : 'debug';
 const LOG_DEBUG_ON = log.transports.file.level === 'debug' || log.transports.console.level === 'debug';
+const hangLogFileFor = mainLog => path.join(path.dirname(mainLog), 'main-hang.log');
+const mainLogFile = trackLogFile(log.transports.file, mainLog => mainHangWatchdog?.setLogFile(hangLogFileFor(mainLog)));
 const { createPowerLog } = require('./src/main/app/power-log');
 let powerLog;
 const { registerClipboardIpc } = require('./src/main/app/clipboard-ipc');
@@ -4612,7 +4614,8 @@ if (!app.isPackaged) {
   });
 
   app.whenReady().then(async () => {
-    mainHangWatchdog = startMainHangWatchdog({ buffer: mainHeartbeat, recorder: mainActivity, logFile: path.join(app.getPath('logs'), 'main-hang.log'), Worker });
+    mainHangWatchdog = startMainHangWatchdog({ buffer: mainHeartbeat, recorder: mainActivity, Worker,
+      resolveLogFile: () => (mainLogFile.current() ? hangLogFileFor(mainLogFile.current()) : null) });
     if (process.platform === 'win32') void configureWindowsJobHelper(message => log.warn(message), readWindowsDaemonPids).start();
     await legacySearchCleanup;
     // Content Security Policy — restrict what the renderer can load or execute.

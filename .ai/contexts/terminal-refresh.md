@@ -154,12 +154,24 @@ thread. User-facing format: `docs/activity-trace.md`, "Main-process stalls".
   `main-hang.log`, rotated to `main-hang.old.log` past 1 MiB; a failed write
   is dropped. Main never copies them into `main.log`, since electron-log
   writes synchronously there by default.
-- **Path.** `path.join(app.getPath('logs'), 'main-hang.log')`, computed once
-  at start. Electron's default logs directory is `userData/logs` (Windows,
-  Linux) and `~/Library/Logs/<name>` (macOS), the same rule electron-log 5
-  uses for `main.log`. No `getFile()` on main: for an uncached path it runs
-  a write test. Not checked live that both resolve to the same directory.
-- **Lifecycle.** Started first thing in `app.whenReady`; stopped with the
+- **Path.** `main-hang.log` sits in the directory of the file electron-log
+  actually writes. Right after electron-log is configured, `trackLogFile`
+  wraps `log.transports.file.resolvePathFn`, the function electron-log calls
+  on every write with its own memoised path variables. It records the
+  returned path, at the cost of one comparison per log line, and reports a
+  change. `app.getPath('logs')` is not used: Electron creates that directory
+  synchronously and can throw, and on a macOS dev run electron-log memoises
+  `~/Library/Logs/switchboard` before `app.setName('Switchboard (dev)')`, so
+  the two can differ. `getFile()` is not called either: for an uncached path
+  it runs a write test. If nothing has been logged by `app.whenReady`, the
+  worker starts without a path, keeps its last 32 lines, and main posts the
+  path (`{ logFile }`) when the first write resolves it. Lines are written
+  once it arrives.
+- **Lifecycle.** Started first thing in `app.whenReady`. The starter
+  checks the opt-out and `SharedArrayBuffer` first, then resolves the path
+  inside its own guard: a resolver that throws leaves the watchdog off, and
+  `whenReady` continues. Worker listener setup is guarded the same way.
+  Stopped with the
   non-database resources at quit (`stop()` clears the heartbeat and
   terminates the worker without awaiting it). The worker is unref'd, so it
   never holds the process open: main attaches only `error` and `exit`
