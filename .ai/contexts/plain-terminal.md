@@ -16,16 +16,14 @@ launched.
 
 The shim must be defined without being typed into the shell: a typed line is
 echoed after the prompt until something clears it, and the interactive shell
-records it in its history like any command the user typed. It is typed only
-into the shells of the last row of "Mechanism per shell", and into bash and zsh
-when the generated files could not be written.
+records it in its history like any command the user typed.
 
 ## Key files
 
 | File | Role |
 |---|---|
 | `src/main/terminals/plain-terminal-shell.js` | `plainTerminalLaunch()`: args, env and fallback line per shell. `ensureInitFiles()`: writes the generated startup files (content defined here). |
-| `main.js` (`open-terminal`, `isPlainTerminal` branch) | Env = `cleanPtyEnv` plus the terminal variables and `CLAUDECODE=1`; spawns what `plainTerminalLaunch()` returns; types `launch.typed`, when not null, 300 ms after the spawn unless the PTY is disposed. |
+| `main.js` (`open-terminal`, `isPlainTerminal` branch) | Env = `cleanPtyEnv` plus the terminal variables and `CLAUDECODE=1`; spawns what `plainTerminalLaunch()` returns; when `launch.typed` is not null, schedules the typed fallback below. |
 | `src/main/terminals/shell-profiles.js` | `shellArgs()`, the args every other spawn uses. No command: `-l -i` for bash, zsh, `sh`, fish, nushell; WSL `-- bash -l -i`. With a command (e.g. `headlessClaudeLaunch`): fish and nushell get `-l -c <cmd>`. |
 | `src/main/shared/clean-env.js` | The base env: drops inherited Claude Code session markers and, when one was found, their `GIT_EDITOR=true` residue ([ipc-bridge](ipc-bridge.md), "Clean child environment"). |
 | `test/plain-terminal-shell.test.js` | Args and env per shell, the generated files run by real bash and zsh, the `main.js` wiring. Real-shell tests skip on Windows, and elsewhere when the shell is not on `PATH`; `SWITCHBOARD_TEST_BASH` / `SWITCHBOARD_TEST_ZSH` name one off Windows. |
@@ -43,8 +41,9 @@ on a process's first plain terminal, so a new version's content lands at the
 next launch; later terminals only check that they exist and rewrite all if any
 is missing — a deleted `--rcfile` would start bash silently with none of the
 user's startup files and a bare `PATH`, and zsh with none of theirs. No user
-startup file is written or changed (with the default data dir `shell-init/`
-is itself under `~/.switchboard`). On a write failure a warning is logged,
+startup file is written or changed; `shell-init/` itself is under the data
+dir: `~/.switchboard` for a packaged launch, `~/.switchboard-dev` unpackaged,
+or `SWITCHBOARD_DATA_DIR` when set. On a write failure a warning is logged,
 bash and zsh get the typed fallback, and the next terminal retries.
 
 zsh may add its own `zsh/.zcompdump` (Ubuntu's `/etc/zsh/zshrc` runs
@@ -62,9 +61,10 @@ writes nor removes it.
 | PowerShell, cmd, nushell | none: the shim is POSIX syntax | no |
 | every other shell (sh, dash, ksh, tcsh, csh); WSL; on Windows every shell not above (Git Bash, MSYS2, zsh) | the line is typed, **led by a space** | yes |
 
-No shell gets `ENV` or `BASH_ENV`: both name a *file*, not code, and every
-non-interactive bash reads `BASH_ENV`, so it would reach every script run from
-the terminal.
+The shim is never injected by setting `ENV` or `BASH_ENV` (values inherited
+from Switchboard's environment pass through unchanged): both name a *file*, not
+code, and every non-interactive bash reads `BASH_ENV`, so it would reach every
+script run from the terminal.
 
 ### bash: `--rcfile`, and the login startup it replaces
 
@@ -122,9 +122,10 @@ Limits:
 ### Everything else: the typed fallback
 
 ` claude() { … }; export -f claude 2>/dev/null; clear`, leading space
-included, is typed 300 ms after the spawn. bash with `HISTCONTROL` containing
-`ignorespace` or `ignoreboth` (Ubuntu's default, WSL Ubuntu included) and zsh
-with `HIST_IGNORE_SPACE` leave a space-led line out of the history; without
+included, is sent in one write attempt scheduled 300 ms after the spawn:
+skipped if the PTY is disposed by then, write errors ignored. bash with
+`HISTCONTROL` containing `ignorespace` or `ignoreboth` (Ubuntu's default, WSL
+Ubuntu included) and zsh with `HIST_IGNORE_SPACE` leave a space-led line out of the history; without
 those settings it is recorded. The line is drawn until `clear` runs.
 
 Windows bash is not given `--rcfile` because the generated file's path is a
