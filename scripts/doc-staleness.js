@@ -29,10 +29,35 @@ function parseArgs(argv) {
   return opts;
 }
 
-function collectStaleness(repoRoot) {
-  const git = args => execFileSync('git', args, {
-    cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+function runGit(cwd, args) {
+  return execFileSync('git', args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
   }).trim();
+}
+
+// see .ai/contexts/fast-check.md, "Documentation verification stamps"
+function resolveStampCommit(git, sha) {
+  try {
+    return git(['rev-parse', '--verify', '--quiet', sha + '^{commit}']) || null;
+  } catch (err) {
+    if (err.status === 1 || (err.status === 128 && /ambiguous/i.test(String(err.stderr)))) return null;
+    throw err;
+  }
+}
+
+function isAncestor(git, commit) {
+  try {
+    git(['merge-base', '--is-ancestor', commit, 'HEAD']);
+    return true;
+  } catch (err) {
+    if (err.status === 1) return false;
+    throw err;
+  }
+}
+
+function collectStaleness(startDir) {
+  const repoRoot = runGit(startDir, ['rev-parse', '--show-toplevel']);
+  const git = args => runGit(repoRoot, args);
   git(['rev-parse', '--verify', 'HEAD^{commit}']);
   const trackedFiles = git(['ls-files', '-z', '--cached']).split('\0').filter(Boolean);
   const documents = Object.fromEntries(trackedFiles.filter(isCoverageDoc)
@@ -46,12 +71,8 @@ function collectStaleness(repoRoot) {
     let status = 'unstamped';
     let commitsSince = null;
     if (stamp !== null) {
-      let commit;
-      try {
-        commit = git(['rev-parse', '--verify', '--quiet', stamp.split(' ')[0] + '^{commit}']);
-      } catch (err) {
-        if (err.status !== 1) throw err;
-      }
+      let commit = resolveStampCommit(git, stamp.split(' ')[0]);
+      if (commit && !isAncestor(git, commit)) commit = null;
       status = commit ? 'verified' : 'unknown sha';
       if (commit) {
         const files = trackedFiles.filter(file => patterns.some(pattern => pattern.test(file)));
@@ -87,4 +108,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { collectStaleness };
+module.exports = { collectStaleness, resolveStampCommit };

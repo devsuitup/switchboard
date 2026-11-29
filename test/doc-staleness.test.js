@@ -137,3 +137,126 @@ test('GIVEN invalid coverage metadata WHEN reporting THEN shared validation name
     fs.writeFileSync(file, original);
   }
 });
+
+const withRepo = fn => {
+  const saved = repo;
+  repo = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-staleness-case-'));
+  try {
+    git('init');
+    return fn();
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    repo = saved;
+  }
+};
+const report = () => Object.fromEntries(load().collectStaleness(repo).map(row => [row.doc, row]));
+
+test('GIVEN a stamp that is not an ancestor of HEAD WHEN reporting THEN it ranks as unknown sha', () => {
+  withRepo(() => {
+    write('src/a.js', 'base');
+    commit('baseline');
+    const main = git('rev-parse', 'HEAD');
+    git('checkout', '-b', 'diverged');
+    write('src/a.js', 'diverged');
+    commit('diverged work');
+    const stamp = git('rev-parse', 'HEAD');
+    git('checkout', main);
+    write('src/a.js', 'main one');
+    commit('main one');
+    write('src/a.js', 'main two');
+    commit('main two');
+    write('docs/diverged.md', doc(['src/a.js'], stamp + ' 2026-11-29'));
+    write('docs/ancestor.md', doc(['src/a.js'], main + ' 2026-11-29'));
+    commit('docs');
+    const rows = report();
+    assert.equal(rows['docs/diverged.md'].status, 'unknown sha');
+    assert.equal(rows['docs/diverged.md'].commitsSince, null);
+    assert.equal(rows['docs/ancestor.md'].status, 'verified');
+    assert.equal(rows['docs/ancestor.md'].commitsSince, 2);
+  });
+});
+
+test('GIVEN a sha git cannot resolve to one commit WHEN resolving THEN it is unknown, and other git failures throw', () => {
+  const { resolveStampCommit } = load();
+  assert.equal(typeof resolveStampCommit, 'function');
+  const failing = (status, stderr) => () => {
+    throw Object.assign(new Error('git failed'), { status, stderr });
+  };
+  assert.equal(resolveStampCommit(failing(1, ''), 'abcd'), null);
+  assert.equal(resolveStampCommit(failing(128, 'error: short SHA1 abcd is ambiguous'), 'abcd'), null);
+  assert.throws(() => resolveStampCommit(failing(128, 'fatal: not a git repository'), 'abcd'), /git failed/);
+  assert.throws(() => resolveStampCommit(failing(null, ''), 'abcd'), /git failed/);
+  withRepo(() => {
+    const emptyTree = execFileSync('git', ['hash-object', '-t', 'tree', '-w', '--stdin'],
+      { cwd: repo, input: '', encoding: 'utf8' }).trim();
+    const fixedDate = '1700000000 +0000';
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_AUTHOR_DATE: fixedDate,
+      GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@example.com', GIT_COMMITTER_DATE: fixedDate };
+    const commitTree = (input, ...parents) => execFileSync('git', ['-c', 'i18n.commitEncoding=UTF-8', 'commit-tree',
+      emptyTree, ...parents.flatMap(parent => ['-p', parent])], { cwd: repo, env, input, encoding: 'utf8' }).trim();
+    const colliding = [19170, 22379].map(n => commitTree('collision ' + n + '\n'));
+    assert.deepEqual(colliding, ['585bc065a4f9004617843a4d6194a7313862db7c', '585bc06e5e7e1b1922cd01af449e2c640335d3b9']);
+    git('update-ref', 'HEAD', commitTree('join\n', ...colliding));
+    const runGit = args => git(...args);
+    assert.equal(resolveStampCommit(runGit, '585bc06'), null);
+    assert.equal(resolveStampCommit(runGit, colliding[0]), colliding[0]);
+    write('src/a.js', 'base');
+    write('docs/ambiguous.md', doc(['src/a.js'], '585bc06 2026-11-29'));
+    commit('ambiguous stamp');
+    assert.equal(report()['docs/ambiguous.md'].status, 'unknown sha');
+  });
+});
+
+test('GIVEN --repo-root inside a subdirectory WHEN reporting THEN the top level is used', () => {
+  const { collectStaleness } = load();
+  const sub = path.join(repo, 'src', 'deep');
+  assert.deepEqual(collectStaleness(sub), collectStaleness(repo));
+  const result = cli(['--repo-root', sub, '--json'], path.dirname(repo));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), collectStaleness(repo));
+});
+
+test('GIVEN a covered file with glob characters WHEN counting THEN the pathspec is literal', () => {
+  withRepo(() => {
+    write('src/a[1].js', 'base');
+    write('src/a1.js', 'base');
+    commit('baseline');
+    const stamp = git('rev-parse', 'HEAD');
+    write('docs/glob.md', doc(['src/*.js'], stamp + ' 2026-11-29'));
+    commit('doc');
+    write('src/a1.js', 'changed');
+    commit('touch a1');
+    git('rm', 'src/a1.js');
+    commit('delete a1');
+    assert.equal(report()['docs/glob.md'].commitsSince, 0);
+    write('src/a[1].js', 'changed');
+    commit('touch a[1]');
+    assert.equal(report()['docs/glob.md'].commitsSince, 1);
+  });
+});
+
+test('GIVEN a renamed and a deleted covered file WHEN counting THEN only commits on current paths count', () => {
+  withRepo(() => {
+    write('src/old.js', 'base');
+    write('src/gone.js', 'base');
+    write('src/keep.js', 'base');
+    commit('baseline');
+    const stamp = git('rev-parse', 'HEAD');
+    write('docs/rename.md', doc(['src/*.js'], stamp + ' 2026-11-29'));
+    write('docs/deleted.md', doc(['src/gone.js'], stamp + ' 2026-11-29'));
+    commit('docs');
+    write('src/old.js', 'edited before rename');
+    commit('edit old');
+    git('mv', 'src/old.js', 'src/new.js');
+    commit('rename');
+    write('src/gone.js', 'edited before delete');
+    commit('edit gone');
+    git('rm', 'src/gone.js');
+    commit('delete gone');
+    assert.throws(() => report(), /docs\/deleted.md: covers pattern matches no tracked file: src\/gone.js/);
+    fs.rmSync(path.join(repo, 'docs/deleted.md'));
+    git('rm', '--cached', 'docs/deleted.md');
+    commit('drop doc covering only the deleted file');
+    assert.equal(report()['docs/rename.md'].commitsSince, 1);
+  });
+});
