@@ -90,9 +90,11 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
   const uncovered = [...new Set([...trackedFiles, ...files])].filter(isAppPath).filter(file => covering(file).length === 0);
   const report = ['Uncovered app files (' + uncovered.length + '), advisory:', ...uncovered.map(file => '  ' + file)];
   const visible = text => docBody(text).replace(/[\s\p{Cc}\p{Cf}]/gu, '');
-  const movedBodies = new Set(Object.keys(previousDocuments).filter(doc => !Object.hasOwn(documents, doc)).map(doc => visible(previousDocuments[doc])));
+  const visibleLines = text => docBody(text).split('\n').map(visible).filter(Boolean);
+  const deletedLines = new Set(Object.keys(previousDocuments).filter(doc => !Object.hasOwn(documents, doc))
+    .flatMap(doc => visibleLines(previousDocuments[doc])));
   const changedBody = doc => Object.hasOwn(documents, doc) && visible(documents[doc]) !== visible(previousDocuments[doc])
-    && (Object.hasOwn(previousDocuments, doc) || !movedBodies.has(visible(documents[doc])));
+    && (Object.hasOwn(previousDocuments, doc) || visibleLines(documents[doc]).some(line => !deletedLines.has(line)));
   const hasChangedCoverageDoc = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file) && changedBody(file));
   const reason = body.split(/\r?\n/).some(line => {
     const match = line.match(/^[ \t]*(?:[-*+][ \t]+)?no docs:[ \t]*(\S.*)$/i);
