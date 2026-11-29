@@ -30,9 +30,9 @@ They differ by bucket **and** by type:
 |---|---|---|
 | id | `aw-watcher-switchboard_<hostname>` | `aw-watcher-switchboard-running_<hostname>` |
 | type | `app.editor.activity` | `app.session.running` |
-| holds | the one session on screen while the window has focus | every CLI session (Claude or Codex), start to exit |
+| holds | the one session on screen while the window has focus | every CLI session (Claude or Codex) while it runs — boundaries under [Running](#running) |
 | data | `{project, path, session, title?, file}` — `file` is the title, else the id | `{project, path, session, title?}` |
-| written by | heartbeat | one event per session, updated every minute |
+| written by | heartbeat | one upserted event per session — see [Checkpoints](#checkpoints) |
 
 **The types differ on purpose.** ActivityWatch's web UI picks editor buckets by
 type (`bucketsByType(…, "app.editor.activity", true)`), not id: a running bucket
@@ -44,8 +44,9 @@ server merges a heartbeat only into the bucket's latest event, and only when
 `data` is identical. One focused session merges; concurrent sessions interleave
 their `data`, so every beat becomes its own zero-duration event. Each running
 session is therefore its own event, sent by `POST /events` with the span the
-main process measured — see [Checkpoints](#checkpoints). Overlap is what queries expect:
-`merge_events_by_keys` gives per-session totals, `period_union` wall-clock time.
+main process measured — see [Checkpoints](#checkpoints). Overlap is what
+queries expect: `merge_events_by_keys` gives per-session totals, `period_union`
+wall-clock time.
 
 Busy/idle is in neither bucket: it flips several times per turn and, merging
 being keyed on the whole `data`, would fragment every event.
@@ -61,9 +62,9 @@ being keyed on the whole `data`, would fragment every event.
   the keyboard; the event ends when any of these stops:
   - Window blur is a focus change to nothing.
   - Settings, Agent Files (the `memory` tab), Stats, the Agents view, the
-    transcript and trace viewers hide `#terminal-area`. The renderer observes that element's `style`, so any
-    such viewer — including one added later — reports no focus while shown,
-    with no call at each opener.
+    transcript and trace viewers hide `#terminal-area`. The renderer observes
+    that element's `style`, so any such viewer — including one added later —
+    reports no focus while shown, with no call at each opener.
   - The keepalive is skipped after 180 s without system input
     (`powerMonitor.getSystemIdleTime`), ActivityWatch's AFK threshold: the event
     ends at the last beat, and the next input's beat starts a new one. The
@@ -83,9 +84,20 @@ being keyed on the whole `data`, would fragment every event.
   `schedule:<name>:<spawn time>`, named `Scheduled: <name>` — the schedule's
   name, never its prompt. Run now's name is `Manual run <name>`, giving
   `Scheduled: Manual run <name>` and `schedule:Manual run <name>:<spawn time>`.
-- A session is timed from its spawn even if reporting was turned on later;
-  turning it on writes every running session at once, not at the next
-  checkpoint.
+- A span is timed even while reporting is off; turning it on writes every
+  running session at once, not at the next checkpoint. Its boundaries depend on
+  how the session runs:
+  - A PTY session: from its spawn to its PTY exit.
+  - A headless scheduled run: from its spawn to its exit, or to a spawn error.
+  - A background scheduled run: the span opens before
+    `launchBackgroundSchedule()` reads the seed and runs `claude --bg`, so a
+    failed seed read or launch still reports a short span with no process. A
+    failed launch ends it once `launchBackgroundSchedule()` returns, after
+    stopping any job that already got an id; a successful one ends it when
+    `completion` settles — after the job's watch and its cleanup, which
+    retries with 30 s waits, so the span can outlast the job.
+  - While reporting is on, the quit flush writes and ends every span still
+    open (see [Quitting](#quitting)).
 - A PTY exit ends the span under both its real and original id (each unless
   another session now holds it), since a re-key may not have run yet.
 - `title` is the last name set: the one given at start (a scheduled run's), or
@@ -137,8 +149,7 @@ apart by `session`.
 
 ## Failure
 
-ActivityWatch runs when the user starts it, often never. Every client call
-resolves to a boolean and never rejects.
+Every client call resolves to a boolean and never rejects.
 
 - A refused connection starts a cooldown — 5 s, doubling to a 60 s cap — during
   which heartbeats and span writes return `false` without network. The probe
@@ -189,13 +200,17 @@ one is retried the same way.
 Until shutdown completes, a `before-quit` that the unsaved-changes guard lets
 through is held for the bounded drain (`shutdownForExit` in `main.js`, 1.5 s for
 all steps). The reporter's flush runs after the PTYs are killed, their exits
-drained and their live sessions released. It awaits every write still in flight
-and, while reporting is on, the closing beat of the session on screen and the
-final write of every open span; off, it sends nothing new and `hasPendingWork`
-is false. A killed app writes nothing after its last checkpoint.
+drained and their live sessions released. It awaits the running-event writes
+still in flight (the `inflight` set) and, while reporting is on, the two kinds
+of write it sends itself: a closing heartbeat for the session on screen and the
+final write of every open span. Off, it sends nothing new and `hasPendingWork`
+is false. No other heartbeat is tracked: the outgoing beat of an earlier
+`focus(null)` (a blur, which main does not await) or a keepalive tick can still
+be pending when the flush settles. A killed app writes nothing after its last
+checkpoint.
 
-The beat and the span writes start together: awaiting the beat first left the
-spans unstarted when the 1.5 s bound ran out on a slow server.
+The closing heartbeat and the span writes start together, so a slow heartbeat
+cannot use up the shared 1.5 s deadline before the spans start.
 
 An update install runs the same flush in `drainForUpdate`, under the same bound,
 before invoking the installer — so before any new process exists — proceeding on
@@ -210,7 +225,7 @@ Closing the window kills the PTYs (`mainWindow.on('closed')`) before
 
 - **An exit lands first.** Its final write is in flight when the flush runs,
   with the session already out of the live set; `hasPendingWork` counts
-  in-flight writes, not only live spans, so the quit waits for it.
+  in-flight running-event writes, not only live spans, so the quit waits for it.
 - **An exit lands during the flush.** `flush` removes each span from the live
   set as it writes it, so the late `sessionEnded` writes nothing more.
 
@@ -240,8 +255,11 @@ Both buckets carry the same identity keys, which consumers read by name:
 A title can change mid-session (rename, late title); the next write carries it,
 so consumers group by `session` and keep the latest `title`.
 
-Only ids, project paths and names are sent. A name is the user's (`name`) or the
-generated title (`aiTitle`) — never `summary`, the first prompt's first 120
+Of the session itself, only its id, project path and name are sent. Beyond
+that, requests carry event timing and lookup parameters (timestamp, duration, a
+stored event's `id`, `pulsetime`, the lookup window) and, when a bucket is
+created, its client name, type and hostname. A name is the user's (`name`) or
+the generated title (`aiTitle`) — never `summary`, the first prompt's first 120
 characters, which the sidebar shows for a session with neither; that session is
 sent under its id. The generated title derives from the conversation but is one
 the sidebar already displays, not a prompt. No prompt, command or transcript
