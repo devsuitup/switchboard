@@ -21,9 +21,11 @@ function writeCompactedFork(dir) {
   fs.writeFileSync(source, head + jsonl({ type: 'user', sessionId: 'source-id', uuid: 'original-turn',
     message: { role: 'user', content: 'Original conversation before compaction.' } }) + '{"type":"api-request-blob","data":"');
   for (let i = 0; i < 24; i++) fs.appendFileSync(source, 'x'.repeat(1024 * 1024));
+  const history = Array.from({ length: 144 }, (_, i) => jsonl({ type: 'assistant', uuid: 'copied-' + i,
+    message: { role: 'assistant', content: 'x'.repeat(64 * 1024) } })).join('');
   fs.appendFileSync(source, '"}\n' + jsonl({ type: 'system', subtype: 'compact_boundary' })
-    + jsonl({ ...summary, sessionId: 'source-id' }) + '{"type":"api-request');
-  const fork = prefix('fork-302', 1817552, 300) + jsonl({ ...summary, sessionId: 'fork-302' });
+    + jsonl({ ...summary, sessionId: 'source-id' }) + history + '{"type":"api-request');
+  const fork = prefix('fork-302', 1817552, 300) + jsonl({ ...summary, sessionId: 'fork-302' }) + history;
   fs.writeFileSync(path.join(dir, 'fork-302.jsonl'), fork);
   return { source, fork, head };
 }

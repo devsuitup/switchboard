@@ -373,6 +373,9 @@ test('fork launch snapshots every root transcript in a populated folder and dete
   }));
   fs.writeFileSync(path.join(dir, 'fork-302.jsonl'), fixture);
   transitions.detectSessionTransitions(folder);
+  assert.equal(h.context.activeSessions.get('temporary-fork'), session, 'a launched fork must retain its requested id during grace');
+  t.mock.method(Date, 'now', () => session._openedAt + 10000);
+  transitions.detectSessionTransitions(folder);
   assert.equal(h.context.activeSessions.get('fork-302'), session, 'a fork launched in a populated folder must acquire its transcript id');
   assert.equal(h.context.activeSessions.has('temporary-fork'), false);
   assert.deepEqual(events.filter(e => e[0] === 'session-forked'), [['session-forked', 'temporary-fork', 'fork-302', 'fork']]);
