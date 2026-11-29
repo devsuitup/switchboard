@@ -1,0 +1,32 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "preload.js!",
+    "workers/*.js!",
+    "scripts/*.{js,cjs}",
+    "test/**/*.test.js",
+    "e2e/**/*.spec.js"
+  ],
+  "project": [
+    "*.js!",
+    "src/**/*.js!",
+    "harnesses/**/*.js!",
+    "workers/**/*.js!",
+    "scripts/**/*.{js,cjs}"
+  ],
+  "ignore": [
+    "public/**"
+  ],
+  "ignoreDependencies": [
+    "@xterm/addon-fit",
+    "@xterm/addon-search",
+    "@xterm/addon-unicode-graphemes",
+    "@xterm/addon-web-links",
+    "@xterm/addon-webgl",
+    "codemirror",
+    "dompurify",
+    "css-tree",
+    "app-builder-lib",
+    "builder-util"
+  ]
+}

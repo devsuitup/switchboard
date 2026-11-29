@@ -1,6 +1,7 @@
 ---
 covers:
   - "Taskfile.yaml"
+  - "knip.json"
   - "package.json"
   - "public/codemirror-setup.js"
   - "public/mermaid-setup.js"
@@ -50,6 +51,7 @@ run `npm run bundle:mermaid` again.
 | `task check` | Full `test` and `lint` gate before opening a PR, then the doc reference check (`scripts/check-doc-refs.js`, see [Doc references](changelog.md#doc-references)) |
 | `task ci` | `npm test`, then `npx eslint .`, in sequence |
 | `task coverage` | the suite under c8; text and lcov in `./coverage` |
+| `task deadcode` | knip's report of unused files, exports and dependencies — see [Dead-code report](#dead-code-report) |
 | `task install:lint` | installs `eslint` and `jsdom` if missing |
 | `task build` | `npm run build:linux` — see [Building](#building) |
 | `task test-pr PR=<n>` | a PR's code, isolated — see [Testing a PR live](testing-a-pr.md) |
@@ -115,7 +117,51 @@ modifies must be 80 % covered (`diff-cover`), `main.js`, `preload.js`, the MCP
 bridge, `claude-auth.js`, `public/app.js`, `public/terminal-manager.js`, the
 CodeMirror and Mermaid files, workers, scripts, tests and `e2e/` excepted. The
 same workflow runs the [changelog check](changelog.md#the-ci-check) on pull
-requests and the [end-to-end journeys](e2e.md).
+requests and the [end-to-end journeys](e2e.md). Its `deadcode` job prints the
+[dead-code report](#dead-code-report); knip's findings and errors never fail it,
+though a failed install does.
+
+### Dead-code report
+
+`task deadcode` runs [knip](https://knip.dev), pinned to an exact version in
+`devDependencies`, with `npx --no-install`: it uses the locked copy in
+`node_modules` and never downloads another. Run `task install` first after
+pulling the change that adds it. Arguments after `--` go to knip, for example
+`task deadcode -- --production`. knip exits non-zero when it reports anything;
+the report is information, not a gate, and no other task depends on it.
+
+`knip.json` declares what is analysed:
+
+- **Production entries**, marked `!`: `main.js` (the package `main`, found by
+  knip itself), `preload.js` and every `workers/*.js`. Workers are started with
+  `new Worker(path.join(__dirname, 'workers', …))`, a path knip cannot follow,
+  so they are listed by pattern.
+- **Other entries**: every `scripts/*.js` and `scripts/*.cjs` (each one is run
+  by `package.json`, `Taskfile.yaml`, a workflow, a test or by hand from a doc,
+  or is required by one that is),
+  `test/**/*.test.js` and `e2e/**/*.spec.js`.
+- **Project**: the root modules, `src/**`, `harnesses/**`, `workers/**` and
+  `scripts/**`. `public/**` is ignored: renderer files share globals through
+  `<script>` tags, which knip cannot see.
+
+Tests are entries, so the default report counts an export used only by a test
+as used: a module kept for its unit test is not dead code. `-- --production`
+drops the tests and the development dependencies and shows what only tests
+keep alive; it also lists `@xterm/xterm`, `marked` and `morphdom` (loaded by
+`public/index.html`, which is not analysed) and the `electron` binary (a
+development dependency by design).
+
+`ignoreDependencies` holds packages only the renderer loads (the xterm addons,
+`dompurify` from `public/index.html`, `codemirror` bundled from
+`public/codemirror-setup.js`) and three packages tests reach on purpose without
+listing them: `css-tree` through jsdom's own resolution path, and
+`app-builder-lib` and `builder-util` for electron-builder's macro helpers in
+`test/build-workflow.test.js`.
+
+Known false positive: knip does not follow CommonJS namespace access. An export
+read as `const ns = require('./x'); ns.name()`, destructured later from `ns`, or
+re-exported with `module.exports = { ...ns }` is reported unused. Check every
+reported export for that pattern before removing it.
 
 ## Running from source next to an installed copy
 

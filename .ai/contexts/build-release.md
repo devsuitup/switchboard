@@ -320,9 +320,9 @@ pushes to `main` and `release/*` run Node 22/Linux+Windows. Matrix keys remain `
 `os`, with no job-name override, retaining contexts such as
 `test (22, ubuntu-latest)`. No step depends on a Node 20 or Windows/Node 20
 cell. Linux real-bwrap enforcement stays on every Linux test cell; patch
-coverage stays on PR Node 22/Linux only. Lint, docs-refs and e2e still run for every PR
+coverage stays on PR Node 22/Linux only. Lint, deadcode, docs-refs and e2e still run for every PR
 and push to these branches; changelog and docs stay PR-only. Test jobs have 25 minutes; lint,
-changelog, docs, docs-refs and e2e have 10 each. `docs-refs` runs
+deadcode, changelog, docs, docs-refs and e2e have 10 each. `docs-refs` runs
 `node scripts/check-doc-refs.js` on Node 20 with no install step (the script has
 no dependency) and is blocking; its rules are in
 [changelog.md](../../docs/changelog.md#doc-references).
@@ -348,6 +348,20 @@ with a filename; only CLI command/filesystem boundaries are substituted.
 The rule is in [changelog.md](../../docs/changelog.md#documentation-in-the-same-pr).
 Review still assesses the prose. Adding the label or editing the reason needs
 a rerun. Required-check settings and label creation remain separate actions.
+
+The `deadcode` job reports and never blocks (#1356, first step). It runs one
+cell, Node 22 on `ubuntu-latest`, installs locked dependencies with
+`npm ci --ignore-scripts` (knip needs no native rebuild and no Electron
+download), then runs the locked knip with `npx --no-install`, so the version
+is the one pinned in `package.json`. The markdown report goes to the log and to
+the job summary through `tee`. The step sets `shell: bash` for pipefail, so
+knip's non-zero exit still marks the step, and `continue-on-error: true`, so
+the job and the workflow stay green whatever knip finds. Nothing `needs` it and
+it is not a required check. Making it blocking is a later step of #1356, once
+the report is clean. `test/deadcode-report.test.js` checks the pin, the job's
+shape and that no gate task or job depends on it. What knip analyses and its
+known false positives are in
+[development.md](../../docs/development.md#dead-code-report).
 
 Linux runs the full Node suite with coverage. Every non-Linux runner runs
 `node scripts/run-tests.js --platform-only` without c8; its matrix and job
