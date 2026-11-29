@@ -7,6 +7,11 @@ const yaml = require('js-yaml');
 const { execFileSync } = require('node:child_process');
 const { isAppPath, parseLabels } = require('./check-changelog');
 
+const HUB_FILES = new Set([
+  'main.js', 'preload.js', 'public/app.js', 'public/file-panel.js',
+  'public/style.css', 'public/sidebar.js', 'public/index.html',
+]);
+
 function isDocPath(file) {
   return file.startsWith('docs/') || file.startsWith('.ai/contexts/') || file === 'README.md';
 }
@@ -24,7 +29,7 @@ function docBody(text = '') {
 function coverPattern(glob) {
   if (typeof glob !== 'string' || !glob || glob.trim() !== glob
     || /[\\\s?:[\]{}!]/.test(glob) || glob.startsWith('/')
-    || glob.startsWith('*')
+    || glob.startsWith('*') || (!glob.includes('/') && glob.includes('*'))
     || glob.split('/').some(part => !part || part === '.' || part === '..')
     || glob.split('/').some(part => part.includes('**') && part !== '**')) {
     throw new Error('covers entries must be repo-relative paths with a literal directory/file prefix using only * or ** globs');
@@ -79,14 +84,16 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
   const uncovered = [...new Set([...trackedFiles, ...files])].filter(isAppPath).filter(file => covering(file).length === 0);
   const report = ['Uncovered app files (' + uncovered.length + '), advisory:', ...uncovered.map(file => '  ' + file)];
   const changedBody = doc => Object.hasOwn(documents, doc)
-    && docBody(documents[doc]) !== docBody(previousDocuments[doc]);
-  const hasDocs = files.some(file => isDocPath(file) && trackedFiles.includes(file));
+    && docBody(documents[doc]).replace(/\s/g, '') !== docBody(previousDocuments[doc]).replace(/\s/g, '');
+  const hasDocs = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file));
+  const hasChangedCoverageDoc = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file) && changedBody(file));
   const reason = body.split(/\r?\n/).some(line => {
     const match = line.match(/^[ \t]*(?:[-*+][ \t]+)?no docs:[ \t]*(\S.*)$/i);
     return match && match[1].trim() !== '<reason>';
   });
   const waived = labels.includes('no-docs') && reason;
   const missing = files.filter(isAppPath).filter(file => {
+    if (HUB_FILES.has(file)) return !hasChangedCoverageDoc;
     const docs = covering(file);
     return docs.length ? !docs.some(doc => files.includes(doc) && changedBody(doc)) : !hasDocs;
   });
@@ -96,8 +103,8 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
       ok: false, uncovered,
       message: [
         'This PR changes the app without documentation:',
-        ...missing.map(file => '  ' + file + (covering(file).length ? ' — update one of: ' + covering(file).join(', ') : ' — update any doc (uncovered)')),
-        'Update the body (outside front matter) of a doc whose covers includes each changed app file.',
+        ...missing.map(file => '  ' + file + (HUB_FILES.has(file) ? ' — update the body of any coverage doc (hub)' : covering(file).length ? ' — update one of: ' + covering(file).join(', ') : ' — update any coverage doc (uncovered)')),
+        'Change non-whitespace body content outside front matter: any coverage doc for hubs, a matching owner for other covered files.',
         'If none are needed, write "- no docs: <reason>" on its own line in the body and add the "no-docs" label, then re-run this job.',
         ...report,
       ].join('\n'),
@@ -126,10 +133,14 @@ if (require.main === module) {
     const labels = opts.validate ? [] : parseLabels(opts.labels !== undefined ? opts.labels
       : execFileSync('gh', ['api', `repos/${opts.repo}/issues/${opts.pr}/labels`, '--jq', '[.[].name]'], { encoding: 'utf8' }).trim());
     const root = path.join(__dirname, '..');
-    const trackedFiles = execFileSync('git', ['ls-files', '-z', '--cached'], { cwd: root, encoding: 'utf8' })
-      .split('\0').filter(Boolean).filter(file => fs.existsSync(path.join(root, file)));
+    const trackedFiles = (opts.validate
+      ? execFileSync('git', ['ls-files', '-z', '--cached'], { cwd: root, encoding: 'utf8' })
+        .split('\0').filter(Boolean).filter(file => fs.existsSync(path.join(root, file)))
+      : execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', opts.head], { cwd: root, encoding: 'utf8' })
+        .split('\0').filter(Boolean));
     const documents = Object.fromEntries(trackedFiles.filter(file => isDocPath(file) && file.endsWith('.md'))
-      .map(file => [file, fs.readFileSync(path.join(root, file), 'utf8')]));
+      .map(file => [file, opts.validate ? fs.readFileSync(path.join(root, file), 'utf8')
+        : execFileSync('git', ['show', opts.head + ':' + file], { cwd: root, encoding: 'utf8' })]));
     let result;
     if (opts.validate) {
       result = checkDocs({ files: [], labels: [], documents, trackedFiles });

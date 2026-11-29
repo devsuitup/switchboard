@@ -19,8 +19,14 @@ skip it. Reference scanning skips initial YAML front matter, retaining body
 line numbers. Coverage declarations are validated by `scripts/check-docs.js --validate` in
 `Taskfile.yaml` (`task check`), by the real-checkout regression in
 `test/check-docs.test.js`, and by the PR docs gate. The PR gate requires a body
-change in a matching owner doc, comparing against the merge base, and prints
-uncovered files. Metadata-only edits do not count. A rename in JavaScript that breaks a doc is caught by `task check` and
+change in a matching owner doc for non-hubs, comparing the PR head with the
+merge base, and prints uncovered files. The explicit `HUB_FILES` set in
+`scripts/check-docs.js` accepts a non-whitespace body change in any eligible
+coverage doc. Metadata-only and whitespace-only edits do not count, and the
+uncovered-file fallback excludes ADRs, product pages, `_issues.md` and READMEs.
+Root patterns must be exact paths; each file still has at most four owners.
+`public/resume-guard.js` keeps the three contexts describing its decisions and
+wording plus the session-restore user page as its four owners. A rename in JavaScript that breaks a doc is caught by `task check` and
 the `docs-refs` CI job, not here. Rules are in
 [changelog.md](../../docs/changelog.md#doc-references). `task check` and the full suite remain the required gate before a PR.
 

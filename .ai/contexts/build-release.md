@@ -332,8 +332,13 @@ repository/PR number, full checkout history and `GH_TOKEN`. Node 22 installs
 locked dependencies with lifecycle scripts disabled for the existing js-yaml
 parser. The gate reuses the changelog app-path classification, reads a
 NUL-delimited diff with renames disabled and fetches live labels and PR body.
-Each covered app change needs a changed doc whose `covers` matches it; uncovered
-app files retain the any-doc fallback and are printed as an advisory inventory.
+Covered non-hub app changes need a changed doc whose `covers` matches them.
+The explicit hub list in the checker accepts any eligible coverage doc with a
+non-whitespace body change. The gate reads docs from the PR head and compares
+bodies with the merge base, ignoring metadata and whitespace-only edits.
+Uncovered non-hub app files accept any changed eligible coverage doc; ADRs,
+product pages, `_issues.md` and READMEs do not count. Uncovered files are printed
+as an advisory inventory.
 The exact `no-docs` label requires a nonempty `no docs: <reason>` body line.
 Unknown metadata keys, malformed covers or globs without a tracked match fail
 even a docs-only PR. Metadata is validated here so the gate cannot rely on

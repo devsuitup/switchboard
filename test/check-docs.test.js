@@ -32,8 +32,8 @@ test('test-only, CI-only, tooling-only and docs-only PRs pass', () => {
 });
 
 test('any accepted documentation path satisfies the fallback for uncovered app files', () => {
-  for (const file of ['docs/guide.md', 'docs/nested/guide.md', '.ai/contexts/cli.md', 'README.md']) {
-    assert.equal(checkDocs({ files: ['main.js', file], labels: [] }).ok, true, file);
+  for (const file of ['docs/guide.md', 'docs/nested/guide.md', '.ai/contexts/cli.md']) {
+    assert.equal(checkDocs({ files: ['new-service.js', file], labels: [] }).ok, true, file);
   }
 });
 
@@ -51,7 +51,7 @@ test('only the exact no-docs label waives runtime documentation', () => {
   }
 });
 
-function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents = {}, trackedFiles = files, previousDocuments = {}, failCommand } = {}) {
+function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents = {}, trackedFiles = files, previousDocuments = {}, headDocuments = documents, failCommand } = {}) {
   const calls = [];
   const output = [];
   const module = { exports: {} };
@@ -62,8 +62,13 @@ function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents
       if (command === failCommand) throw new Error(`${command} unavailable`);
       assert.ok(['git', 'gh'].includes(command), command);
       if (command === 'git' && argv[0] === 'merge-base') return 'merge-base-sha';
-      if (command === 'git' && argv[0] === 'ls-tree') return Object.keys(previousDocuments).join('\0');
-      if (command === 'git' && argv[0] === 'show') return previousDocuments[argv[1].slice('merge-base-sha:'.length)];
+      if (command === 'git' && argv[0] === 'ls-tree') return (argv.at(-1) === 'head-sha' ? trackedFiles : Object.keys(previousDocuments)).join('\0');
+      if (command === 'git' && argv[0] === 'show') {
+        const [ref, file] = argv[1].split(':');
+        const snapshot = ref === 'head-sha' ? headDocuments : previousDocuments;
+        assert.ok(Object.hasOwn(snapshot, file), argv[1]);
+        return snapshot[file];
+      }
       if (command === 'git') return (argv[0] === 'ls-files' ? trackedFiles : files).join('\0') + '\0';
       return argv.includes('.body // ""') ? body : labels;
     },
@@ -210,7 +215,7 @@ test('GIVEN missing or unterminated context front matter WHEN checked THEN it fa
 test('GIVEN an inventory-only context WHEN covers is empty THEN it is valid but covers nothing', () => {
   const result = checkDocs({ files: ['main.js', '.ai/contexts/README.md'], labels: [], trackedFiles: ['main.js', '.ai/contexts/README.md'],
     documents: { '.ai/contexts/README.md': '---\ncovers: []\n---\n# Index' } });
-  assert.equal(result.ok, true);
+  assert.equal(result.ok, false);
   assert.deepEqual(result.uncovered, ['main.js']);
 });
 
@@ -328,4 +333,183 @@ test('GIVEN horizontal rules in the body WHEN their enclosed prose changes THEN 
   const noFront = { [file]: '# Terminal\n\n---\nOld behavior\n---\n' };
   assert.equal(covered(['public/terminal.js', file], { documents, previousDocuments: noFront }).ok, true);
   assert.equal(covered(['public/terminal.js', file], { documents: { ...COVERAGE, [file]: '---\ncovers: ["public/terminal.js"]\n---\n' + noFront[file] }, previousDocuments: noFront }).ok, false, 'adding front matter above existing horizontal rules is metadata-only');
+});
+
+for (const hub of ['main.js', 'preload.js', 'public/app.js', 'public/file-panel.js', 'public/style.css', 'public/sidebar.js', 'public/index.html']) {
+  test('GIVEN hub ' + hub + ' WHEN an eligible non-owner body changes THEN it passes', () => {
+    const documents = { 'docs/owner.md': '---\ncovers: ["' + hub + '"]\n---\n# Owner', 'docs/other.md': '# Before' };
+    const previousDocuments = { ...documents };
+    documents['docs/other.md'] = '# After';
+    const input = { files: [hub, 'docs/other.md'], labels: [], documents, previousDocuments, trackedFiles: [hub, ...Object.keys(documents)] };
+    assert.equal(checkDocs(input).ok, true, hub + ' must accept a changed non-owner body');
+    assert.equal(checkDocs({ ...input, files: [hub] }).ok, false, 'doc must be in the PR diff');
+    assert.equal(checkDocs({ ...input, previousDocuments: documents }).ok, false, 'unchanged body is insufficient');
+    assert.equal(checkDocs({ ...input, files: [hub, 'docs/owner.md'], documents: { ...documents, 'docs/owner.md': documents['docs/owner.md'] + '\nBehavior changed.' } }).ok, true);
+  });
+}
+
+for (const doc of ['docs/decisions/0001.md', 'docs/product/GLOSSARY.md', '.ai/contexts/_issues.md', '.ai/contexts/README.md', 'docs/README.md', 'README.md']) {
+  test('GIVEN uncovered code WHEN only ineligible ' + doc + ' changes THEN fallback fails', () => {
+    assert.equal(checkDocs({ files: ['new-service.js', doc], labels: [], documents: { [doc]: '# Updated' } }).ok, false, 'ineligible docs must not satisfy uncovered files');
+  });
+}
+
+for (const glob of ['s*', 'main*.js']) {
+  test('GIVEN root glob ' + glob + ' WHEN validating THEN exact paths are required', () => {
+    const result = checkDocs({ files: [], labels: [], trackedFiles: ['service.js', 'main.js'], documents: { 'docs/a.md': '---\ncovers: ["' + glob + '"]\n---\n# A' } });
+    assert.equal(result.ok, false, 'root globs must fail validation');
+  });
+}
+
+for (const change of ['\n', '   ', '\t', '\n \t\n']) {
+  test('GIVEN whitespace-only body change ' + JSON.stringify(change) + ' WHEN checking an owner THEN it fails', () => {
+    const documents = { ...COVERAGE, 'docs/terminal.md': COVERAGE['docs/terminal.md'] + change };
+    assert.equal(covered(['public/terminal.js', 'docs/terminal.md'], { documents, previousDocuments: COVERAGE }).ok, false, 'whitespace alone must not satisfy coverage');
+  });
+}
+
+test('GIVEN a merge checkout with main-only prose WHEN PR head changes only metadata THEN CLI fails', () => {
+  const options = { files: ['public/terminal.js', 'docs/terminal.md'], trackedFiles: TRACKED,
+    previousDocuments: { ...COVERAGE, 'docs/terminal.md': COVERAGE['docs/terminal.md'].replace('public/terminal*.js', 'public/terminal.js') },
+    headDocuments: COVERAGE, documents: { ...COVERAGE, 'docs/terminal.md': COVERAGE['docs/terminal.md'] + '\nProse landed on main.' } };
+  const result = runCli([...REFS, '--labels', '[]'], options);
+  assert.equal(result.code, 1, 'merge-only prose must not satisfy PR-head coverage');
+  assert.equal(runCli([...REFS, '--labels', '[]'], { ...options, headDocuments: { ...COVERAGE, 'docs/terminal.md': COVERAGE['docs/terminal.md'] + '\nPR behavior.' } }).code, 0);
+});
+
+test('GIVEN main.js WHEN ADR whitespace or ipc-bridge metadata alone changes THEN it fails', () => {
+  const adr = 'docs/decisions/0001.md';
+  const doc = '.ai/contexts/ipc-bridge.md';
+  const previousDocuments = { [adr]: '# ADR', [doc]: '---\ncovers: ["main.js"]\n---\n# Bridge' };
+  const documents = { [adr]: '# ADR\n', [doc]: previousDocuments[doc].replace('["main.js"]', '["main.js", "preload.js"]') };
+  for (const changed of [adr, doc]) {
+    assert.equal(checkDocs({ files: ['main.js', changed], labels: [], documents, previousDocuments, trackedFiles: ['main.js', 'preload.js', adr, doc] }).ok, false, changed);
+  }
+  assert.equal(checkDocs({ files: ['main.js', doc], labels: [], documents: { [doc]: '---\ncovers: []\n---\n# Bridge\n' }, previousDocuments: { [doc]: '---\ncovers: []\n---\n# Bridge' }, trackedFiles: ['main.js', doc] }).ok, false);
+});
+
+test("GIVEN app-dialogs WHEN checking documented public/choice-dialog.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/app-dialogs.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/choice-dialog.js"), "public/choice-dialog.js must be covered by app-dialogs");
+});
+
+test("GIVEN app-dialogs WHEN checking documented public/resume-guard.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/app-dialogs.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/resume-guard.js"), "public/resume-guard.js must be covered by app-dialogs");
+});
+
+test("GIVEN bg-agents WHEN checking documented claude-binary.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/bg-agents.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("claude-binary.js"), "claude-binary.js must be covered by bg-agents");
+});
+
+test("GIVEN bg-agents WHEN checking documented delete-session-guard.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/bg-agents.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("delete-session-guard.js"), "delete-session-guard.js must be covered by bg-agents");
+});
+
+test("GIVEN bg-agents WHEN checking documented public/resume-guard.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/bg-agents.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/resume-guard.js"), "public/resume-guard.js must be covered by bg-agents");
+});
+
+test("GIVEN trigger-watcher WHEN checking documented src/main/terminals/terminal-input.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/trigger-watcher.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/terminals/terminal-input.js"), "src/main/terminals/terminal-input.js must be covered by trigger-watcher");
+});
+
+test("GIVEN trigger-watcher WHEN checking documented src/main/terminals/stop-session.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/trigger-watcher.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/terminals/stop-session.js"), "src/main/terminals/stop-session.js must be covered by trigger-watcher");
+});
+
+test("GIVEN trigger-watcher WHEN checking documented src/main/terminals/input-attach.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/trigger-watcher.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/terminals/input-attach.js"), "src/main/terminals/input-attach.js must be covered by trigger-watcher");
+});
+
+test("GIVEN ipc-bridge WHEN checking documented claude-auth.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/ipc-bridge.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("claude-auth.js"), "claude-auth.js must be covered by ipc-bridge");
+});
+
+test("GIVEN ipc-bridge WHEN checking documented delete-session-target.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/ipc-bridge.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("delete-session-target.js"), "delete-session-target.js must be covered by ipc-bridge");
+});
+
+test("GIVEN ipc-bridge WHEN checking documented public/utils.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/ipc-bridge.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/utils.js"), "public/utils.js must be covered by ipc-bridge");
+});
+
+test("GIVEN ipc-bridge WHEN checking documented src/main/terminals/stop-process-tree.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/ipc-bridge.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/terminals/stop-process-tree.js"), "src/main/terminals/stop-process-tree.js must be covered by ipc-bridge");
+});
+
+test("GIVEN ipc-bridge WHEN checking documented public/session-projection-diagnostics.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/ipc-bridge.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/session-projection-diagnostics.js"), "public/session-projection-diagnostics.js must be covered by ipc-bridge");
+});
+
+test("GIVEN session-cache WHEN checking documented conversation-meta.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/session-cache.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("conversation-meta.js"), "conversation-meta.js must be covered by session-cache");
+});
+
+test("GIVEN session-cache WHEN checking documented public/bridge-url.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/session-cache.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/bridge-url.js"), "public/bridge-url.js must be covered by session-cache");
+});
+
+test("GIVEN session-cache WHEN checking documented src/main/session-index/read-counters.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/session-cache.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/session-index/read-counters.js"), "src/main/session-index/read-counters.js must be covered by session-cache");
+});
+
+test("GIVEN session-cache WHEN checking documented src/main/app/main-loop-monitor.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/session-cache.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/app/main-loop-monitor.js"), "src/main/app/main-loop-monitor.js must be covered by session-cache");
+});
+
+test("GIVEN schedule-runner WHEN checking documented src/main/shared/normalize-project-path.js THEN ownership is declared", () => {
+  const doc = ".ai/contexts/schedule-runner.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("src/main/shared/normalize-project-path.js"), "src/main/shared/normalize-project-path.js must be covered by schedule-runner");
+});
+
+test("GIVEN session-state WHEN checking documented public/index.html THEN ownership is declared", () => {
+  const doc = ".ai/contexts/session-state.md";
+  const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+  assert.ok(!result.uncovered.includes("public/index.html"), "public/index.html must be covered by session-state");
+});
+
+test('GIVEN replay dd7afe72 WHEN checking current owners THEN its documentation is accepted', () => {
+  const files = [".ai/contexts/app-dialogs.md",".ai/contexts/window-frame.md","CHANGELOG.md","docs/background-agents.md","docs/session-restore.md","public/app.js","public/file-panel.js","test/dom-file-panel-unsaved-guard.test.js","test/dom-ui-notice-log.test.js"];
+  const result = checkDocs({ files, labels: [], documents: realDocuments, trackedFiles: realFiles });
+  assert.equal(result.ok, true, result.message);
+});
+
+test('GIVEN replay 3f382b5f WHEN checking current owners THEN its documentation is accepted', () => {
+  const files = [".ai/contexts/app-dialogs.md",".ai/contexts/bg-agents.md","CHANGELOG.md","public/app.js","public/resume-guard.js","test/attach-resume-wording.test.js","test/detach-undo.test.js","test/resume-guard-live.test.js","test/schedule-live-resume.test.js","test/send-to-background-renderer.test.js"];
+  const result = checkDocs({ files, labels: [], documents: realDocuments, trackedFiles: realFiles });
+  assert.equal(result.ok, true, result.message);
 });

@@ -1,5 +1,8 @@
 ---
 covers:
+  - "src/main/terminals/terminal-input.js"
+  - "src/main/terminals/stop-session.js"
+  - "src/main/terminals/input-attach.js"
   - "src/main/terminals/composer-state.js"
   - "src/main/triggers/session-status.js"
   - "src/main/triggers/trigger-actions.js"

@@ -166,20 +166,33 @@ ignores those pages, including every `README.md`.
 
 A pattern needs a literal directory or filename prefix: a leading `**`,
 `*.js` or `*/app.js` is invalid; `src/main/projects/project-delete*.js` is
-valid. There is no files-per-pattern limit. Instead, each tracked file may have
+valid. Root-level patterns without `/` must be exact paths: `s*` and
+`main*.js` are invalid. There is no files-per-pattern limit. Instead, each tracked file may have
 at most four covering documents, counting a document once even if its patterns
 overlap. A fifth owner is a validation error, including for non-app files.
 Choose a small owner set for hub files; do not add every context that cites them.
 
-For each changed app file covered by a doc, at least one changed doc must cover
-that file and change its body outside the initial YAML front matter, compared
-with the merge-base version. CRLF/LF differences alone do not count. A new doc
-needs a nonempty body. Changing only metadata or an unrelated page does not
+The checker explicitly declares seven hubs: `main.js`, `preload.js`,
+`public/app.js`, `public/file-panel.js`, `public/style.css`, `public/sidebar.js`
+and `public/index.html`. A changed hub accepts a body change in any eligible
+coverage doc, even one that does not declare that hub in `covers`. Its own
+owners are needed only if no other eligible coverage body changed; an owner
+still needs a body change. This exception does not extend to other files in
+the same PR.
+
+For each changed non-hub app file covered by a doc, at least one changed doc
+must cover that file and change its body outside the initial YAML front matter.
+The PR head document is compared with its merge-base version, using Git objects
+for both snapshots; prose present only in the merge checkout cannot count.
+Whitespace-only edits (including blank lines and CRLF/LF changes) do not count.
+A new doc needs non-whitespace body content. Changing only metadata does not
 satisfy the rule. If several docs cover a file, one is sufficient mechanically.
 A deleted doc cannot count.
-App files with no covering doc keep the previous fallback: any changed doc
-under `docs/` or `.ai/contexts/`, or `README.md`. The check prints all uncovered
-app files and their count, including on success; this inventory is advisory.
+Non-hub app files with no covering doc retain a fallback: any changed eligible
+coverage Markdown doc under `docs/` or `.ai/contexts/`. ADRs, product pages,
+`_issues.md` and every `README.md` are excluded here too. The check prints all
+uncovered app files and their count, including on success; this inventory is
+advisory.
 `CHANGELOG.md` and `.ai/shared-guidelines.md` alone do not satisfy the gate.
 Non-app changes need no doc update, but their coverage metadata is validated.
 

@@ -1,5 +1,6 @@
 ---
 covers:
+  - "src/main/shared/normalize-project-path.js"
   - "public/schedules-view.js"
   - "src/main/schedules/run-schedule-now-target.js"
   - "src/main/schedules/schedule-background.js"

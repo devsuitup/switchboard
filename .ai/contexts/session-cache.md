@@ -1,5 +1,9 @@
 ---
 covers:
+  - "conversation-meta.js"
+  - "public/bridge-url.js"
+  - "src/main/session-index/read-counters.js"
+  - "src/main/app/main-loop-monitor.js"
   - "archived-projects.js"
   - "cache-effects.js"
   - "db.js"

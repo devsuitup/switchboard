@@ -1,5 +1,7 @@
 ---
 covers:
+  - "public/choice-dialog.js"
+  - "public/resume-guard.js"
   - "public/app-dialogs.js"
   - "public/app-notices.js"
   - "public/dialogs.js"

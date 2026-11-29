@@ -1,5 +1,6 @@
 ---
 covers:
+  - "public/index.html"
   - "cli-session-state.js"
   - "local-transcript-activity.js"
   - "public/app.js"

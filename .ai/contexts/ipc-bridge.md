@@ -1,5 +1,10 @@
 ---
 covers:
+  - "claude-auth.js"
+  - "delete-session-target.js"
+  - "public/utils.js"
+  - "src/main/terminals/stop-process-tree.js"
+  - "public/session-projection-diagnostics.js"
   - "src/main/projects/last-known-projects.js"
   - "main.js"
   - "preload.js"

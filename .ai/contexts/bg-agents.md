@@ -1,5 +1,8 @@
 ---
 covers:
+  - "claude-binary.js"
+  - "delete-session-guard.js"
+  - "public/resume-guard.js"
   - "bridge-session-id.js"
   - "project-root.js"
   - "public/agents-view.js"
