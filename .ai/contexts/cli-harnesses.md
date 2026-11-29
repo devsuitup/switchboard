@@ -126,8 +126,9 @@ Startup body selection does not restrict watcher/adoption candidates or change
 launch tags, fork ownership or resume UUIDs. See session-cache.md for the
 day selector, metadata-only name repair and root relocation contracts.
 
-Issue #820 adds `src/main/harnesses/index.js`, `src/main/harnesses/claude.js` and
-`src/main/harnesses/contract.js` at the upstream paths, before ADR 0005's context move.
+Issue #820 adds `harnesses/index.js`, `harnesses/claude.js` and
+`harnesses/contract.js` at the upstream paths; ADR 0005 step 10 (#1357) moves
+them to `src/main/harnesses/`.
 The design follows Ali Basiri's upstream commits `ac72985f` and `f5e38a75`;
 the fork's transcript and lifecycle implementations remain in place.
 
@@ -240,7 +241,7 @@ writable-store reconciliation, not the worker transport or Electron's binding.
 
 `src/main/harnesses/codex.js` is a port of Ali Basiri's upstream adapter (doctly/switchboard
 `896783ba`, `e71e6f0c`, the title index of `fe7fba01`, the viewer half of
-`966715db`, the argv builder of the final `upstream/main:src/main/harnesses/codex.js`),
+`966715db`, the argv builder of the final `upstream/main:harnesses/codex.js`),
 re-shaped for the fork's contract. Measured against 237 rollouts on
 2026-11-19 (codex-cli 0.160.0), which settled the deviations from upstream.
 
