@@ -109,6 +109,7 @@ test('githubSlug picks markers absent from the decoded heading and keeps the old
   assert.equal(githubSlug('Use \uE000 `x` \uE001'), 'use--x-');
   assert.equal(githubSlug('Step 2 and `a` 10'), 'step-2-and-a-10');
   assert.equal(githubSlug('Use [x](&#xE000;&#xE001;) &#xE[002](a);0&#xE[003](b);'), 'use-x-0');
+  assert.equal(githubSlug('Use [x](&#xE000;&#xE001;) [label]`a`(&#xE00<i></i>2;0&#xE00<i></i>3;)'), 'use-x-labela0');
   assert.equal(githubSlug('`x`_y_'), 'xy');
   assert.equal(githubSlug('_x_`y`'), 'xy');
   assert.equal(githubSlug('Use [link](`target`) `shown`'), 'use-link-shown');

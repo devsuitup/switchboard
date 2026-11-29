@@ -44,35 +44,46 @@ function renderPlain(text) {
     .replace(/(^|[^\p{L}\p{N}_])(__|_)(?=\S)([\s\S]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3'));
 }
 
-function freeMarkers(heading) {
+function unusedMarkerChars(heading, spans) {
   let outside = '';
   let from = 0;
-  for (const span of codeSpans(heading)) {
+  for (const span of spans) {
     outside += heading.slice(from, span.start);
     from = span.end;
   }
   outside += heading.slice(from);
   const used = heading + decodeEntities(heading) + renderPlain(outside);
-  const found = [];
-  for (let c = 0xe000; c <= 0xf8ff && found.length < 2; c++) {
-    if (!used.includes(String.fromCharCode(c))) found.push(String.fromCharCode(c));
+  const free = [];
+  for (let c = 0xe000; c <= 0xf8ff; c++) if (!used.includes(String.fromCharCode(c))) free.push(String.fromCharCode(c));
+  return free;
+}
+
+function renderWithMarkers(heading, spans, open, close) {
+  let protectedText = '';
+  let at = 0;
+  spans.forEach((span, i) => {
+    protectedText += `${heading.slice(at, span.start)}${open}${i}${close}`;
+    at = span.end;
+  });
+  const rendered = renderPlain(protectedText + heading.slice(at));
+  const pattern = new RegExp(`${open}(\\d+)${close}`, 'g');
+  const seen = new Set();
+  for (const m of rendered.matchAll(pattern)) {
+    const index = Number(m[1]);
+    if (index >= spans.length || seen.has(index)) return null;
+    seen.add(index);
   }
-  if (found.length < 2) throw new Error('no free private-use marker pair for heading slug');
-  return found;
+  const rest = rendered.replace(pattern, '');
+  if (rest.includes(open) || rest.includes(close)) return null;
+  return rendered.replace(pattern, (whole, i) => spans[Number(i)].content);
 }
 
 function githubSlug(heading) {
-  const [open, close] = freeMarkers(heading);
-  const code = [];
-  let protectedText = '';
-  let at = 0;
-  for (const span of codeSpans(heading)) {
-    protectedText += `${heading.slice(at, span.start)}${open}${code.length}${close}`;
-    code.push(span.content);
-    at = span.end;
-  }
-  protectedText += heading.slice(at);
-  const text = renderPlain(protectedText).replace(new RegExp(`${open}(\\d+)${close}`, 'g'), (whole, i) => code[Number(i)]);
+  const spans = codeSpans(heading);
+  const free = unusedMarkerChars(heading, spans);
+  let text = null;
+  for (let k = 0; text === null && k + 1 < free.length; k += 2) text = renderWithMarkers(heading, spans, free[k], free[k + 1]);
+  if (text === null) throw new Error('no usable private-use marker pair for heading slug');
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
 
