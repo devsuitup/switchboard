@@ -60,7 +60,8 @@ session. User doc: `docs/touched-files.md`. IPC and its guard row:
   local row's `state` is checked when the list is built: `present`, `gone`
   (`ENOENT`/`ENOTDIR`), `not-file`, `unreadable` (other error, or no answer in
   3 s) or `refused` (see "Trust"). A remote row is `unknown` until its host
-  answers ("Remote sessions" below).
+  answers, except a path refused locally before transport, which is `refused`
+  at once ("Remote sessions" below).
 - The list is not live: built on open and on refresh, never on busy-to-idle.
 
 ## Trust: the paths are attacker-influenced
@@ -77,11 +78,16 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
   network), a rooted path with no drive, a drive-relative one.
 - **A relative path** resolves only against `verifiedTranscriptCwd`
   (`encode-project-path.js`): the transcript's own `cwd` must encode back to its
-  folder. Parent and each subagent are verified on their own transcript, so a
-  worktree subagent's relative paths stay `relative-no-cwd`. The Changes
-  target's cwd is never used.
-- **Before any `stat`**, `isSensitivePathAsync` runs (fail closed): a hit or a
-  throw gives `refused` and no `stat`. The row stays, so the user sees the
+  folder, or equal the folder's recorded remap (`.ai/contexts/session-cache.md`,
+  "Transcript cwd trust"). Parent and each subagent are verified on their own
+  transcript, so a subagent whose cwd encodes to another folder (a worktree, for
+  instance) and matches no remap leaves its relative paths `relative-no-cwd`.
+  The Changes target's cwd is never used.
+- **Before any `stat`**, `isSensitivePathAsync` runs: the credential-directory
+  denylist over the literal and realpath candidates, 8.3 and `\\?\` forms
+  included, failing closed when a realpath or ancestor lookup fails other than
+  as missing (`.ai/contexts/ipc-bridge.md`, "Sensitive-path candidates"). A hit or a throw
+  gives `refused` and no `stat`. The row stays, so the user sees the
   session reached for it.
 - **Listing is not opening.** Only a row with `openable === true` and
   `state === 'present'` is clickable, through the main read guards (sensitive
@@ -99,10 +105,14 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
 
 - 500 resolved rows and 500 unresolved; overflow is the `omitted` counter (each
   duplicate of an overflowing path counts again), not a kept set.
-- A prefilter (`tool_use` plus a quoted tool name) keeps `JSON.parse` off other
-  lines. A passing line over 4 Mi characters is skipped: a tool call carries at
-  most a model output. A line over 32 MiB without a newline is skipped too. Both
-  count in `coverage.skippedLines`, shown in the summary.
+- `extractTouches` takes only lines that pass its prefilter (`tool_use` plus a
+  quoted tool name) and skips a passing line over 4 Mi characters: a tool call
+  carries at most a model output. The prefilter does not keep `JSON.parse` off
+  the cache scan: `backwards` parses every line under the 32 MiB limit once,
+  tool line or not and whatever its length, to read its timestamp, then hands
+  the object to `extractTouches`. A line over 32 MiB without a newline is
+  skipped unparsed. Skipped lines of both kinds count in
+  `coverage.skippedLines`, shown in the summary.
 - 256 MiB of transcript per list build across the session's files, then
   `coverage.truncated`.
 - **The disk check is bounded as a whole.** Sensitivity guard (realpath, lstat)
@@ -175,9 +185,6 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
 - Decided (issue #309): Touched is its own tab and toggle (`Touched`, after the
   conditional `Diff`), not a Changes section, because the issue keeps the
   Changes panel out of scope.
-- Remote sessions use the local mirror with the same parser, cache, window and
-  ordering, and the remote transport for disk and opening. Terminal links stay
-  unavailable remotely (see "One route into Touched").
 
 ## Not covered
 
@@ -188,8 +195,8 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
 ## Remote sessions (#454)
 
 - `listSessionTouchedFiles` reads `mirrorProjectsDirFor(dataDir, alias)/<folder>`
-  with the local cache and enumeration (subagents included) and POSIX rules even
-  on Windows. A path must be absolute with no control character and no `..`
+  with the local parser, cache, enumeration (subagents included), window and
+  ordering, and POSIX rules even on Windows. A path must be absolute with no control character and no `..`
   segment, checked before normalisation, else `invalid-remote-path`: relative
   paths stay unresolved even with a recorded cwd. Local guards and stats never
   inspect a remote path.
@@ -276,7 +283,8 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
 - Only the Touched check resolves file and root with `fs.realpathSync.native`
   (8.3 names, junctions, temp aliases) before deriving the relative Git path;
   containment ignores case on Windows and refuses sibling prefixes. The native
-  paths feed only that comparison and the relative operand; discovery and the
+  paths feed that comparison, the relative operand and a `.git`-segment check
+  on the native file path (`hasGitSegment(canonicalPath)`); discovery and the
   shared guards keep the shared resolver's spelling. A missing repository file is
   refused before the operand, so mismatched temp spellings cannot turn a refusal
   into plain editing.
@@ -306,8 +314,14 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
   mixed EOL, an oversized HEAD blob, a blob read other than success or exit 128,
   a failed reread) opens the guarded content as both sides, EOL folded. Refusals
   that stay refusals include: a binary file or HEAD blob, invalid UTF-8 (never
-  lossy, never editable), a hard link inside a repository (`hardlink`), size,
-  non-file, unreadable.
+  lossy, never editable), size, non-file, unreadable.
+- A hard link inside a repository is refused (`hardlink`) only when the read
+  reaches the repository guard (`resolveTargetInsideRepo`): the relative
+  operand must pass `isSafeRevPathOperand` and the reread must find the
+  repository. Otherwise the plain fallback comes first and gives an editable
+  plain pair whose `git: false` save writes the hard link in place: a rev-unsafe
+  operand (`invalid-path`, for instance a root-level name starting with `-`), a
+  failed reread (`repo`), or a discovery that fell back to plain.
 - Panel reads and saves use the strict UTF-8 decoder, so a save after a refused
   open leaves the original bytes.
 - A final symlink opens plain read-only (`createReadOnlyViewer`, no Save);
@@ -321,7 +335,8 @@ attacker's choice. Listing one is harmless; the guards cover what the listing
   `writeTouchedChangesFile` (rediscovery, then `writeChangesFile`'s byte-version
   check). Other pairs carry `versionOf` of the opened bytes; the save checks it,
   keeps the sole EOL and the BOM, and returns the new version for later saves
-  and watcher compares. A hard link outside a repository is written in place; a
+  and watcher compares. A hard link on a plain pair (outside a repository, or a
+  fallback above) is written in place; a
   mixed-EOL file (a plain pair, even inside a repository) saves as LF; a save
   without a version keeps the expected-content guard. Saving a deleted file
   answers "File does not exist" and recreates nothing.
@@ -478,8 +493,8 @@ and Touched park an unanswered Diff; its button restores the same editor. See
 
 ## Images
 
-- Local opens request `{ editor: true, image: true }`; remote reads never do.
-  Main runs the Git metadata, sensitive-path, regular-file and 2 MiB guards
+- Only local reads request images ("One route into Touched"). Main runs the
+  Git metadata, sensitive-path, regular-file and 2 MiB guards
   before sniffing. `src/main/files/panel-image.js` recognises PNG, JPEG, GIF,
   WebP and BMP by signature, not extension. SVG stays text; ICO and other binary
   formats are refused. GIF and WebP count only when the buffer holds a NUL byte,
@@ -487,14 +502,14 @@ and Touched park an unanswered Diff; its button restores the same editor. See
 - `openTouchedImage` shares the tab layout and return list, sets `image`,
   `editable=false`, `noDiff=true`, watches the file and rereads with the image
   flag on `file-changed`. It renders an `img.panel-image` with a `data:` source,
-  within the existing CSP and without ViewerPanel (#827). Images fit the pane; a
-  click toggles intrinsic size. Format, Mode, Save and Reload hide. A decode
+  allowed by the CSP's `img-src 'self' data:`, without ViewerPanel. Images fit
+  the pane; a click toggles intrinsic size. Format, Mode, Save and Reload hide. A decode
   failure shows the unsupported-format refusal; errors from detached images are
   ignored, so an old render cannot refuse the current image. Refresh clears open
   errors and refusals.
-- On a local list a `binary`, `encoding` or `too-large` refusal (open or image
-  reread) shows "This file can't be shown here." with one action; remote lists
-  show the reason. An extension in the
+- The "This file can't be shown here." refusal ("One route into Touched") also
+  follows a `binary`, `encoding` or `too-large` image reread. Its one action:
+  an extension in the
   [viewer allowlist](viewer-panel.md#local-file-actions-1203) (case-insensitive)
   offers Open with system viewer (`openPath(path, { viewer: true })`, whose main
   guards are in that section); others offer Show in folder. Unflagged `openPath`
