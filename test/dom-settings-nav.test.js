@@ -276,6 +276,18 @@ test('filter ignores dynamic values and statuses but keeps descriptive prose sea
   for (const [selector, text] of texts) assert.equal(h.q(selector).textContent, text);
 });
 
+test('What is sent names the current full-page views and both CLI runtimes', async t => {
+  const h = setup(t);
+  await h.open();
+  const summary = [...h.w.document.querySelectorAll('.settings-details summary')].find(el => el.textContent === 'What is sent');
+  assert.ok(summary, 'the What is sent explanation is rendered');
+  const text = summary.closest('.settings-details').querySelector('.settings-description').textContent;
+  const agentFilesTab = h.q('.sidebar-tab[data-tab="memory"]').title;
+  assert.ok(text.includes(`while Settings, ${agentFilesTab}, Stats, the Agents view or another full-page view replaces the terminals`), text);
+  assert.ok(text.includes('every Claude or Codex session from start to exit'), text);
+  assert.doesNotMatch(text, /\bMemory\b/);
+});
+
 test('filter beta leaves only its row under General and dims every other navigation item', async t => {
   const h = setup(t);
   await h.open();
