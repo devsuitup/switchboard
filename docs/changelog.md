@@ -151,6 +151,61 @@ Reviewers still check that each affected document is updated and named.
 Repository label creation and required-check settings are maintained separately
 from this workflow.
 
+## Doc references
+
+`scripts/check-doc-refs.js` checks that what the documentation cites still
+exists. It reads `docs/**/*.md`, `.ai/**/*.md` and `README.md` from the working
+tree (tracked plus untracked, not ignored, files), skipping fenced code blocks.
+It runs as the blocking `docs-refs` job in `.github/workflows/test.yml` on every
+PR and push, at the end of `task check`, and in the pre-commit fast check when a
+Markdown file is staged.
+
+```bash
+node scripts/check-doc-refs.js [--root <dir>] [--allow <file>]
+```
+
+It exits 0 when every reference holds, 1 when one fails or the allow-list has an
+error, and 2 on invalid arguments or an unreadable allow-list. Each failure is
+printed as `doc:line: category: ref — reason`, then a count per category.
+
+| Category | What is checked |
+|---|---|
+| `path` | A relative Markdown link or reference definition (`[x](../public/app.js)`, `[x]: path`) resolves from the doc's directory to a file or a directory, the repository root included (`[repository](../)`); a leading `/` means the repository root; URLs and `mailto:` are skipped. A backticked path that contains a `/` resolves from the repository root, from the doc's directory, or as the tail of a repository path; it is only treated as a repository path when its first segment exists there, so a branch name such as `test/<topic>` fails and goes to the allow-list. A backticked bare filename with a known extension (`.js`, `.cjs`, `.mjs`, `.ts`, `.json`, `.md`, `.yml`, `.yaml`, `.sh`, `.ps1`, `.css`, `.html`) must be the name of a repository file, at the root, in the doc's directory or anywhere in the tree; a file outside the repository (a file in the CLI's home directory, a library) goes to the allow-list. `./` and `../` paths resolve from the doc's directory or as a tail; without a known extension such a path is taken for a require specifier and skipped when it resolves nowhere |
+| `line` | `` `path:N` ``, `` `path:A-B` `` and links ending in `#LN` or `#LA-LB`: the file exists and has at least that many lines |
+| `anchor` | `[x](file.md#slug)` and `[x](#slug)`: the target Markdown file has a heading with that slug, or an `<a id>`/`<a name>` anchor. Slugs follow GitHub: the heading's rendered text (code spans kept literally, link text kept, emphasis markers, HTML tags and images dropped, HTML entities decoded), lower-cased, punctuation dropped except `-` and `_`, spaces to hyphens; a slug already taken gets `-1`, `-2`…, so headings `Twice`, `Twice`, `Twice-1` give `twice`, `twice-1`, `twice-1-1` |
+| `symbol` | A backticked identifier (`name`, `a.b`, `name()`) written directly before ``in `file` `` or ``(`file` ``, directly after `` `file` `` with only a space between, or in a comma list right after a parenthesised path (`` (`public/app.js`, `a`, `b`) ``, the path containing a `/`): the last segment of the identifier occurs as a whole word in that file |
+| `setting` | `` `settings.<key>` ``, and every backticked identifier in a table column headed `Key` in a doc that cites `setting-defaults.js`, with or without outer pipes: the key exists in `SETTING_DEFAULTS` (`public/setting-defaults.js`) |
+
+It does not check: bare names without a known extension, paths starting with
+`~`, `/` or `$`, paths with spaces, placeholders or globs (`<id>`, `*`),
+anything inside fenced code, links inside inline code, anchors into
+non-Markdown files other than `#L`, an identifier and file split across two
+sentences, and a comma list after a bare filename. A bare filename passes when
+any repository file has that name, so a deleted file whose name survives
+elsewhere in the tree (a homonym in another directory) is not caught; cite the
+path with its directory to have it checked exactly. Where a rule would fail on a
+correct reference, it is narrowed; a reference that is correct but points
+outside the repository is allow-listed instead.
+
+**Prefer symbol references to line numbers.** Write `` `fooBar()` in
+`public/app.js` `` rather than `` `public/app.js:120` ``: the symbol check
+follows the code through edits, while a line number only fails once the file
+gets shorter than it, and points at the wrong place long before that.
+
+### Exceptions
+
+`scripts/doc-refs-allow.json` lists the true exceptions: paths created at run
+time (the CLI's agent worktrees), generated bundles, examples, paths inside an
+installed build, and the target layout an ADR plans. Each entry is
+`{ "doc": "<path>", "ref": "<ref as printed>", "reason": "<why>" }`, all three
+non-empty, and suppresses that ref on every line of that doc. A ref of
+`<category>:*` covers every failure of one category in that doc; use it only for
+a record pinned to a past commit, such as an ADR's measured line numbers. An
+entry that suppresses nothing is itself an error, so the list shrinks when the
+doc is fixed. Fix the doc to match the code; never change the code to match the
+doc, and never add an entry for a reference that is simply wrong.
+`test/check-doc-refs.test.js` covers each rule, the allow-list and the wiring.
+
 ## What's new in the app
 
 On startup the renderer asks the main process (`whats-new-startup`), which

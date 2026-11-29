@@ -306,9 +306,12 @@ pushes to `main` and `release/*` run Node 22/Linux+Windows. Matrix keys remain `
 `os`, with no job-name override, retaining contexts such as
 `test (22, ubuntu-latest)`. No step depends on a Node 20 or Windows/Node 20
 cell. Linux real-bwrap enforcement stays on every Linux test cell; patch
-coverage stays on PR Node 22/Linux only. Lint and e2e still run for every PR
+coverage stays on PR Node 22/Linux only. Lint, docs-refs and e2e still run for every PR
 and push to these branches; changelog and docs stay PR-only. Test jobs have 25 minutes; lint,
-changelog, docs and e2e have 10 each.
+changelog, docs, docs-refs and e2e have 10 each. `docs-refs` runs
+`node scripts/check-doc-refs.js` on Node 20 with no install step (the script has
+no dependency) and is blocking; its rules are in
+[changelog.md](../../docs/changelog.md#doc-references).
 
 The `docs` job invokes `scripts/check-docs.js` with the PR base/head SHAs and
 repository/PR number, full checkout history and `GH_TOKEN`. It reuses

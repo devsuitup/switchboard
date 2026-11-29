@@ -1188,7 +1188,7 @@ Row layout (#1275): projects reuse `.project-group`/`.project-header`; a row is 
 text is `.schedule-next`, the full state its title; `.schedule-last` (`aria-expanded`) replaces
 `details` and shows the newest finished run; a live run spins Run now without disabling it.
 Project folds live in the in-memory `schedulesCollapsed`. The spinners pause with
-`busy-spinners-paused` (`docs/decisions/0002`).
+`busy-spinners-paused` (`docs/decisions/0002-discrete-steps-sidebar-animations.md`).
 
 Sizes (#1238): only Retry keeps `.settings-action-btn`. `#schedules-content` sets
 `overflow-wrap: anywhere` so long paths, names and refusals break inside the

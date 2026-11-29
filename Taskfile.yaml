@@ -94,8 +94,10 @@ tasks:
       - node scripts/check-fast.js
 
   check:
-    desc: Run tests + lint (pre-commit / pre-push gate)
+    desc: Run tests + lint + doc references (pre-commit / pre-push gate)
     deps: [test, lint]
+    cmds:
+      - node scripts/check-doc-refs.js
 
   ci:
     desc: CI gate — runs test then lint, verbose, exits on first failure

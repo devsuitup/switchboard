@@ -82,7 +82,8 @@ test('staged ACMR NUL list ignores deletions and preserves spaces', (t) => {
 test('runs staged JS lint then each actual matching test once, using current Node', (t) => {
   const options = rig(t, { files: ['public\\foo.js', 'test/foo.test.js', 'README.md'] });
   assert.equal(runFast(options), 0);
-  const [lint, ...tests] = options.calls;
+  const [refs, lint, ...tests] = options.calls;
+  assert.match(refs.args[0], /check-doc-refs\.js$/);
   assert.ok(lint, 'lint must run');
   assert.equal(lint.command, process.execPath);
   assert.match(lint.args[0], /eslint[\\/]bin[\\/]eslint\.js$/);
@@ -107,10 +108,10 @@ test('SKIP_TESTS keeps lint and skips tests with task or direct invocation', (t)
   assert.ok(options.calls[0].args[0].includes('eslint'));
 });
 
-test('docs-only selection spawns neither lint nor tests', (t) => {
+test('docs-only selection runs only the doc reference check', (t) => {
   const options = rig(t, { files: ['docs/development.md'] });
   assert.equal(runFast(options), 0);
-  assert.deepEqual(options.calls, []);
+  assert.deepEqual(options.calls.map(call => call.args), [[path.join(__dirname, '..', 'scripts', 'check-doc-refs.js'), '--root', options.cwd]]);
 });
 
 test('lint failure blocks tests and returns its exit status', (t) => {
