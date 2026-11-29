@@ -536,7 +536,9 @@ blocks gets no notice from `guardResume`: it reports the part through
 `onBlocked` and returns `false`. It blocks a session live elsewhere unless the
 caller passed `allowBgAttach` and the session is a background one; a background
 session with a job id then attaches (`{attach, cwd}`), one without a job id is
-still blocked. The caller owns what follows: working-set restore and reload
+still blocked. For a merged session (`headSessionId`, `mergedMemberIds`) only
+the requested part may attach; any other live part blocks the whole open and is
+the part reported through `onBlocked`. The caller owns what follows: working-set restore and reload
 recovery collect those parts and show them in the `Restore:batch` error notice
 (`showLiveElsewhereNotice`); a trigger-file open fails its trigger with
 `session live elsewhere`; a caller without `onBlocked` gets only `false` for a blocked open. An interactive open of a background session without
