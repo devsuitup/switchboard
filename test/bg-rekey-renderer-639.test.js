@@ -58,7 +58,7 @@ test('shipped rekey preserves the terminal, panel owner and every outstanding se
   const panel = h.inCtx("filePanelState.get('old')");
   const shell = { panelSessionId: 'panel:old', ownerSessionId: 'old' };
   h.window.shell639 = shell;
-  h.inCtx("panelTerminals.set('old', shell639); panelSpawnsInFlight.add('old'); panelReopenAfterSpawn.add('old');");
+  h.inCtx("panelTerminals.set('old', shell639); panelSpawnsInFlight.set('old', shell639); panelReopenAfterSpawn.add('old');");
   h.receive('old', 'bg', 'background');
   assert.equal(h.w.openSessions.get('bg'), h.entry);
   assert.equal(h.w.toolBarOwner(), 'bg');

@@ -660,6 +660,34 @@ test('clicks during an in-flight close keep toggling: four of them leave no shel
   } finally { ctx.destroy(); }
 });
 
+for (const outcome of ['resolves', 'rejects']) {
+  test(`a spawn closed then re-keyed before it ${outcome} lets the new id open a shell again (#1384)`, async () => {
+    const gates = [];
+    const ctx = setupPanel({
+      openTerminal: () => (gates.length === 0
+        ? new Promise((resolve, reject) => { gates.push({ resolve, reject }); })
+        : { ok: true }),
+    });
+    try {
+      const { window, spies } = ctx;
+      window.sessionMap.set('new', { sessionId: 'new', projectPath: '/proj' });
+      window.switchPanel('owner');
+      const opening = window.togglePanelTerminal('owner');
+      window.togglePanelTerminal('owner'); // closed while the spawn is pending
+      window.rekeyPanelTerminalState('owner', 'new');
+
+      if (outcome === 'resolves') gates[0].resolve({ ok: true });
+      else gates[0].reject(new Error('ipc gone'));
+      await opening.catch(() => {});
+
+      assert.equal(ctx.inCtx('panelSpawnsInFlight.size'), 0, 'no id is left in flight once the spawn settled');
+      await window.togglePanelTerminal('new');
+      assert.equal(spies.openTerminal.length, 2, 'a Shell click for the re-keyed owner spawns a shell');
+      assert.equal(window.panelTerminalIsOpen('new'), true);
+    } finally { ctx.destroy(); }
+  });
+}
+
 // --- 9. Measurement, the toggle button, and the panel's own X ----------
 
 test('the region is laid out before the shell is measured, so the PTY is born at the right size', async () => {
