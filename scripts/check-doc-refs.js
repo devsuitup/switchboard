@@ -34,8 +34,8 @@ function decodeEntities(text) {
   });
 }
 
-function stripSyntax(text) {
-  return (text
+function renderPlain(text) {
+  return decodeEntities(text
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/<[^>]+>/g, '')
@@ -44,21 +44,28 @@ function stripSyntax(text) {
     .replace(/(^|[^\p{L}\p{N}_])(__|_)(?=\S)([\s\S]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3'));
 }
 
+function freeMarkers(heading) {
+  const used = heading + decodeEntities(heading);
+  const found = [];
+  for (let c = 0xe000; c <= 0xf8ff && found.length < 2; c++) {
+    if (!used.includes(String.fromCharCode(c))) found.push(String.fromCharCode(c));
+  }
+  if (found.length < 2) throw new Error('no free private-use marker pair for heading slug');
+  return found;
+}
+
 function githubSlug(heading) {
-  let marker = 0x2460;
-  while (heading.includes(String.fromCodePoint(marker))) marker++;
-  const mark = String.fromCodePoint(marker);
+  const [open, close] = freeMarkers(heading);
   const code = [];
   let protectedText = '';
   let at = 0;
   for (const span of codeSpans(heading)) {
-    protectedText += `${heading.slice(at, span.start)}${mark}`;
+    protectedText += `${heading.slice(at, span.start)}${open}${code.length}${close}`;
     code.push(span.content);
     at = span.end;
   }
   protectedText += heading.slice(at);
-  const text = stripSyntax(protectedText).split(mark)
-    .map((piece, i) => decodeEntities(piece) + (i < code.length ? code[i] : '')).join('');
+  const text = renderPlain(protectedText).replace(new RegExp(`${open}(\\d+)${close}`, 'g'), (whole, i) => code[Number(i)]);
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
 
