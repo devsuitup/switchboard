@@ -44,6 +44,7 @@ function coverPattern(glob) {
 
 function coverageMap(documents, trackedFiles) {
   const coverage = new Map();
+  const verified = new Map();
   const errors = [];
   for (const [doc, text] of Object.entries(documents)) {
     if (!isCoverageDoc(doc)) continue;
@@ -58,8 +59,12 @@ function coverageMap(documents, trackedFiles) {
       if (!front) throw new Error('unterminated front matter');
       const data = yaml.load(front[1], { schema: yaml.JSON_SCHEMA });
       if (!data || typeof data !== 'object' || Array.isArray(data)
-        || Object.keys(data).some(key => key !== 'covers') || !Array.isArray(data.covers)) {
-        throw new Error('front matter must contain only covers: an array of source paths/globs');
+        || Object.keys(data).some(key => key !== 'covers' && key !== 'verified') || !Array.isArray(data.covers)) {
+        throw new Error('front matter must contain only covers: an array of source paths/globs and optional verified');
+      }
+      if (Object.hasOwn(data, 'verified') && (typeof data.verified !== 'string'
+        || !/^[0-9a-fA-F]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(data.verified))) {
+        throw new Error('verified must be a string matching <hex sha 7-40> <YYYY-MM-DD> with one space');
       }
       const patterns = data.covers.map(glob => {
         const pattern = coverPattern(glob);
@@ -67,6 +72,7 @@ function coverageMap(documents, trackedFiles) {
         return pattern;
       });
       coverage.set(doc, patterns);
+      verified.set(doc, data.verified ?? null);
     } catch (err) {
       errors.push(doc + ': ' + err.message);
     }
@@ -75,7 +81,7 @@ function coverageMap(documents, trackedFiles) {
     const owners = [...coverage].filter(([, patterns]) => patterns.some(pattern => pattern.test(file))).map(([doc]) => doc);
     if (owners.length > 4) errors.push(file + ': covered by ' + owners.length + ' docs (maximum 4): ' + owners.join(', '));
   }
-  return { coverage, errors };
+  return { coverage, verified, errors };
 }
 
 function checkDocs({ files, labels, body = '', documents = {}, previousDocuments = {}, trackedFiles = files }) {
@@ -170,4 +176,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { checkDocs, coverageMap };
+module.exports = { checkDocs, coverageMap, isCoverageDoc };

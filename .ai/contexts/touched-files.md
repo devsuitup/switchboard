@@ -1,4 +1,5 @@
 ---
+verified: 32983283 2026-11-29
 covers:
   - "public/file-panel.js"
   - "public/touched-files-view.js"

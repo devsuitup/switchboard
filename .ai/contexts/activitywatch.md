@@ -1,4 +1,5 @@
 ---
+verified: f9e691b7 2026-11-29
 covers:
   - "public/activity-reporting-panel.js"
   - "src/main/integrations/activitywatch/activitywatch-client.js"

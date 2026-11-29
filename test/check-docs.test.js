@@ -554,3 +554,41 @@ test('GIVEN replay 3f382b5f WHEN checking current owners THEN its documentation 
   const result = checkDocs({ files, labels: [], documents: realDocuments, trackedFiles: realFiles });
   assert.equal(result.ok, true, result.message);
 });
+
+for (const stamp of ['abcdef0 2026-11-29', 'ABCDEF01'.repeat(5) + ' 2026-01-02']) {
+  test('GIVEN valid verified stamp ' + stamp + ' WHEN validating THEN it is accepted without resolving git', () => {
+    const result = checkDocs({ files: [], labels: [], trackedFiles: ['main.js'],
+      documents: { 'docs/stamped.md': '---\ncovers: ["main.js"]\nverified: ' + stamp + '\n---\n# Doc' } });
+    assert.equal(result.ok, true, result.message);
+  });
+}
+
+for (const value of ['null', 'true', '123', '[]', '{}', '""', '"abcdef 2026-11-29"',
+  '"' + 'a'.repeat(41) + ' 2026-11-29"', '"ghijklm 2026-11-29"', '"abcdef0 2026-1-29"',
+  '"abcdef0  2026-11-29"', '"abcdef0\\t2026-11-29"', '"abcdef0 2026-11-29 extra"', '" abcdef0 2026-11-29"', '"abcdef0 2026-11-29\\n"']) {
+  test('GIVEN malformed verified ' + value + ' WHEN validating THEN the doc and stamp reason are reported', () => {
+    const result = checkDocs({ files: [], labels: [], trackedFiles: ['main.js'],
+      documents: { 'docs/stamped.md': '---\ncovers: ["main.js"]\nverified: ' + value + '\n---\n# Doc' } });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /docs\/stamped\.md: verified must be a string/);
+  });
+}
+
+test('GIVEN a valid verified stamp WHEN another unknown key is present THEN it is still rejected', () => {
+  const result = checkDocs({ files: [], labels: [], trackedFiles: ['main.js'],
+    documents: { 'docs/stamped.md': '---\ncovers: ["main.js"]\nverified: abcdef0 2026-11-29\nother: true\n---\n# Doc' } });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /docs\/stamped\.md:.*only covers.*verified/);
+});
+
+test('GIVEN a stamp-only edit WHEN covered code changes THEN the DoD gate still requires a body change', () => {
+  const doc = 'docs/terminal.md';
+  const previousDocuments = { [doc]: TERMINAL_DOC.replace('covers:', 'verified: abcdef0 2026-11-28\ncovers:') };
+  const documents = { [doc]: previousDocuments[doc].replace('abcdef0 2026-11-28', '1234567 2026-11-29') };
+  const options = { files: ['public/terminal.js', doc], trackedFiles: ['public/terminal.js', doc], documents, previousDocuments };
+  const result = runCli([...REFS, '--labels', '[]'], options);
+  assert.equal(result.code, 1);
+  assert.match(result.output, /This PR changes the app without documentation/);
+  assert.doesNotMatch(result.output, /front matter must/);
+  assert.equal(runCli([...REFS, '--labels', '[]'], { ...options, documents: { [doc]: documents[doc] + '\nCorrected behavior.' } }).code, 0);
+});

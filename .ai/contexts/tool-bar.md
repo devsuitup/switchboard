@@ -1,4 +1,5 @@
 ---
+verified: a1d6d37a 2026-11-29
 covers:
   - "public/style.css"
   - "public/tool-bar.js"

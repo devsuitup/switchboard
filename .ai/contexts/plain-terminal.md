@@ -1,4 +1,5 @@
 ---
+verified: 688565ff 2026-11-29
 covers:
   - "src/main/terminals/plain-terminal-shell.js"
   - "src/main/terminals/shell-profiles.js"

@@ -1,4 +1,5 @@
 ---
+verified: 93b54955 2026-11-29
 covers:
   - "derive-project-path.js"
   - "public/archived-manager.js"

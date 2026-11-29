@@ -1,4 +1,5 @@
 ---
+verified: d6587dae 2026-11-29
 covers:
   - "bridge-session-id.js"
   - "cli-session-state.js"

@@ -1,4 +1,5 @@
 ---
+verified: 944791ad 2026-11-29
 covers:
   - "public/index.html"
   - "cli-session-state.js"

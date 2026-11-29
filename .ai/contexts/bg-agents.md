@@ -1,4 +1,5 @@
 ---
+verified: d56a4ae3 2026-11-29
 covers:
   - "claude-binary.js"
   - "delete-session-guard.js"

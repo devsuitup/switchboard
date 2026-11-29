@@ -1,4 +1,5 @@
 ---
+verified: 65989837 2026-11-29
 covers:
   - "src/main/app/linux-startup.js"
   - "src/main/app/relaunch.js"

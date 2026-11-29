@@ -1,4 +1,5 @@
 ---
+verified: ece9003a 2026-11-29
 covers:
   - "public/choice-dialog.js"
   - "public/resume-guard.js"

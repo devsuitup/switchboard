@@ -1,4 +1,5 @@
 ---
+verified: 7156c294 2026-11-29
 covers:
   - "public/file-panel.js"
   - "src/main/changes/git-changes-file.js"
