@@ -59,6 +59,27 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
   grouped scope, foreign rejection, metadata/search deletion, changing ownership, producer fences,
   legacy receipts and remote identity. Physical folder/transcript removal is separate.
 
+## Deletion dialog and worktree history
+
+- `confirmAndDeleteProjectFolder` shows one explanatory message whenever a capabilities plan
+  opens the dialog, refused plans included (Confirm disabled); a failure without a plan never
+  opens it. The message has no branch for discard/archive, Git worktree inventory or folder
+  selection, so its worktree sentence is conditional on ownership: "Worktree session metadata
+  grouped under this project is discarded or archived with it. Independently owned worktree
+  history is kept in Switchboard." Changing a checkbox requests a fresh plan.
+- Delete ownership (distinct from the visibility rules above): local inventory groups the
+  `.worktrees`, `.claude-worktrees`, `.claude/worktrees` and `.work-files/worktrees` layouts
+  under the project when the ancestor directory exists (`resolveWorktreePath` checks only that
+  the directory exists, not that it is a Git repository), nested layouts with missing
+  intermediate worktrees included. Such groups are selected even without Git worktree rows;
+  Discard erases their session metadata, leaving it unchecked archives it, and the disk-folder
+  choice does not change which metadata is selected. A verified group with a distinct owner and
+  a matching `parentProjectPath` is `kept` and gets no writer units; histories outside these
+  layouts stay outside the manifest. Remote ownership is exact host/path.
+- Tests: test/dom-project-delete-history.test.js checks the visible prose against real planner
+  previews (both metadata choices, selected/unselected folders, grouped, independently owned
+  and absent histories); discovery ports and IPC transport are fixtures.
+
 ## Superseded previews (#1106)
 
 - One pending preview per webContents/canonical host-project pair: replacement aborts
