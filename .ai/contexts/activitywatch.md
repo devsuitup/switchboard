@@ -91,11 +91,14 @@ being keyed on the whole `data`, would fragment every event.
   - A headless scheduled run: from its spawn to its exit, or to a spawn error.
   - A background scheduled run: the span opens before
     `launchBackgroundSchedule()` reads the seed and runs `claude --bg`, so a
-    failed seed read or launch still reports a short span with no process. A
-    failed launch ends it once `launchBackgroundSchedule()` returns, after
-    stopping any job that already got an id; a successful one ends it when
-    `completion` settles — after the job's watch and its cleanup, which
-    retries with 30 s waits, so the span can outlast the job.
+    failed seed read reports a span with no process. A failed launch (no job
+    id captured, or a failure after one) may already have created a job; its
+    span ends once `launchBackgroundSchedule()` returns, after the cleanup
+    attempts, which can skip a joined or changed job, fail, or be left pending
+    (`cleanupPending`). A successful launch ends its span when `completion`
+    settles, after the job's watch and the cleanup routine, which retries with
+    30 s waits and does not guarantee the cleanup succeeded; the span can
+    outlast the job.
   - While reporting is on, the quit flush writes and ends every span still
     open (see [Quitting](#quitting)).
 - A PTY exit ends the span under both its real and original id (each unless
