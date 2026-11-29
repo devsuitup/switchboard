@@ -208,7 +208,7 @@ The panel shell gets the same function.
 For bash, zsh and fish on Linux and macOS, the function is defined without
 being typed into the shell, so it appears neither after the prompt nor in the
 shell's history. If the generated files cannot be written, bash and zsh get
-the typed line of the last row instead:
+the typed definition instead, as the other shells do:
 
 | Shell | How |
 |---|---|
