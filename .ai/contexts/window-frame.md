@@ -13,8 +13,7 @@ covers:
 **Purpose**: no system title bar, no Electron menu bar. The first row is a
 strip the app draws: `#sidebar-tabs` (menu button, tabs, drag region), the
 main area's top header, and on Windows and Linux the window controls over the
-top-right corner. The context also owns how the window closes and the bounds
-that keep a hung page from holding a close.
+top-right corner.
 
 ## Key files
 
@@ -38,8 +37,9 @@ that keep a hung page from holding a close.
 | macOS | `titleBarStyle: 'hidden'`, `trafficLightPosition` | Traffic lights centred in the strip. |
 
 - The overlay is `STRIP_HEIGHT` (32 DIP), coloured like `--surface-chrome` and
-  `--text-muted` (test-held) so it reads as strip; the theme repaints it via
-  `setTitleBarOverlay` (not on macOS). `--strip-height` equals `STRIP_HEIGHT`
+  `--text-muted` (test-held) so it reads as strip. The theme palette is spread
+  into the `BrowserWindow` options after them, before the window is built, and
+  later repaints it via `setTitleBarOverlay` (not on macOS). `--strip-height` equals `STRIP_HEIGHT`
   (test-held).
 - Under zoom the overlay stays 32 DIP while 32 CSS px shrink, so the strip and
   main headers take `--strip-min-height: max(var(--strip-height),
@@ -78,7 +78,7 @@ and no e2e journey covers it.
   take the remainder and the expand button moves below the strip.
   `window-full-screen` resets both insets: the lights leave with the title bar.
 - A `.terminal-container` never starts above `#terminals` (`inset: 0 20px 0
-  0`): a negative top would put it under the controls below 100 % zoom, where
+  0`, top padding 3px): a negative top would put it under the controls below 100 % zoom, where
   the header is only as tall as the overlay (test-held). The grid card's
   `top: -5px` sits under no control.
 
@@ -215,10 +215,11 @@ generations: a same- or lower-rank gesture joins, a higher one upgrades and
 re-asks consent, another window's invalidates. A bare close is always user
 intent, even in the 60 s cancelled-logoff window.
 
-**Order.** Unsaved edits, session question, renderer flush
+**Order.** Unsaved edits (Save/Discard/Cancel), session question, renderer flush
 (`EXIT_FLUSH_BOUND_MS`, 2 s), commit. A generation new, replaced or re-keyed
 before commit re-asks (`{ reask: true }`), except for external attempts and
-bound-ended checks. A committed attempt refuses interactive launches
+bound-ended checks. Launches stay allowed while the attempt is uncommitted
+(`launchAllowed()`); a committed attempt refuses interactive launches
 (`spawnPty`, `open-terminal`, remote attach, triggers), pending completions
 included; schedules bypass the gate. Non-macOS close carries its token
 through `window-all-closed`; Quit keeps the 1500 ms drain and 250 ms worker
@@ -239,10 +240,14 @@ covers it; e2e would need a real idle CLI descriptor.
 
 **The question** replaces the generic close question: `showChoiceDialog` with
 `replace: true` and `closeWith` (closed by an upgrade or invalidation), danger
-styling, text-only names; Stop, Cancel (focused; Enter, Escape, backdrop and ×
-cancel) and Move when rows can move. The title is `Stop <total> and <verb>?`
-(`local work` without counts). Rows read name · project · 8-character id
-(`Untitled conversation` without a name); moves (`Move to background: …`) are
+styling, text-only names; Stop, Cancel and Move when rows can move. Cancel
+has the initial focus; Enter activates the focused button (on Cancel it
+cancels, on Stop it stops, on Move it moves); Escape, the backdrop and ×
+cancel. The title is `Stop <total> and <verb>?`
+(`local work` without counts). A conversation row reads `"<name>"` ·
+project · 8-character id (`Untitled conversation` without a name), a plain
+terminal `Plain terminal` · project · id, a panel shell `Panel shell of
+"<owner name, or owner id>"` · id, with no project; moves (`Move to background: …`) are
 listed apart from stops (`Stops after moving: …`) with refusal reasons, busy
 wait and subagents that may stop, and an unknown inventory's line comes
 first; `messageParts` indices follow from offset 0 (1 with unknown inventory),
@@ -264,11 +269,16 @@ eligibility; plain terminals and panel shells always stay on the Stop side.
 
 **Move to background** starts the main-owned batch under a persistent notice
 with Cancel, asking the user to check the rows below, which can ask for
-confirmation in their terminal. Busy rows wait at most ten minutes; a row
-failing before its handoff is written cancels the unwritten rows, written
-ones finish first
-([bg-agents.md](bg-agents.md#exit-handoff-batch-546-h1)). A success marks its
-tab a closed background attach in place, with no PTY. The final save is
+confirmation in their terminal. Busy rows wait at most ten minutes. A row
+cancels the rows whose `send` has not started only when it fails before its
+own `send` starts (busy timeout, `needs-answer` for a permission prompt,
+`refused` for an unreadable status, or a user cancel) or when its `send`
+returns `refused`; a `send` that fails otherwise (`declined`, `cancelled`,
+`write-failed`, `failed`), even before `/bg` was typed, leaves the other rows
+running. Started sends finish before a user cancel settles
+([bg-agents.md](bg-agents.md#exit-handoff-batch-546-h1)). A success first
+re-keys its tab to the new session id (`rekeySessionTab`), then marks it a
+closed background attach in place (`markExitBackground`), with no PTY. The final save is
 checked and bounded to 2 s, saving only confirmed jobs with `bg: true`; Stop
 keeps the unchecked save. Any failed row, Cancel, failed checked save or
 updater error abandons the whole exit: nothing stops, the exit hold is
@@ -328,16 +338,16 @@ a committed attempt keeps it; an installer failure still resets it.
   renewed consent. Progress goes only to that
   sender (`exit-background-progress`).
 - `exit-background-cancel` makes the same checks but accepts an earlier
-  version of the current attempt, so an upgrade keeps Cancel working;
-  starting a batch still needs the current version.
+  version of the current attempt, so an upgrade keeps Cancel working.
 - Invalidation, another window or an updater error on an update attempt
   abort the batch as user
   cancellation; upgrades keep it. Logoff, session end and untagged
-  `before-quit` abort every outstanding batch as external, handoffs still
+  `before-quit` abort every outstanding batch as external, sends still
   settling after an earlier cancel included (the reason is upgraded and the
   abort dispatched again); so does an affirmative check completion, before
-  consent resolves, renderer gone included. Busy rows therefore cannot write after
-  commit; written unresolved rows return `pending` at once.
+  consent resolves, renderer gone included. Rows still waiting therefore
+  never send after commit; rows whose `send` started and has not resolved
+  return `pending` at once.
 - The backend never stops processes, drains an update, grants consent or
   commits.
 
@@ -406,6 +416,6 @@ and `eslint.config.js` refuses the three as globals or on `window`,
 ## Tests
 
 `test/window-frame.test.js` (menu, options, CSS contract, zoom, popup point),
-`test/header-controls.test.js`, `test/process-exit-status.test.js`,
+`test/process-exit-status.test.js`,
 `test/unsaved-guard.test.js`, `test/session-exit*.test.js`, the two DOM tests
 above; in a running app, `e2e/close-window.spec.js`, `e2e/hung-window.spec.js`.
