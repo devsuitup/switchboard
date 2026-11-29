@@ -30,7 +30,8 @@ covers:
 
 `public/session-state.js` owns activity and unread transitions for local PTY, local transcript and remote adapters.
 Shared projections select one head activity icon across sidebar, grid and terminal, separately from process liveness.
-This context records current contracts; decision rationale belongs in [ADRs](../../docs/decisions/).
+This context records current contracts and the maintainer decisions that constrain them.
+Existing [ADRs](../../docs/decisions/) supply additional rationale; the decisions below remain binding.
 
 ## Current behaviour and invariants
 
@@ -42,6 +43,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
 - Load `session-state.js` → `session-status-projection.js` → `session-activity-dom.js` →
   `session-activity.js`, including in whole-file VM fixtures. The projection has a CommonJS export consumed by
   `src/main/triggers/session-status.js`.
+  Scripts loaded before `session-activity.js`/`app.js` may reference their later globals only inside function
+  bodies called after initialization. Listener registration must not read uninitialized app state.
 
 - `createSessionState(kind)` returns `{ apply(event), snapshot() }`; liveness is `alive`, `dead` or `unknown`.
   `attached` describes the view independently of liveness/focus, but its event is reserved and unused in
@@ -52,15 +55,18 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   `lastActivityAt`, `lastActivitySource`, `idleHintAt`, `promptHint`, `promptHintAt`, `writtenWatermark`,
   `seenWrittenWatermark` and `unseenWrittenActivity`. `label`, `labelConfidence`, `attachable`, `archived` and
   `stale` are reducer ports not fed by these three adapters.
+  `lastActivityAt`/`lastActivitySource` record touches but are not read by `renderSessionIcon`.
 
 - A busy event clears `waitingForInput`, `responseReady` and `manualUnread`; an idle event sets
-  `waitingForInput` and sets readiness unless `armReady:false`. These event rules are not a global exclusivity
-  guarantee: `markUnread` sets readiness without changing busy or waiting, and `turnEndForgotten` can clear
+  `waitingForInput` and assigns `responseReady = event.armReady !== false`: `armReady:false` actively clears
+  any existing readiness. These event rules are not a global exclusivity guarantee: `markUnread` sets readiness without changing busy or waiting, and `turnEndForgotten` can clear
   waiting while preserving readiness.
 
 - Attention is orthogonal to busy: setting explicit attention clears busy, waiting, readiness and manual
   unread; busy events never clear attention. Clearing attention restores nothing. Explicit attention replaces
   descriptor ownership; descriptor-owned attention can also be released by descriptor/liveness events.
+
+Decided (PR #282 adversarial review, 2026-09-13): independent OSC busy and attention streams must not dismiss a pending prompt on a busy edge — do not revert; pinned by `test/session-state.test.js` and `test/local-pty-adapter.test.js` (busy after attention preserves attention).
 
 - `turnEndForgotten` clears waiting and optionally busy only. `forgetObservedTurnEnd` touches an existing
   local adapter without creating one and clears the head's `ended` and `endArmed`.
@@ -77,14 +83,19 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   `response-ready`, `has-busy-agents`). ESLint checks literal/template class mutations, HTML/class
   assignments, attributes and inserted HTML; computed `classList[method]` calls are forbidden.
   Variable/concatenated class names still require review. Tests are exempt.
+  Use `setNeedsAttention`, `setResponseReady`, `setCliBusy` and `setHasBusyAgents` from that DOM module;
+  liveness drives the separate `is-alive` row class through `setIsAlive` in `applyStateClasses`.
 
 - Focus and `armReady` are caller decisions. An attached tab does not prove that the user has seen its output.
+
+Decided (migration #246; author/date not recorded): keep seen/focus policy in the caller, passed as `armReady`; attachment is not seeing — do not revert; pinned by `test/local-pty-adapter.test.js` (focused idle versus unseen closure).
 
 ### Head-turn projection and observed ends
 
 - The conversation head is `headSessionId || sessionId`. Its transcript state is `open`, `closed` or
   `unknown`; empty/unreadable tails, missing main-thread evidence and untimestamped deciding records are
   unknown.
+  `transcript-turn.js` retains its `closed` API for trigger delivery alongside `state`.
 
 - Timestamped main-thread prompts/assistant records open a turn. Closure needs an idle queue and
   `end_turn`/`stop_sequence` with a later `turn_duration`, an API error, an interrupted request, local-command
@@ -122,6 +133,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   remote turn-only reads do not ingest tasks. Static full braille represents background work. Attention then
   Response ready outrank it; unseen closure keeps readiness until read or consumed by attention.
 
+Decided (JB, 2026-10-14): keep **● Response ready** and its priority even while it masks background work until seen — do not revert; pinned by `test/head-turn-spinner.test.js` ("an unseen closure keeps response-ready priority, and OSC cannot create or consume unread turn evidence").
+
 - A PTY-here head at rest needs an observed end since that PTY opened to show waiting; otherwise it shows
   Idle/green dot. Elsewhere, live non-open heads can wait; unknown waiting reads `Turn state unavailable`.
   Projection never mutates stored turn evidence.
@@ -153,21 +166,29 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   snapshots make member liveness unknown without completing tasks; failed snapshots retain freshness policy.
   Remote precision follows host mirror refresh/configured pull interval, not a guaranteed latency. Worker turn
   retention evicts oldest entries at its 2048-entry bound.
+  Remote reads run after folder scanning; the worker stat cache avoids rereading unchanged transcripts.
 
 - Background continuations preserve the row, head revision/observation/unread and adapter prompt clocks; a
   newer destination revision wins. Ordinary continuations preserve head evidence without preserving the source
   DOM row. Fork/clear do not inherit the old transcript closure.
 
-### Adapters and descriptor attention
+### The local-pty adapter
 
 - `localPtyStates` holds persistent reducers. `setActivity`, `clearUnread`, `setAttention` and re-key/purge
   route projection through `projectLocalPtyState`/`applyStateClasses`; `syncLocalPtyAgentsBusy` updates
   existing state only, and purge deletes it. The Map/Set-like `sessionBusyState`, `responseReadySessions`,
   `attentionSessions` are views of these reducers.
+  Writes through those compatibility views land in the persisted reducer too; `buildSubagentItem` still
+  reads them directly. Initial parent rows use stored/merged snapshots, not those views. Row activity classes
+  read snapshot fields independently of the single winning icon, so attention and busy may coexist.
 
 - `setActivity` consumes OSC busy/idle/notifications and reconciled poll hints. Only a real busy→idle edge
   with `armReady` and an unfocused session arms adapter readiness. Focused/`armReady:false` idle sets the
   legacy waiting hint; the shared head/liveness/observed-end projection determines the displayed state.
+  The reducer's `armReady:false` assignment clears readiness, but `setActivity` returns early for a
+  duplicate/late idle when readiness is already set and busy is false; that is not a new idle transition.
+
+Decided (local-pty migration #246; author/date not recorded): a local busy→idle transition while focused or with `armReady:false` keeps Waiting for input rather than reverting to Idle — do not revert; pinned by `test/local-pty-adapter.test.js` ("decided: a local row going idle while active shows ...") and `test/session-state.test.js` ("busy(false) with armReady:false arms waitingForInput but not responseReady"). This is the adapter/observed-end contract; the current shared head/liveness gate above still applies. The same local-pty suite pins the unseen closed turn retaining Response ready.
 
 - Duplicate/late idle preserves existing readiness/manual reminders. Only genuine busy→idle notifies idle
   listeners. `reconcileBusyState` ignores poll facts when the per-session activity sequence advanced after the
@@ -180,6 +201,14 @@ This context records current contracts; decision rationale belongs in [ADRs](../
 - Codex title/notification classifiers feed the same `setActivity`/`setAttention` local-PTY adapter;
   classifier contracts belong to `cli-harnesses.md`.
 
+#### migration status
+
+All three kinds use persistent reducers and the common DOM projection. The local-pty compatibility views
+remain for legacy readers; remote busy/decay still calls `setActivity` in parallel. Parent subagent readers
+combine local IPC and remote/transcript attribution rather than replacing them with one adapter field.
+
+### The remote-ssh adapter
+
 - `remoteSessionStates` holds `remote-ssh` reducers. Watch events apply `transcriptTouched` and busy; timers
   use `PIP_DECAY_MS`, shortened to `SUBAGENT_PARENT_DECAY_MS` with agent hints, including cold seeds. Agent
   touches can shorten a pending parent timer. Decay uses `armReady:false`: no closure or unread evidence from
@@ -189,6 +218,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   evidence on a successful snapshot becomes unknown, never dead; host errors retain prior liveness.
   `setRemoteAttached` follows per-row `activePtyIds`; there is no dedicated attach IPC event.
 
+#### Row ownership: attached vs unattached
+
 - Only the owning adapter paints a row: attached remote rows use local PTY, unattached rows use remote hints.
   Both busy/decay mutation guards and `projectRemoteState`'s paint guard are required. Legacy parallel
   `setActivity` feeds remain, but grid/rows select snapshots.
@@ -196,9 +227,17 @@ This context records current contracts; decision rationale belongs in [ADRs](../
 - True→false attach handoff cancels busy decay, clears busy and descriptor-owned attention, purges shadow PTY
   state, and sets `remoteSeedFloors`; only genuinely newer `remoteActiveAt` can rearm busy. Pruning drops
   absent-row states, timers and floors.
+  `pruneRemoteActivityTimers` also discards the adapter's `attached` flag when it drops the state; it does
+  not stop the PTY. A missing rendered row is not proof that an attached process ended.
 
 - Successful remote Stop cancels both timers, clears source agents/busy/attention, sets dead/unattached and
   purges shadow activity before projects reload.
+
+### Descriptor-owned attention
+
+OSC 9 does not reach Switchboard from a tmux pane, so the descriptor is the only attention signal for an
+unattached remote row. Local question attention also uses the descriptor: the local `AskUserQuestion`
+path does not supply an OSC 9 attention notification.
 
 - Local descriptor attention is suppressed for the active session and when descriptor time is not strictly
   newer than head `lastEntryAt`. No head timestamp permits waiting; a head timestamp with no descriptor
@@ -214,18 +253,27 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   with `attention:true`, dead liveness and explicit attention release/replace ownership. Busy/touches cannot
   dismiss it.
 
-- Remote host errors pass `attention:false` when status is supplied; attach handoff and Stop release
-  descriptor attention. A null status sent through `descriptorStatus` releases it, but `applyRemoteDescriptor`
-  skips an undefined status, so absence alone does not guarantee remote attention release.
+- Descriptor absence is a null status on the remote session object: `annotateRemoteAttachable` in main
+  normalizes absence to `null`, including placeholders after `mergePlaceholderSessions`. Sidebar refresh
+  calls `seedRemoteActivity` → `applyRemoteDescriptor`; `descriptorStatus` with null status releases
+  descriptor-owned attention, so an unattached row loses that attention at the next refresh. Host errors
+  pass `attention:false`, also releasing it; attach handoff and Stop release it too. The helper
+  `applyRemoteDescriptor` alone would skip an undefined status, but the shipped main path supplies null.
 
 - Host error/recovery must notify the renderer independently of file changes. Initial sidebar construction
   reads stored remote/transcript snapshots so morphdom cannot erase their activity. Attached remote painting
   remains owned by the PTY path.
 
+### The local-transcript adapter (step 4)
+
 - `storedActivitySnapshot` refreshes local descriptor state, then selects active PTY → unattached remote →
   local transcript → local fallback; merged members use the same selection. Transcript events apply touch/busy
   then `LOCAL_TRANSCRIPT_DECAY_MS` decay with `armReady:false`. Head snapshots independently supply
   closure/readiness.
+  `LOCAL_TRANSCRIPT_DECAY_MS` in `public/local-transcript-adapter.js` and `PIP_DECAY_MS` in
+  `public/remote-activity-ui.js` are both 20000 ms, duplicated constants rather than a shared definition.
+
+Decided (local-transcript migration #246 after #245; author/date not recorded): feed descriptor status and liveness to local-transcript too, widening the original ports table because no PTY here does not mean no live CLI elsewhere — do not revert; pinned by `test/local-transcript-adapter.test.js` and `test/dom-sidebar-local-status.test.js`.
 
 - Losing a previously live local descriptor without a PTY resets the local fallback to blank unknown, not
   dead. Transcript loss deletes its state and both timers; the loss marker bounds late parent/child hints
@@ -238,23 +286,35 @@ This context records current contracts; decision rationale belongs in [ADRs](../
 - Each local merged member has its own `mergedMemberStatuses`. Dedup refreshes/clears existing member statuses
   without adding never-standalone members to `sessionMap`; an O(1) accepted-row index precedes stale map data,
   then rendered owner and fallback row lookup. Never borrow representative status for a hidden member.
+  Keeping never-standalone members outside `sessionMap` preserves restoration's project-path resolution
+  through the representative; stop/delete use the member index too.
 
 - Register `initLocalTranscriptAdapter` only after app state exists. Earlier messages are dropped; later
-  verified/trailing writes can recover activity, without a latency guarantee. Main and renderer reject
-  PTY-owned transcript hints; takeover cancels both timers/state/loss marker and repaints immediately. All
+  verified/trailing writes recover activity: a session still writing is marked busy within about a second
+  of app initialization (`DEFAULT_IPC_MIN_MS = 1000`, with trailing emission). This conditional bound
+  does not promise recovery without further verified writes or establish real end-to-end latency.
+  Main and renderer reject PTY-owned transcript hints; takeover cancels both timers/state/loss marker and repaints immediately. All
   adapter paints use `applyStateClasses`.
+  `localTranscriptStates` holds one persistent reducer per id. Both `pruneLocalTranscriptTimers` and
+  `pruneRemoteActivityTimers` run from `refreshSidebar`, even when unchanged rendering is skipped.
 
-### Verified transcript writes and unread output
+### Verified watch notifications
 
 - `createLocalTranscriptTracker({ projectsDir, hasPty, onActivity })` verifies only named transcript paths
   asynchronously; top-level UUID transcripts use two path components and children use
   `subagentParentFromParts`. Watch invalidation alone cannot light a row; `record(parts)` returns a promise
   with immediate/trailing callback delivery.
+  Main calls it directly from the raw named JSONL watcher, before the debounced cache refresh. Its
+  `sessionHasPty` ownership guard skips exited sessions and matches `session.realSessionId || key`.
 
 - Handle/path stats use BigInt device/inode/birth-time and nanosecond write timestamps. First nonempty writes
   at/after tracker creation minus `FIRST_WRITE_MTIME_ALLOWANCE_MS` count; older files establish quiet
   baselines. Growth or advancing write mtime counts, including same-size rewrites; access time does not. This
   is metadata evidence, not a byte comparison.
+  Keep the first-write cutoff anchored to tracker creation, not each file's first observation. A metadata-only
+  operation advancing write mtime can signal activity. BigInt identity is required because NTFS file IDs can
+  exceed Number precision; NTFS tunnelling can preserve birth time across replacement, so birth time alone
+  cannot establish identity (#648).
 
 - Identity/size/mtime must agree across verification. Same-identity forward changes retry the dirty file
   without losing pending delivery; truncation, replacement, backwards mtime, deletion and I/O failure
@@ -268,6 +328,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   delivery. `dispose()` cancels pending work. This tracker is not a historical scan worker; cache bounds use
   `DEFAULT_MAX_FILES` and `DEFAULT_BASELINE_TTL_MS`.
 
+### Written output and unread reminders
+
 - Mark as unread/read targets the head. `markUnread` changes only responseReady/manualUnread, preserving
   liveness/turn evidence. Projection includes the local manual flag even with another selected adapter; read,
   genuine busy edges, attention and newly open head consume it. Open/attention projection clears only the
@@ -275,6 +337,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
 
 - Manual reminders use the existing Response ready slot and survive sidebar rebuilds only, not renderer
   reload. The native unread button remains keyboard focusable with the action-strip focus styling.
+
+Decided (written-output #626; author/date not recorded): blue title writing and Response ready glyph consumption remain separate — do not revert; pinned by `test/session-written-activity.test.js` and `test/local-pty-adapter.test.js` (attention preserves unseen title writing).
 
 - Blue titles mean unseen written head output, independently of busy/closure/background/readiness. Attention
   visually wins without consuming the written watermark. Separate written state survives adapter takeover,
@@ -306,11 +370,20 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   passes watermark zero and lets reveal consume output. Grid rendering consumes writing only, leaving
   attention/readiness to their focus/clear policy.
 
-### Icon slot, lifecycle and row rendering
+### The icon slot (step 3b)
 
 - One fixed `.session-icon` slot per session/subagent row; host reachability retains
   `.session-status-dot.remote-host-dot`. `.running` remains independent of icon priority and follows
   PTY/subagent attachment. Slot geometry stays fixed across rungs.
+  Keep the 6px box; Waiting draws its glyph in `::before`, with transparent fill and no halo/animation.
+  Active rung backgrounds use `!important` to beat `.running` without ancestor priority chains; waiting
+  overrides its fill and shadow too, while idle/stale/archived keep their own base rules.
+
+#### The slot's CSS keys on its own rung class alone
+
+Decided (coordinator follow-up, 2026-09-11): CSS paints the chosen rung rather than resolving priority again — do not revert; pinned by `test/session-icon-slot-css-boundary.test.js`.
+
+Decided (icon-slot migration #246; author/date not recorded): keep the `session-icon--*` namespace distinct from row activity classes — do not revert; pinned by `test/dom-sidebar-icon-slot.test.js` and `test/session-state-boundary.test.js`.
 
 - CSS keys visuals on `session-icon--<rung>`, with no `:not()` priority arbitration. Busy is animated blue
   braille, agents/background work static violet braille, attention an orange blinking LED, readiness a cyan
@@ -321,9 +394,11 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   and the header icon itself. Dormant rings, pause and terminal/idle-running halos are valid ancestor
   selectors. `--state-waiting` has a light-theme override; terminal themes affect xterm only.
 
-- `scheduledRunIcon` overrides every ordinary rung for local rows with `runningScheduleIds`, producing
-  `session-icon--scheduled`, ⏱ and `Scheduled run in progress`, without lifecycle. It is not a reducer rung
-  and sits above `noCliIcon`; sidebar/card painters use it.
+- `scheduledRunIcon` replaces the ordinary winner for local rows with `runningScheduleIds` only in
+  `paintSessionIcon` and `paintSessionIconFromSnapshot`: scheduled class, ⏱, `Scheduled run in progress`,
+  no lifecycle. It wraps `noCliIcon` and is not a reducer rung. Incremental `applyStateClasses` and
+  `paintTerminalHeaderStatus` use `noCliIcon(renderSessionIcon(...))` without `scheduledRunIcon`; those
+  paths do not guarantee the scheduled override.
 
 - Busy braille pauses while hidden or unfocused via `busy-spinners-paused`, including newly rendered icons.
   Startup, focus/blur, visibility and captured passive pointer/key events update it synchronously. Both
@@ -333,6 +408,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   accessible name. Tooltip override does not replace the accessible activity title; optional distinct text is
   appended. Lifecycle segments deduplicate case-insensitively. A supplied descriptor appends one `CLI status:`
   suffix with waiting reason; grid/header omit it.
+
+Decided (status presentation #286/#629; author/date not recorded): grid tooltips and accessible names keep shared activity/lifecycle without the sidebar CLI descriptor suffix — do not revert; pinned by `test/dom-grid-shared-activity-629.test.js` (shared activity parity and suffix counts).
 
 - Sidebar background tooltips retain activity/job/update/in-flight detail. Working status text stays empty
   unless attention is needed; attention, idle, blocked, terminal and unavailable have concise labels.
@@ -348,10 +425,13 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   Running indicators refresh cards outside the PTY-signature gate. Member-to-card indexing is maintained by
   registration/re-key/removal/unwrap/rebuild; individual updates touch matching cards, periodic updates visit
   each once. Grid does no lifecycle ingestion or expiry.
+  Grid head/member selection uses the union of rendered, indexed, mapped and opened conversation members.
 
 - Lifecycle priority: PTY Open/Attached here → finished unhosted job → hosted job → live elsewhere/on host →
   dead without recorded exit → recorded exit → dormant → Liveness unknown. Death without an exit is Not
   running. The status bar/filter count PTYs as `N open here`; Stop keeps its existing PTY/live-row visibility.
+
+#### Surfacing status on the session object (`.session-meta` layout, issue #286)
 
 - The base metadata order is `session-time`, `session-short-id`, `session-status`, with status always present
   and empty when absent; merged-part badges can add a child before status. Gap and status-only auto margin
@@ -390,17 +470,26 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   interactive shell; missing descriptors leave unknown while independently established head facts survive.
   Ambiguity or positive liveness prevents confirmed exit.
 
-### Opening, exit and restored CLI liveness
+### Opening a session once
 
 - Sidebar Open targets the head, not an older dormant member, and clears dormant markers while preserving
   existing open-tab reuse and explicit restore/attach targets. `openingSessions` joins equivalent in-flight
   opens and returns their outcome; automatic opens join any open, user opens wait out automatic attempts then
   apply user confirmation semantics. Resolved continuation ids also register/join the same open.
+  `openingSessions` records the in-flight promise synchronously and removes every key owned by that open
+  on settlement. User opens set `continuationRetryCancelled` (and, outside restore,
+  `sessionOpenedOutsideRestore`) before awaiting an automatic attempt.
+
+### Reopening a plain terminal
 
 - Reopening keeps the clicked id and selects `customOptions` → `{type:'terminal'}` for a plain terminal →
   `resolveDefaultSessionOptions({ projectPath })`. A terminal skips CLI launch defaults; closed entries are
   destroyed before normal reopening. Main selects a shell for type terminal; other paths use the selected
   harness/attach route, not invariably `claude --resume`.
+
+Decided (plain-terminal reopening; author/date not recorded): launch defaults deliberately do not supply the session type; carry `type: terminal` across IPC and keep the clicked id — do not revert; pinned by `test/open-session-terminal.test.js`. The resume-with-config action is absent on terminal rows; supplied custom options still take precedence.
+
+### A session main drops
 
 - Exit removes `activePtyIds`, drops local activity and updates indicators/status immediately. Signature-based
   cleanup only drops previous→current PTY removals, including hidden rows; unrelated transcript/merged members
@@ -411,11 +500,18 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   drop/close/banner a newer PTY; pending opens buffer exits until their reply chooses the applicable
   generation. Fast-failing current launches still show exits. Remote rows retain remote ownership; late busy
   after an exit is not independently covered.
+  Exit-generation filtering stays in the renderer: main cannot know which exit the renderer has already
+  seen when an event is delivered.
+
+### Restored sessions without a CLI
 
 - Restored interactive resumes are watched through `expected` → `waiting` → `no-cli` → `restarting`. IDE
   bridge `listening` arms `CLI_LIVENESS_NO_CLI_MS`; other MCP states or exit drop tracking, except during
   restarting only connected cancels it. Codex, attaches and emulation-off paths never arm listening. Fresh
   launches/background restores are not watched.
+  `runRestore` arms immediately before the interactive `openSession` and settles afterward. The signal is
+  the IDE bridge WebSocket connection → `mcp-status` → `setSessionMcpState`; a living PTY alone does not
+  prove that the CLI connected.
 
 - `no-cli-restart-spent` must reply `{ok:true, spent:false}` to allow a renderer attempt. A renderer attempt
   consumes its per-id budget before running, regardless of outcome. Restart occurs after an offline→online
@@ -431,6 +527,10 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   liveness, changed session or concurrent input. It holds `tryAcquireTabInput` across the checked
   external-owner scan, rechecks every refusal after await, and consumes its own budget immediately before
   Stop. A missing descriptor alone is allowed; a process appearing after the scan relies on the reopen guard.
+  The restart scan must call `liveElsewhereChecked(id, () => false, ptyPids)`: the normal
+  `session-live-elsewhere` API and checked helper short-circuit to null / `{known:true, live:null}` when
+  `hasPty(id)` is true. Passing `hasPty = () => false` forces the scan while excluding this PTY's own
+  process tree through `ptyPids`; unknown external ownership refuses the restart.
 
 - `trackPtyWrites` wraps each PTY object's write, advancing `inputSeq`/`lastPtyInputAt` for
   keyboard/paste/drop, triggers, background handoff, detach and typed fallback. Changed sequence rejects even
@@ -484,6 +584,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   Explicit refresh or resort renders. Cache/notices/diagnostics/timer pruning continue; counters record
   renders/skips, and `sidebar.refresh` emits only with tracing enabled. jsdom timing does not establish app
   performance.
+  Counters last for the renderer lifetime; differences between samples give an interval skip rate even
+  when tracing was enabled later.
 
 - Resolve the observer target before app script loading. Compare detached input JSON before preserved-order
   sorting/overlays and all-project metadata separately; retain no mutable key references and detect
@@ -533,7 +635,11 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   Detected/forked selection checks current active intent and accepted owner row; consumers preserve successful
   writes if subsequent reload fails.
 
-### Stop and Detach
+### The two lifecycle verbs: detach and stop
+
+#### Lifecycle decisions (2026-09-11)
+
+Decided (issue #246 lifecycle discussion, 2026-09-11; author not recorded here): a row is active because the process is alive, not because a tab is open — do not revert; pinned by `test/session-state.test.js` ("liveness/attached are tracked as two separate facts (2026-09-11 lifecycle decision)").
 
 - Process liveness and attached view are independent. Plain local PTYs offer Stop, not Detach.
   Background/remote attach tabs offer neutral Detach; remote Stop uses
@@ -555,6 +661,8 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   Pending exits retain original code/signal/intent; failed verb restores intent and writes a correction banner
   if needed, leaving the tab open. Job success plus client failure retains the mark for tab-only retry. Known
   job:null detaches only, with no job verb/ending mark and Detached wording.
+  A corrected exit banner explicitly says "correction: previous exit status superseded" so the earlier
+  provisional Stopped banner cannot be mistaken for the final result.
 
 - Remote Stop clears `detachRequested` before host IPC so an arriving exit reads Stopped; host failure
   restores it, while accepted session-not-found keeps it cleared.
@@ -576,11 +684,17 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   failed targets against current state and reconfirms. Local not-running and remote session-not-found count as
   done. Cancel retains the existing error; Stop and Detach retain separate notice identities.
 
+#### Folder Stop all
+
+Decided (JB, 2026-10-30): refuse background-job conversations by default in Stop all, allowing explicit force — do not revert; pinned by `test/dom-project-stop-all-843.test.js` ("default stops non-job conversations ..." and "force explicitly stops the background job and every part of its conversation").
+
 - Folder Stop all uses full cached host-scoped conversations including nested worktrees/archived rows,
   independently of filters; a worktree action scopes its own folder, excluding subagents. Share the row
   planner/validator/executor. Hosted planned jobs classify background before validation; default skips their
   entire conversation, with explicit include-background choice and Cancel initially focused. Force never
   bypasses ownership/preflight refusals.
+  The question names candidate conversations/locations, marks mid-turn work, and lists refusal reasons.
+  "Stop the others only" is selected initially; with no background jobs, use one `appConfirm` instead.
 
 - Only folder Stop all omits idle parts with unknown daemon state and no observed live process, reports
   unchecked count/reasons when nothing remains, and retains unknown attached/external-process refusals. Ended
@@ -593,10 +707,18 @@ This context records current contracts; decision rationale belongs in [ADRs](../
 
 ### Archive, Delete and persistent failures
 
+#### Archive/delete are stop-then-archive/delete
+
+This legacy pointer names the Archive/Delete contract. Archive stops confirmed live targets before
+persisting; **Delete never stops them** and refuses live parts before confirmation. The historical
+pointer wording must not be read as authorization to add stop-then-delete.
+
 - Stop/Detach/Delete/Archive failures use persistent keyed operation+host+session notices (folder uses project
   path), role=alert, Dismiss, affected location, backend reason and recovery. No expiry or focus steal;
   replacement/hover loss cannot remove them. Success clears only its own key;
   rejected/unavailable/unacknowledged IPC is failure. Archive mutates rows only after successful persistence.
+  Call `showSessionActionFailure` in `public/app-notices.js` for these persistent operation failures.
+  The same notice brick gives info notices 15 s and Undo notices 10 s; these are not error-expiry timers.
 
 - External-process Delete refusal directs the own terminal/project; a local-window refusal names row Stop.
   Reuse an existing recovery without duplication. Live background refusals use cached job proof and name row
@@ -626,6 +748,10 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   remain through all remaining stops and each persistence settlement, including failed writes. Any Stop
   refusal prevents all persistence; final cleanup releases only still-held ids, never another action's
   reacquired lock. Group lock spans persistence.
+  Folder Archive refuses while any captured row in its folder/worktree scope is still archiving
+  (`refuseWhileBusy`); check before planning and again after the dialog.
+
+#### stopBeforeArchive
 
 - Row/group/folder Archive plans every part before asking and re-plans after confirmation. New targets require
   another question; executor refuses unconfirmed newly-live parts. Live/unknown local background jobs refuse
@@ -802,6 +928,20 @@ This context records current contracts; decision rationale belongs in [ADRs](../
   against that external writer. Preserve the no-kill-session constraint and do not treat target death polling
   as a guarantee against collateral tmux effects.
 
+## ports table
+
+| Input | local-pty | local-transcript | remote-ssh |
+|---|---|---|---|
+| OSC busy/attention | `setActivity` / `setAttention` | none | attached OSC belongs to local-pty |
+| Transcript touch | independent head-turn reads; no watch feed to this adapter | verified `onLocalTranscriptActivity` | `onRemoteActivityEvent` / `markRemoteBusy` |
+| Descriptor/liveness | `snapshotForLocal` | `seedLocalTranscriptDescriptor` | `seedRemoteActivity` → `applyRemoteDescriptor` |
+| Attached | reserved, unused | reserved, unused | `setRemoteAttached`, from `activePtyIds` |
+| Subagent spawn/complete | mirror local IPC through `syncLocalPtyAgentsBusy` | parent without PTY, `onLocalTranscriptSubagentActivity` | attributed remote subagent watch events |
+
+Historical pointer: "a remote row must never reach .response-ready, it has no PTY to confirm a turn actually ended".
+This applies to watch/silence-decay inference, not independent verified head closure: decay never arms
+readiness; a confirmed unseen head closure can still set Response ready for an unattached remote row.
+
 ## Test pointers
 
 These are regression entry points, not a claim that they ran with this documentation edit.
@@ -849,3 +989,11 @@ Native Windows death, a real Electron IPC round trip, SSH and installed-CLI beha
 - `test/main-ctx-db-wiring.test.js`
 - `test/session-rekey-renderer.test.js`
 - `test/dom-archive-busy-rekey.test.js`
+- `test/scheduled-run-liveness-814.test.js`
+- `test/dom-sidebar-local-status.test.js`
+- `test/dom-sidebar-remote-session.test.js`
+- `test/dom-sidebar-remote-freshness.test.js`
+- `test/dom-sidebar-remote-activity-pip.test.js`
+- `test/head-turn-spinner.test.js`
+- `test/open-session-terminal.test.js`
+- `test/open-session-once.test.js`
