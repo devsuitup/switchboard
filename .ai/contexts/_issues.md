@@ -52,7 +52,7 @@ Captured 2026-05-30 while writing the .ai/contexts/*.md files; pruned 2026-11-24
 
 ## Tests
 
-- **No integration test for the full schedule-fire pathway** — at capture time only `scanSchedules` and `cronMatches` were tested. Since then `startScheduler` is driven with a stub `runCommand` in `test/schedule-catch-up.test.js`, and `main.js`'s `runScheduleCommand` is checked by source-level tests (e.g. `test/run-schedule-now-result.test.js`, `test/schedule-live-resume.test.js`).
+- **No integration test for the full schedule-fire pathway** — at capture time only `scanSchedules` and `cronMatches` were tested. Since then `test/schedule-catch-up.test.js` drives `startScheduler` (`src/main/schedules/schedule-runner.js`) with a stub for its `runCommand` parameter, and `main.js`'s `runScheduleCommand` is checked by source-level tests (e.g. `test/run-schedule-now-result.test.js`, `test/schedule-live-resume.test.js`).
 - **Worktree node_modules can have missing native modules** (morphdom-umd.js encountered 2026-05-30) — confused a code-reviewer agent into reporting false "pre-existing fails". Harness worktrees now get a `node_modules` junction to the primary checkout ([shared-guidelines.md](../shared-guidelines.md) invariant #3); test in the primary checkout anyway.
 
 ## Build pitfalls

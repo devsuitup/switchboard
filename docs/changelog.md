@@ -151,6 +151,58 @@ Reviewers still check that each affected document is updated and named.
 Repository label creation and required-check settings are maintained separately
 from this workflow.
 
+## Doc references
+
+`scripts/check-doc-refs.js` checks that what the documentation cites still
+exists. It reads `docs/**/*.md`, `.ai/**/*.md` and `README.md` from the working
+tree (tracked plus untracked, not ignored, files), skipping fenced code blocks.
+It runs as the blocking `docs-refs` job in `.github/workflows/test.yml` on every
+PR and push, at the end of `task check`, and in the pre-commit fast check when a
+Markdown file is staged.
+
+```bash
+node scripts/check-doc-refs.js [--root <dir>] [--allow <file>]
+```
+
+It exits 0 when every reference holds, 1 when one fails or the allow-list has an
+error, and 2 on invalid arguments or an unreadable allow-list. Each failure is
+printed as `doc:line: category: ref — reason`, then a count per category.
+
+| Category | What is checked |
+|---|---|
+| `path` | A relative Markdown link or reference definition (`[x](../public/app.js)`, `[x]: path`) resolves from the doc's directory (a leading `/` means the repository root); URLs and `mailto:` are skipped. A backticked path that contains a `/` resolves from the repository root, from the doc's directory, or as the tail of a repository path; it is only treated as a repository path when its first segment exists there. `./` and `../` paths resolve from the doc's directory or as a tail; without a known extension (`.js`, `.cjs`, `.mjs`, `.ts`, `.json`, `.md`, `.yml`, `.yaml`, `.sh`, `.ps1`, `.css`, `.html`) such a path is taken for a require specifier and skipped when it resolves nowhere |
+| `line` | `` `path:N` ``, `` `path:A-B` `` and links ending in `#LN` or `#LA-LB`: the file exists and has at least that many lines |
+| `anchor` | `[x](file.md#slug)` and `[x](#slug)`: the target Markdown file has a heading with that GitHub slug (lower case, punctuation dropped, spaces to hyphens, `-1`, `-2` for repeats) or an `<a id>`/`<a name>` anchor |
+| `symbol` | A backticked identifier (`name`, `a.b`, `name()`) written directly before ``in `file` `` or ``(`file` ``, or directly after `` `file` `` with only a space between: the last segment of the identifier occurs as a whole word in that file |
+| `setting` | `` `settings.<key>` ``, and every backticked identifier in a table column headed `Key` in a doc that cites `setting-defaults.js`: the key exists in `SETTING_DEFAULTS` (`public/setting-defaults.js`) |
+
+It does not check: bare filenames without a `/` (most name files outside the
+repository, such as `claude.ps1` or `xterm.js`; one that resolves still feeds
+the `line` and `symbol` checks), paths starting with `~`, `/` or `$`, paths with
+spaces, placeholders or globs (`<id>`, `*`), anything inside fenced code, links
+inside inline code, anchors into non-Markdown files other than `#L`, and an
+identifier and file split across two sentences. The heuristics prefer missing
+a stale reference to failing a correct one.
+
+**Prefer symbol references to line numbers.** Write `` `fooBar()` in
+`public/app.js` `` rather than `` `public/app.js:120` ``: the symbol check
+follows the code through edits, while a line number only fails once the file
+gets shorter than it, and points at the wrong place long before that.
+
+### Exceptions
+
+`scripts/doc-refs-allow.json` lists the true exceptions: paths created at run
+time (the CLI's agent worktrees), generated bundles, examples, paths inside an
+installed build, and the target layout an ADR plans. Each entry is
+`{ "doc": "<path>", "ref": "<ref as printed>", "reason": "<why>" }`, all three
+non-empty, and suppresses that ref on every line of that doc. A ref of
+`<category>:*` covers every failure of one category in that doc; use it only for
+a record pinned to a past commit, such as an ADR's measured line numbers. An
+entry that suppresses nothing is itself an error, so the list shrinks when the
+doc is fixed. Fix the doc to match the code; never change the code to match the
+doc, and never add an entry for a reference that is simply wrong.
+`test/check-doc-refs.test.js` covers each rule, the allow-list and the wiring.
+
 ## What's new in the app
 
 On startup the renderer asks the main process (`whats-new-startup`), which

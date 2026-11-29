@@ -2,7 +2,12 @@
 
 `scripts/check-fast.js` is the common entry point for `task check:fast` and
 the hook's fallback when Task is absent. `SKIP_TESTS` with any nonempty value
-skips tests, retaining staged-JS lint in both routes. `task check` and the full
+skips tests, retaining staged-JS lint in both routes. When any staged path ends
+in `.md`, it first spawns `scripts/check-doc-refs.js --root <cwd>` (the whole
+tree, about a second) and returns its status if nonzero; `SKIP_TESTS` does not
+skip it. A rename in JavaScript that breaks a doc is caught by `task check` and
+the `docs-refs` CI job, not here. Rules are in
+[changelog.md](../../docs/changelog.md#doc-references). `task check` and the full
 suite runner remain unchanged and are the required gate before a PR.
 
 The script reads `git diff --cached --name-only --diff-filter=ACMR -z`, so

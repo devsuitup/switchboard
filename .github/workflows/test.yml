@@ -68,6 +68,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-docs.js --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}" --repo "${{ github.repository }}" --pr "${{ github.event.pull_request.number }}"
 
+  docs-refs:
+    # see docs/changelog.md ("Doc references")
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check that every path, symbol and setting a doc cites exists
+        run: node scripts/check-doc-refs.js
+
   e2e:
     # see docs/e2e.md
     runs-on: ubuntu-latest

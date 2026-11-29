@@ -36,7 +36,7 @@ run `npm run bundle:mermaid` again.
 | `task test` | `npm test`: ESLint (`pretest`), then the node:test suite — see below |
 | `task lint` | `npx eslint .` |
 | `task check:fast` | Lint staged JS and run matching tests; the pre-commit hook runs it |
-| `task check` | Full `test` and `lint` gate before opening a PR |
+| `task check` | Full `test` and `lint` gate before opening a PR, then the doc reference check (`scripts/check-doc-refs.js`, see [Doc references](changelog.md#doc-references)) |
 | `task ci` | `npm test`, then `npx eslint .`, in sequence |
 | `task coverage` | the suite under c8; text and lcov in `./coverage` |
 | `task install:lint` | installs `eslint` and `jsdom` if missing |
@@ -52,8 +52,8 @@ Coverage uses c8's incremental asynchronous merge (`merge-async` in `.c8rc.json`
 The default eager merge retains every raw V8 worker report before filtering;
 startup worker tests add a report for each scan. The incremental merge keeps the
 same coverage counts while avoiding that accumulation during report generation.
-The regression is `test/coverage-report.test.js`; full Node 20 CI remains the
-memory qualification for the complete suite.
+No test pins this setting; full Node 20 CI remains the memory qualification
+for the complete suite.
 
 Other npm scripts: `npm run electron` (`electron .`), `npm run electron-dev`
 (the same with `SWITCHBOARD_DATA_DIR=~/.switchboard-dev`), `npm run build:mac`,
@@ -72,7 +72,9 @@ under jsdom (`test/dom-setup.js`).
 
 The pre-commit hook (husky) runs `task check:fast`, or, without `task`,
 `node scripts/check-fast.js`. Both routes lint only staged JS files (`.js`, `.cjs`, `.mjs`) and run
-matching tests. `SKIP_TESTS=1` skips tests in either route and keeps lint.
+matching tests. When a staged file is Markdown, both routes first run the doc
+reference check over the whole tree. `SKIP_TESTS=1` skips tests in either route
+and keeps lint and the doc reference check.
 `task check` remains the full lint and test gate before opening a PR.
 
 The fast check ignores deletions, and a staged path missing from the working
