@@ -31,7 +31,7 @@ resolves once the user acknowledged the notice. It runs, without a shell,
   exclusions), plus `ELECTRON_OZONE_PLATFORM_HINT`, kept because it configures
   the app itself. Never forwarded: `CHROME_CRASHPAD_PIPE_NAME`, `CHROME_RESTART`
   (old Chromium), `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`,
-  `NOTIFY_SOCKET`, `WATCHDOG_PID`/`USEC` (old service), `SWITCHBOARD_RELAUNCH`
+  `NOTIFY_SOCKET`, `WATCHDOG_PID`, `WATCHDOG_USEC` (old service), `SWITCHBOARD_RELAUNCH`
   (reserved). The caller's object is not mutated.
 - Names outside `[A-Za-z_][A-Za-z0-9_]*` (`BASH_FUNC_x%%`) are skipped and
   logged: one would fail systemd-run and send every update to the fallback.
