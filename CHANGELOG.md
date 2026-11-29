@@ -21,6 +21,7 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 - Forking a Claude session requests the tab’s allocated id and gives its transcript 10 seconds to appear before considering another file. The fallback also handles copied compacted history beyond 8 MiB, within a bounded search; identical foreign forks remain ambiguous after the grace period. (#1350)
 - Moving a session to the background after choosing **Stop the old job** now waits for evidence that the old job ended. If the worker is still running at the deadline, the session stays in the foreground; if its end cannot be confirmed, Switchboard explains that uncertainty. (#1340)
 - Double-clicking an ended job in Agents now offers **Respawn** when available and **Open transcript** when a transcript exists, instead of silently doing nothing. If an action becomes unavailable before you click, the notice explains why. (#1023)
+- Turning ActivityWatch reporting on or off in Settings no longer leaves Switchboard reporting in a state the setting did not save: when the choice cannot be saved, the switch goes back and reporting stays as it was. (#1386)
 - On Windows, a project you deleted no longer reappears in the sidebar when its sessions recorded its folder under a short spelling such as `C:\Users\JEAN-B~1\...`, and adding it back with **Add project** under that spelling shows it again. (#1304)
 
 ## v0.1.0-beta.5 — 2026-11-28

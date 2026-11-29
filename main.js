@@ -128,7 +128,7 @@ const { createChangesWatchRegistry } = require('./src/main/changes/git-changes-w
 const { createViewerWatchRegistry } = require('./viewer-file-watch');
 const { createMainPanelSaves } = require('./viewer-save-guard');
 const { createActivityWatchClient, DEFAULT_BASE_URL: ACTIVITYWATCH_URL } = require('./src/main/integrations/activitywatch/activitywatch-client');
-const { createActivityWatchReporter } = require('./src/main/integrations/activitywatch/activitywatch-reporter');
+const { createActivityWatchReporter, setReportingEnabled } = require('./src/main/integrations/activitywatch/activitywatch-reporter');
 
 setPtyOpLogger(log);
 
@@ -3822,10 +3822,10 @@ async function activityReportingState() {
 ipcMain.handle('get-activity-reporting-state', () => activityReportingState());
 
 ipcMain.handle('set-activity-reporting-enabled', async (_event, enabled) => {
-  const on = !!enabled;
-  activityReporter.setEnabled(on);
-  await writer.patchGlobal({ activityReporting: on });
-  log.info(`[activitywatch] reporting ${on ? 'enabled' : 'disabled'} from the UI`);
+  await setReportingEnabled(
+    { reporter: activityReporter, save: on => writer.patchGlobal({ activityReporting: on }), log },
+    enabled,
+  );
   return activityReportingState();
 });
 

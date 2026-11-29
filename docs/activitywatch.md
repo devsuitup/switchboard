@@ -13,7 +13,8 @@ Switchboard can report the time spent on Claude or Codex sessions to
 It is **off by default**; off, nothing is sent and no connection is attempted.
 Turn it on in **Global Settings → Integrations → Activity Reporting → Send session activity to
 ActivityWatch**. The switch applies at once, without **Save Settings**, and is
-remembered across launches (`activityReporting`). Nothing leaves the machine.
+remembered across launches (`activityReporting`). If the choice cannot be
+saved, the switch goes back and reporting stays as it was. Nothing leaves the machine.
 
 Below the switch, a status line says whether the server answers. While it does
 not, nothing is queued: Switchboard retries on its own, backing off to once a

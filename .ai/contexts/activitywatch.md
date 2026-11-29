@@ -237,7 +237,7 @@ Closing the window kills the PTYs (`mainWindow.on('closed')`) before
 | Channel | Direction | Carries |
 |---|---|---|
 | `get-activity-reporting-state` | invoke | `{enabled, destination, url, reachable, buckets}`. `reachable` is probed at the call while on, `null` while off — nothing is contacted, so there is no answer. |
-| `set-activity-reporting-enabled` | invoke | a boolean; applies it, persists `global.activityReporting`, returns the state. |
+| `set-activity-reporting-enabled` | invoke | a boolean; persists `global.activityReporting`, then applies it, and returns the state. The reporter switches only after the save resolved (`setReportingEnabled`): a failed save rejects the call with the reporter unchanged, so the panel's reverted checkbox matches what main reports and what the next launch reads. |
 | `activity-focus` | send | `{sessionId, name, project}` or `null`. Main takes a missing, empty, non-string or over-200-character id as no focus, and bounds `name` to 200 and `project` to 1024 characters. |
 | `activity-titles` | send | `[{sessionId, name}]` — each open session's title, `''` for none. Main ignores a non-array, keeps at most 500 entries, drops those whose id is missing, non-string or over 200 characters or whose name is not a string, and bounds `name` to 200. |
 
