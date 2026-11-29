@@ -1,3 +1,10 @@
+---
+covers:
+  - "main.js"
+  - "src/main/projects/project-delete.js"
+  - "src/main/shared/project-operation-gate.js"
+---
+
 # Project operation gate (#474 A3)
 
 `src/main/shared/project-operation-gate.js` exports the main-process singleton

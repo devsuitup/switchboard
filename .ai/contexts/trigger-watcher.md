@@ -1,3 +1,40 @@
+---
+covers:
+  - "claude-binary.js"
+  - "cli-session-state.js"
+  - "db.js"
+  - "harnesses/claude.js"
+  - "main.js"
+  - "public/setting-defaults.js"
+  - "public/terminal-manager.js"
+  - "remote-activity.js"
+  - "scripts/claude-sandbox.sh"
+  - "scripts/platform-tests.js"
+  - "scripts/run-tests.js"
+  - "session-transitions.js"
+  - "src/main/cli/session-state-v1.js"
+  - "src/main/remote/remote-index.js"
+  - "src/main/remote/remote-watch.js"
+  - "src/main/terminals/composer-state.js"
+  - "src/main/terminals/input-attach.js"
+  - "src/main/terminals/shell-profiles.js"
+  - "src/main/terminals/stop-session.js"
+  - "src/main/terminals/tab-input-lock.js"
+  - "src/main/terminals/terminal-input.js"
+  - "src/main/triggers/session-request-contract.js"
+  - "src/main/triggers/session-request-namespace.js"
+  - "src/main/triggers/session-request-publication.js"
+  - "src/main/triggers/session-status.js"
+  - "src/main/triggers/trigger-actions.js"
+  - "src/main/triggers/trigger-context.js"
+  - "src/main/triggers/trigger-launch.js"
+  - "src/main/triggers/trigger-name.js"
+  - "src/main/triggers/trigger-renderer-bridge.js"
+  - "src/main/triggers/trigger-watcher.js"
+  - "transcript-tail.js"
+  - "transcript-turn.js"
+---
+
 # Context: trigger-watcher
 
 **Purpose**: lets external harness scripts inject keyboard input into open PTY sessions without any Electron IPC.  The primary use case is the token-usage harness calling `/compact` on a session when it detects a high context-window fill. It also carries typed read-only requests (`session-status`), versioned open/new/stop actions, and the shared result namespace described below.

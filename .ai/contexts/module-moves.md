@@ -1,3 +1,9 @@
+---
+covers:
+  - "scripts/module-paths.js"
+  - "scripts/move-modules.js"
+---
+
 # Module-move tooling
 
 `scripts/move-modules.js` plans reference rewrites using `scripts/module-paths.js`.

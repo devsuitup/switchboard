@@ -52,6 +52,10 @@ verifies claims with **executed evidence** — actually running the command, the
 `git log`/`git show`/`wc -l` check — rather than re-reading the diff and trusting the prose.
 Findings get fixed, then re-reviewed, until the loop is clean.
 
+Review checklist:
+
+- the docs touched describe what this PR changes
+
 ## 4. Shell pitfalls in an agent harness
 
 Commands that read fine to a human can silently misbehave or get blocked in an agent

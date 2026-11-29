@@ -1,3 +1,11 @@
+---
+covers:
+  - "main.js"
+  - "src/main/shared/clean-env.js"
+  - "src/main/terminals/plain-terminal-shell.js"
+  - "src/main/terminals/shell-profiles.js"
+---
+
 # Context: plain-terminal
 
 **Purpose**: a plain terminal (sidebar "+" → Terminal, and the panel shell of

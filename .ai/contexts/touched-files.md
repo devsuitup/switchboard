@@ -1,3 +1,19 @@
+---
+covers:
+  - "encode-project-path.js"
+  - "public/file-panel.js"
+  - "public/header-controls.js"
+  - "public/touched-files-view.js"
+  - "public/viewer-toolbar.js"
+  - "read-session-file.js"
+  - "src/main/changes/git-changes-file.js"
+  - "src/main/changes/remote-touched-files.js"
+  - "src/main/changes/session-touched-files.js"
+  - "src/main/changes/touched-transcript-cache.js"
+  - "src/main/files/panel-image.js"
+  - "src/main/integrations/mcp/mcp-bridge.js"
+---
+
 # Context: touched-files
 
 Main-process modules for this context live in `src/main/changes/` (ADR 0005, step 6).

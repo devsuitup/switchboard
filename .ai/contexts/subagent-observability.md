@@ -1,3 +1,37 @@
+---
+covers:
+  - "db.js"
+  - "eslint.config.js"
+  - "local-transcript-activity.js"
+  - "main.js"
+  - "preload.js"
+  - "public/app.js"
+  - "public/grid-view.js"
+  - "public/index.html"
+  - "public/jsonl-viewer.js"
+  - "public/local-transcript-adapter.js"
+  - "public/remote-activity-ui.js"
+  - "public/session-activity-dom.js"
+  - "public/shortcuts.js"
+  - "public/sidebar.js"
+  - "public/subagent-timing.js"
+  - "public/task-registry.js"
+  - "public/terminal-manager.js"
+  - "read-session-file.js"
+  - "remote-activity.js"
+  - "session-cache.js"
+  - "session-index-store.js"
+  - "session-index-writer.js"
+  - "session-transitions.js"
+  - "src/main/bg-agents/bg-agents-roster.js"
+  - "subagent-attribution.js"
+  - "task-records-client.js"
+  - "task-records.js"
+  - "task-transcript-reader.js"
+  - "workers/session-index-writer.js"
+  - "workers/task-records.js"
+---
+
 # Context: subagent-observability
 
 **Purpose**: Surface Claude's subagent runs (child tasks spawned via the `Agent` tool) in the Switchboard sidebar with parent→child grouping, live status badges, and a read-only transcript viewer. Avoid the original mistake of treating subagents as resumable sessions — they're ephemeral and re-resuming corrupts their context.

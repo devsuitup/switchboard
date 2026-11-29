@@ -1,3 +1,10 @@
+---
+covers:
+  - "public/app.js"
+  - "public/restore-plan.js"
+  - "public/resume-guard.js"
+---
+
 # Session Restore
 
 Switchboard can reopen, at launch, the sessions that were open when it last

@@ -1,3 +1,13 @@
+---
+covers:
+  - "harnesses/*.js"
+  - "main.js"
+  - "public/dialogs.js"
+  - "public/resume-guard.js"
+  - "src/main/terminals/plain-terminal-shell.js"
+  - "src/main/terminals/shell-profiles.js"
+---
+
 # Launching Sessions
 
 A Claude Code or Codex session started, resumed or forked from this machine's sidebar is a

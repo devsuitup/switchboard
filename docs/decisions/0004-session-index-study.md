@@ -1,3 +1,37 @@
+---
+covers:
+  - "archived-projects.js"
+  - "db.js"
+  - "folder-index-state.js"
+  - "main.js"
+  - "package.json"
+  - "preload.js"
+  - "project-remap.js"
+  - "projects-worker-client.js"
+  - "public/agents-view.js"
+  - "public/app.js"
+  - "public/dialogs.js"
+  - "public/local-transcript-adapter.js"
+  - "public/remote-activity-ui.js"
+  - "public/session-activity.js"
+  - "public/settings-panel.js"
+  - "public/sidebar.js"
+  - "public/task-registry.js"
+  - "read-session-file.js"
+  - "scripts/postinstall.js"
+  - "search-worker-client.js"
+  - "session-cache.js"
+  - "session-transitions.js"
+  - "src/main/app/changelog.js"
+  - "src/main/remote/remote-hosts.js"
+  - "src/main/remote/remote-index.js"
+  - "src/main/schedules/schedule-runner.js"
+  - "workers/projects-query.js"
+  - "workers/scan-projects.js"
+  - "workers/scan-session-titles.js"
+  - "workers/search-query.js"
+---
+
 # Session index study — reads, writes and display refreshes
 
 Initial inspection: 2026-10-14 at `33e8e10f63be0c1b51062e457000683393469cac`; second review revision verified against `433ba39d68dcf891eca58eae69518d31d2cc2923`; third review revision verified against `9b75e8d`, branch `docs/616-index-architecture-adr`. Production source is the merged slices 1–2 baseline. PR #637 is closed, superseded by ADR 0004; its source at `5053d7f` and the supplied review are evidence about that proposal, not code present in this branch. No production code or user database was changed.

@@ -1,3 +1,10 @@
+---
+covers:
+  - ".c8rc.json"
+  - ".github/workflows/test.yml"
+  - "e2e/*.js"
+---
+
 # End-to-end journeys
 
 `e2e/` holds a few Playwright journeys that launch the real Electron app and

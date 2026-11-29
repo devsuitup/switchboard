@@ -1,3 +1,8 @@
+---
+covers:
+  - "main.js"
+---
+
 # 0001 — No full Go rewrite; Go backend sidecar only, if ever
 
 **Status**: Accepted (2026-06-08)

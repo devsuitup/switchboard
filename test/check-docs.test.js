@@ -31,7 +31,7 @@ test('test-only, CI-only, tooling-only and docs-only PRs pass', () => {
   }
 });
 
-test('any accepted documentation path satisfies the mechanical gate', () => {
+test('any accepted documentation path satisfies the fallback for uncovered app files', () => {
   for (const file of ['docs/guide.md', 'docs/nested/guide.md', '.ai/contexts/cli.md', 'README.md']) {
     assert.equal(checkDocs({ files: ['main.js', file], labels: [] }).ok, true, file);
   }
@@ -45,13 +45,13 @@ test('changelog, guidelines and similarly named paths do not substitute for docu
 });
 
 test('only the exact no-docs label waives runtime documentation', () => {
-  assert.equal(checkDocs({ files: ['main.js'], labels: ['bug', 'no-docs'] }).ok, true);
+  assert.equal(checkDocs({ files: ['main.js'], labels: ['bug', 'no-docs'], body: 'no docs: internal refactor' }).ok, true);
   for (const label of ['no-changelog', 'no-docs-please', 'No-Docs']) {
     assert.equal(checkDocs({ files: ['main.js'], labels: [label] }).ok, false, label);
   }
 });
 
-function runCli(args, { files = ['main.js'], labels = '[]', failCommand } = {}) {
+function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents = {}, trackedFiles = files, failCommand } = {}) {
   const calls = [];
   const output = [];
   const module = { exports: {} };
@@ -61,13 +61,18 @@ function runCli(args, { files = ['main.js'], labels = '[]', failCommand } = {}) 
       calls.push({ command, argv: Array.from(argv), options: { ...options } });
       if (command === failCommand) throw new Error(`${command} unavailable`);
       assert.ok(['git', 'gh'].includes(command), command);
-      return command === 'git' ? files.join('\0') + '\0' : labels;
+      if (command === 'git') return (argv[0] === 'ls-files' ? trackedFiles : files).join('\0') + '\0';
+      return argv.includes('.body // ""') ? body : labels;
     },
-  } : localRequire(name);
+  } : name === 'node:fs' ? { readFileSync: (file) => {
+    const relative = path.relative(path.join(__dirname, '..'), file).split(path.sep).join('/');
+    assert.ok(Object.hasOwn(documents, relative), relative);
+    return documents[relative];
+  }, existsSync: () => true } : localRequire(name);
   require.main = module;
   const process = { argv: ['node', SCRIPT, ...args] };
   vm.runInNewContext(SOURCE, {
-    require, module, process,
+    require, module, process, __dirname: path.dirname(SCRIPT),
     console: { log: (s) => output.push(s), error: (s) => output.push(s) },
   }, { filename: SCRIPT });
   return { code: process.exitCode, calls, output: output.join('\n') };
@@ -78,15 +83,15 @@ const REFS = ['--base', 'base-sha', '--head', 'head-sha'];
 test('CLI reads the whole PR diff with renames exposed and uses exit codes 0 and 1', () => {
   const result = runCli([...REFS, '--labels', '[]']);
   assert.equal(result.code, 1, result.output);
-  assert.deepEqual(result.calls, [{ command: 'git',
+  assert.deepEqual(result.calls.filter(call => call.argv[0] === 'diff'), [{ command: 'git',
     argv: ['diff', '--name-only', '--no-renames', '-z', 'base-sha...head-sha'],
     options: { encoding: 'utf8' } }]);
-  assert.equal(runCli([...REFS, '--labels', '[]'], { files: ['main.js', 'docs/guide.md'] }).code, 0);
-  assert.equal(runCli([...REFS, '--labels', '["no-docs"]']).code, 0);
+  assert.equal(runCli([...REFS, '--labels', '[]'], { files: ['main.js', 'docs/guide.md'], documents: { 'docs/guide.md': '# Guide' } }).code, 0);
+  assert.equal(runCli([...REFS, '--labels', '["no-docs"]', '--body', 'no docs: refactor']).code, 0);
 });
 
 test('CLI reads current labels from the PR at run time', () => {
-  const result = runCli([...REFS, '--repo', 'owner/repo', '--pr', '7'], { labels: '["no-docs"]' });
+  const result = runCli([...REFS, '--repo', 'owner/repo', '--pr', '7'], { labels: '["no-docs"]', body: 'no docs: refactor' });
   assert.equal(result.code, 0, result.output);
   assert.deepEqual(result.calls[0], { command: 'gh',
     argv: ['api', 'repos/owner/repo/issues/7/labels', '--jq', '[.[].name]'],
@@ -117,15 +122,110 @@ test('CLI fails closed with exit 2 on invalid arguments, labels or command failu
 
 test('workflow runs the docs gate on PRs with full history, live labels and PR SHAs', () => {
   const workflow = fs.readFileSync(path.join(__dirname, '..', '.github/workflows/test.yml'), 'utf8');
-  const job = workflow.match(/\n  docs:\r?\n([\s\S]*?)(?=\n  \w+:|$)/);
+  const job = workflow.match(/\n  docs:\r?\n([\s\S]*?)(?=\n  [\w-]+:|$)/);
   assert.ok(job, 'test.yml must carry a docs job');
   assert.match(job[1], /if: github\.event_name == 'pull_request'/);
   assert.match(job[1], /fetch-depth: 0/);
   assert.match(job[1], /persist-credentials: false/);
   assert.match(job[1], /GH_TOKEN: \$\{\{ github\.token \}\}/);
-  assert.equal(job[1].match(/run: (.*)/)[1], 'node scripts/check-docs.js'
+  assert.match(job[1], /run: npm ci --ignore-scripts/);
+  assert.equal(job[1].match(/run: (node scripts\/check-docs\.js.*)/)[1], 'node scripts/check-docs.js'
     + ' --base "${{ github.event.pull_request.base.sha }}"'
     + ' --head "${{ github.event.pull_request.head.sha }}"'
     + ' --repo "${{ github.repository }}"'
     + ' --pr "${{ github.event.pull_request.number }}"');
+});
+
+const COVERAGE = {
+  'docs/terminal.md': '---\ncovers: ["public/terminal*.js"]\n---\n# Terminal',
+  '.ai/contexts/index.md': '---\ncovers:\n  - "src/main/index/**/*.js"\n---\n# Index',
+  'docs/alternative.md': '---\ncovers: ["public/terminal.js"]\n---\n# Alternate',
+  'docs/unrelated.md': '# Unrelated',
+};
+const TRACKED = [...Object.keys(COVERAGE), 'public/terminal.js', 'public/terminal-links.js',
+  'public/terminal/nested.js', 'src/main/index/query.js', 'src/main/index/deep/query.js', 'main.js'];
+const covered = (files, extra = {}) => checkDocs({ files, labels: [], documents: COVERAGE, trackedFiles: TRACKED, ...extra });
+
+test('GIVEN a covered app file WHEN only unrelated docs change THEN the PR fails', () => {
+  const result = covered(['public/terminal.js', 'docs/unrelated.md']);
+  assert.equal(result.ok, false);
+  assert.match(result.message, /public\/terminal.js/);
+  assert.match(result.message, /docs\/terminal.md/);
+});
+
+test('GIVEN two covered areas WHEN only one doc changes THEN the other area fails', () => {
+  assert.equal(covered(['public/terminal.js', 'src/main/index/deep/query.js', 'docs/terminal.md']).ok, false);
+});
+
+test('GIVEN matching docs WHEN each changed area has one THEN the PR passes', () => {
+  assert.equal(covered(['public/terminal-links.js', 'src/main/index/query.js', 'src/main/index/deep/query.js',
+    'docs/terminal.md', '.ai/contexts/index.md']).ok, true);
+  assert.equal(covered(['public/terminal.js', 'docs/alternative.md']).ok, true);
+});
+
+test('GIVEN uncovered files WHEN any doc changes THEN fallback passes and reports all uncovered app paths', () => {
+  const result = covered(['main.js', 'docs/unrelated.md']);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.uncovered, ['public/terminal/nested.js', 'main.js']);
+  assert.match(result.message, /Uncovered app files \(2\)/);
+  assert.match(result.message, /public\/terminal\/nested.js/);
+});
+
+test('GIVEN a single-star pattern WHEN a nested path changes THEN it remains uncovered', () => {
+  const result = covered(['public/terminal/nested.js', 'docs/unrelated.md']);
+  assert.ok(result.uncovered?.includes('public/terminal/nested.js'));
+});
+
+test('GIVEN no-docs WHEN the body lacks a nonempty reason on that line THEN it cannot waive coverage', () => {
+  for (const body of ['', 'no docs:', 'no docs:   \n## Tests', 'some no docs: text', 'no docs: <reason>']) {
+    assert.equal(covered(['public/terminal.js'], { labels: ['no-docs'], body }).ok, false, JSON.stringify(body));
+  }
+  assert.equal(covered(['public/terminal.js'], { labels: ['no-docs'], body: '## Docs\nno docs: internal refactor' }).ok, true);
+  assert.equal(covered(['public/terminal.js'], { body: 'no docs: internal refactor' }).ok, false);
+});
+
+test('GIVEN invalid covers metadata WHEN checking even a docs-only PR THEN it fails closed', () => {
+  for (const metadata of ['covers: ["public/missing*.js"]', 'cover: ["main.js"]',
+    'covers: main.js', 'covers: [7]', 'covers: null', 'covers: ["../main.js"]',
+    'covers: ["/main.js"]', 'covers: ["public/../main.js"]',
+    'covers: ["public/?.js"]', 'covers: ["main.js"]\nother: true',
+    'covers: ["main.js"]\ncovers: ["main.js"]', 'covers: [']) {
+    const result = checkDocs({ files: ['docs/a.md'], labels: [], trackedFiles: ['main.js'],
+      documents: { 'docs/a.md': '---\n' + metadata + '\n---\n# Doc' } });
+    assert.equal(result.ok, false, metadata);
+    assert.match(result.message, /docs\/a.md/);
+  }
+});
+
+test('GIVEN missing or unterminated context front matter WHEN checked THEN it fails', () => {
+  for (const text of ['# Context', '---\ncovers: ["main.js"]', '---\n{}\n---\n# Context']) {
+    assert.equal(checkDocs({ files: [], labels: [], trackedFiles: ['main.js'],
+      documents: { '.ai/contexts/a.md': text } }).ok, false, text);
+  }
+});
+
+test('GIVEN an inventory-only context WHEN covers is empty THEN it is valid but covers nothing', () => {
+  const result = checkDocs({ files: ['main.js', '.ai/contexts/README.md'], labels: [], trackedFiles: ['main.js', '.ai/contexts/README.md'],
+    documents: { '.ai/contexts/README.md': '---\ncovers: []\n---\n# Index' } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.uncovered, ['main.js']);
+});
+
+test('GIVEN literal regex punctuation WHEN coverage is matched THEN dots are literal', () => {
+  const result = checkDocs({ files: ['mainXjs', 'docs/a.md'], labels: [], trackedFiles: ['main.js', 'public/aXjs'],
+    documents: { 'docs/a.md': '---\ncovers: ["main.js"]\n---\n# Doc' } });
+  assert.deepEqual(result.uncovered, ['public/aXjs']);
+});
+
+test('GIVEN CLI input WHEN tracked docs cover the changed file THEN unrelated or deleted docs cannot waive it', () => {
+  const options = { documents: COVERAGE, trackedFiles: TRACKED };
+  assert.equal(runCli([...REFS, '--labels', '[]'], { ...options, files: ['public/terminal.js', 'docs/unrelated.md'] }).code, 1);
+  assert.equal(runCli([...REFS, '--labels', '[]'], { ...options, files: ['public/terminal.js', 'docs/terminal.md'] }).code, 0);
+  const remaining = { 'docs/alternative.md': COVERAGE['docs/alternative.md'] };
+  assert.equal(runCli([...REFS, '--labels', '[]'], { documents: remaining, trackedFiles: ['public/terminal.js', ...Object.keys(remaining)],
+    files: ['public/terminal.js', 'docs/terminal.md'] }).code, 1);
+});
+
+test('GIVEN live no-docs label WHEN the live PR body has no reason THEN CLI rejects the waiver', () => {
+  assert.equal(runCli([...REFS, '--repo', 'o/r', '--pr', '7'], { labels: '["no-docs"]' }).code, 1);
 });

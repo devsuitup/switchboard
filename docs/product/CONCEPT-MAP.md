@@ -1,3 +1,30 @@
+---
+covers:
+  - "delete-session-guard.js"
+  - "main.js"
+  - "public/agents-view.js"
+  - "public/app.js"
+  - "public/dialogs.js"
+  - "public/file-panel.js"
+  - "public/grid-view.js"
+  - "public/index.html"
+  - "public/process-exit.js"
+  - "public/resume-guard.js"
+  - "public/session-activity-dom.js"
+  - "public/session-state.js"
+  - "public/session-status-projection.js"
+  - "public/settings-panel.js"
+  - "public/shortcuts.js"
+  - "public/sidebar.js"
+  - "public/stop-session-ui.js"
+  - "public/style.css"
+  - "public/terminal-context-menu.js"
+  - "public/tool-bar.js"
+  - "public/utils.js"
+  - "session-cache.js"
+  - "src/main/app/session-exit.js"
+---
+
 # Concept map
 
 > The original audit and its numeric source references describe v0.0.94.

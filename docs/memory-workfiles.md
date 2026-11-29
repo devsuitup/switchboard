@@ -1,3 +1,13 @@
+---
+covers:
+  - "file-lists-worker-client.js"
+  - "file-lists.js"
+  - "public/memory-workfiles-view.js"
+  - "public/viewer-panel.js"
+  - "scan-md-files.js"
+  - "workers/file-lists-query.js"
+---
+
 # Agent Files and session files
 
 The Agent Files sidebar tab lists instruction and memory files and opens them

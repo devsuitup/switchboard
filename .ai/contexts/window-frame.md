@@ -1,3 +1,24 @@
+---
+covers:
+  - "eslint.config.js"
+  - "main.js"
+  - "preload.js"
+  - "public/app-dialogs.js"
+  - "public/app.js"
+  - "public/file-panel.js"
+  - "public/header-controls.js"
+  - "public/process-exit.js"
+  - "public/session-activity-dom.js"
+  - "public/style.css"
+  - "public/terminal-manager.js"
+  - "public/window-strip.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/app/unsaved-guard.js"
+  - "src/main/app/window-frame.js"
+  - "src/main/app/window-theme.js"
+  - "src/main/terminals/pty-ops.js"
+---
+
 # Context: window-frame
 
 **Purpose**: the window has no system title bar and no Electron menu bar. Its

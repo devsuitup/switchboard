@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/file-panel.js"
+  - "src/main/changes/git-changes*.js"
+---
+
 # Changes View
 
 **Changes** shows a session's working tree as git sees it — the changed files,

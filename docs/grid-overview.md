@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/grid-view.js"
+  - "public/terminal-manager.js"
+---
+
 # Grid Overview
 
 The grid shows every session open in Switchboard as a card holding its live

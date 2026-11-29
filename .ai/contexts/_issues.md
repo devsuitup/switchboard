@@ -1,3 +1,16 @@
+---
+covers:
+  - "main.js"
+  - "preload.js"
+  - "public/jsonl-viewer.js"
+  - "public/sidebar.js"
+  - "public/viewer-panel.js"
+  - "session-cache.js"
+  - "session-index-store.js"
+  - "src/main/integrations/mcp/mcp-bridge.js"
+  - "src/main/schedules/schedule-runner.js"
+---
+
 # Observations from writing the context docs
 
 Captured 2026-05-30 while writing the .ai/contexts/*.md files; pruned 2026-11-24 against main 4d468532 (resolved items removed). None are blockers; they're follow-ups worth picking up when adjacent work happens.

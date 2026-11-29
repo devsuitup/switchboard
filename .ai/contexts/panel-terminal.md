@@ -1,3 +1,20 @@
+---
+covers:
+  - "cli-session-state.js"
+  - "main.js"
+  - "public/app.js"
+  - "public/file-panel.js"
+  - "public/grid-view.js"
+  - "public/panel-terminal.js"
+  - "public/splitter.js"
+  - "public/terminal-manager.js"
+  - "session-cache.js"
+  - "session-transitions.js"
+  - "src/main/changes/git-changes-target.js"
+  - "src/main/terminals/panel-terminal-target.js"
+  - "src/main/terminals/terminal-path-target.js"
+---
+
 # Context: panel-terminal
 
 **Purpose**: a shell inside the right-hand file panel, below whatever the panel

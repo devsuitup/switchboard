@@ -1,3 +1,11 @@
+---
+covers:
+  - "main.js"
+  - "src/main/app/linux-startup.js"
+  - "src/main/app/relaunch.js"
+  - "src/main/shared/clean-env.js"
+---
+
 # Linux update relaunch (#590)
 
 **Purpose**: after a Linux update installs, start the new version through the

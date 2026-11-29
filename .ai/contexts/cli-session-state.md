@@ -1,3 +1,22 @@
+---
+covers:
+  - "bridge-session-id.js"
+  - "cli-session-state.js"
+  - "main.js"
+  - "public/app-notices.js"
+  - "public/resume-guard.js"
+  - "public/sidebar.js"
+  - "session-transitions.js"
+  - "src/main/bg-agents/bg-worker-liveness.js"
+  - "src/main/cli/proc-start.js"
+  - "src/main/cli/session-state-v1.js"
+  - "src/main/projects/project-delete-main.js"
+  - "src/main/terminals/windows-job-helper.ps1"
+  - "src/main/triggers/session-status.js"
+  - "src/main/triggers/trigger-context.js"
+  - "workers/task-records.js"
+---
+
 # Context: cli-session-state
 
 The process-table timeout is an `execFile` child-kill budget, not a hard

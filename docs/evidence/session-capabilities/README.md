@@ -1,3 +1,8 @@
+---
+covers:
+  - "scripts/canary-cli-capabilities.js"
+---
+
 # Phase 0 CLI capability evidence (#380)
 
 This is an evidence-only harness. It never qualifies production capabilities,

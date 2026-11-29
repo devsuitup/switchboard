@@ -215,3 +215,12 @@ test('the real allow-list is well formed', () => {
   assert.ok(Array.isArray(allow));
   for (const entry of allow) assert.deepEqual(Object.keys(entry).sort(), ['doc', 'reason', 'ref']);
 });
+
+test('GIVEN YAML front matter WHEN references and anchors are checked THEN metadata is skipped and body lines stay exact', (t) => {
+  const doc = '---\nmetadata: "[gone](missing.md) \x60public/gone.js\x60 settings.gone"\n# Metadata heading\n---\n# Body\n[bad](#metadata-heading) [ok](#body)\n\x60public/absent.js\x60\n';
+  const root = repo(t, { 'docs/guide.md': doc });
+  const result = checkDocRefs({ root, allow: [] });
+  assert.deepEqual(result.failures.map(f => [f.category, f.line, f.ref]), [
+    ['anchor', 6, '#metadata-heading'], ['path', 7, 'public/absent.js'],
+  ]);
+});

@@ -1,3 +1,14 @@
+---
+covers:
+  - ".github/workflows/test.yml"
+  - "public/whats-new.js"
+  - "scripts/check-changelog.js"
+  - "scripts/check-doc-refs.js"
+  - "scripts/check-docs.js"
+  - "scripts/doc-refs-allow.json"
+  - "src/main/app/changelog.js"
+---
+
 # Changelog
 
 [`CHANGELOG.md`](../CHANGELOG.md) at the repository root says what changes for
@@ -124,38 +135,70 @@ needs no update, explain why. If neither needs an update, write
 `no docs: <reason>` and apply the `no-docs` label. The PR template also asks
 for the summary, changelog entry or `no-changelog` waiver, and test results.
 
-The PR-only `docs` job in `.github/workflows/test.yml` invokes the
-dependency-free `scripts/check-docs.js`. It shares the changelog check's app
-path classification: root JavaScript except `eslint.config.js`, `src/`,
-`public/`, `workers/`, `harnesses/`, and `scripts/claude-sandbox.sh`.
-An app change must include at least one changed path under `docs/` or
-`.ai/contexts/`, or `README.md`, unless it has the exact `no-docs` label.
-Test-only, CI-only, tooling-only and docs-only changes pass automatically.
-`CHANGELOG.md` and `.ai/shared-guidelines.md` alone do not satisfy this gate.
+The PR-only `docs` job in `.github/workflows/test.yml` invokes
+`scripts/check-docs.js`. It shares the changelog check's app path classification:
+root JavaScript except `eslint.config.js`, `src/`, `public/`, `workers/`,
+`harnesses/`, and `scripts/claude-sandbox.sh`.
 
-Like the changelog check, it reads the whole merge-base PR diff with renames
-disabled and reads current labels through `gh api`. After adding `no-docs`,
-re-run the failed job. This waiver is independent of `no-changelog`.
+Every agent context and every user page describing code declares YAML front
+matter at the start of the file. For example:
+
+```yaml
+---
+covers:
+  - "src/main/changes/git-changes*.js"
+  - "public/file-panel.js"
+---
+```
+
+Paths are relative to the repository root and use forward slashes. A single
+star matches within one path segment; a double-star segment matches zero or
+more directories (or any remaining path when last). Quote globs. Exact paths
+are preferred where the whole directory is not documented. The only metadata
+key is `covers`, an array of strings; unknown keys, malformed YAML, absolute
+paths, parent traversal and patterns matching no tracked file fail the check.
+Each `.ai/contexts/*.md` must declare it. The context index uses `covers: []`
+because it routes readers rather than describing code; other navigation-only
+pages can omit front matter.
+
+For each changed app file covered by a doc, at least one changed doc must cover
+that file. Changing an unrelated page does not satisfy it. If several docs
+cover a file, one is sufficient mechanically. A deleted doc cannot count.
+App files with no covering doc keep the previous fallback: any changed doc
+under `docs/` or `.ai/contexts/`, or `README.md`. The check prints all uncovered
+app files and their count, including on success; this inventory is advisory.
+`CHANGELOG.md` and `.ai/shared-guidelines.md` alone do not satisfy the gate.
+Non-app changes need no doc update, but their coverage metadata is validated.
+
+The exact `no-docs` label waives the update requirement only with a nonempty
+`no docs: <reason>` line in the PR body, replacing the placeholder with the
+reason. It does not waive invalid coverage metadata. The checker reads the
+whole merge-base PR diff with renames disabled, current labels and current
+body through `gh api`. Re-run the job after adding the label or editing the
+reason. This waiver is independent of `no-changelog`.
 
 ```bash
 node scripts/check-docs.js --base <sha> --head <sha> --repo <owner/name> --pr <number>
-node scripts/check-docs.js --base <sha> --head <sha> --labels '["no-docs"]'
+node scripts/check-docs.js --base <sha> --head <sha> --labels '["no-docs"]' --body 'no docs: internal refactor'
 ```
 
-Exit codes are 0 for a pass, 1 for missing docs, and 2 for invalid arguments,
-invalid labels or a git/gh failure. `test/check-docs.test.js` covers the rule
-and CLI wiring, substituting only the git/gh command boundary.
-The check detects paths, not documentation quality or relevance; it does not
-parse the PR body or require both documentation categories mechanically.
-Reviewers still check that each affected document is updated and named.
-Repository label creation and required-check settings are maintained separately
-from this workflow.
+Validation lives in the docs gate so invalid declarations cannot weaken the
+same decision that uses them. It uses the existing js-yaml development
+dependency; the CI job installs locked dependencies with lifecycle scripts
+disabled. It reads tracked, existing Markdown files from the checkout.
+Exit codes are 0 for a pass, 1 for missing docs or invalid coverage metadata,
+and 2 for invalid arguments, labels or a git/gh/read failure.
+`test/check-docs.test.js` covers the rule and CLI wiring using the shipped
+module and injected command/filesystem boundaries. Reviewers still check that
+the docs touched describe what this PR changes: file coverage cannot prove
+prose quality, and does not require both doc categories mechanically.
+Repository label creation and required-check settings are separate.
 
 ## Doc references
 
 `scripts/check-doc-refs.js` checks that what the documentation cites still
 exists. It reads `docs/**/*.md`, `.ai/**/*.md` and `README.md` from the working
-tree (tracked plus untracked, not ignored, files), skipping fenced code blocks.
+tree (tracked plus untracked, not ignored, files), skipping fenced code blocks and initial YAML front matter while preserving body line numbers.
 It runs as the blocking `docs-refs` job in `.github/workflows/test.yml` on every
 PR and push, at the end of `task check`, and in the pre-commit fast check when a
 Markdown file is staged.

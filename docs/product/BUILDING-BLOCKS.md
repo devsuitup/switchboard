@@ -1,3 +1,28 @@
+---
+covers:
+  - "eslint.config.js"
+  - "public/activity-trace-panel.js"
+  - "public/agents-view.js"
+  - "public/app-dialogs.js"
+  - "public/app-notices.js"
+  - "public/app.js"
+  - "public/choice-dialog.js"
+  - "public/dialogs.js"
+  - "public/file-panel.js"
+  - "public/grid-view.js"
+  - "public/header-controls.js"
+  - "public/index.html"
+  - "public/memory-workfiles-view.js"
+  - "public/modal-stack.js"
+  - "public/process-exit.js"
+  - "public/session-activity-dom.js"
+  - "public/session-state.js"
+  - "public/sidebar.js"
+  - "public/style.css"
+  - "public/tool-bar.js"
+  - "public/touched-files-view.js"
+---
+
 # Building blocks
 
 > The original audit and its numeric source references describe v0.0.94.

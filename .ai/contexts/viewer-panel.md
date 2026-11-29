@@ -1,3 +1,31 @@
+---
+covers:
+  - "eslint.config.js"
+  - "file-lists-worker-client.js"
+  - "file-lists.js"
+  - "main.js"
+  - "public/activity-trace-panel.js"
+  - "public/app.js"
+  - "public/codemirror-setup.js"
+  - "public/file-panel.js"
+  - "public/jsonl-viewer.js"
+  - "public/memory-workfiles-view.js"
+  - "public/mermaid-setup.js"
+  - "public/message-search.js"
+  - "public/style.css"
+  - "public/viewer-panel.js"
+  - "public/viewer-toolbar.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/app/unsaved-guard.js"
+  - "src/main/changes/git-changes-watch.js"
+  - "src/main/files/panel-image.js"
+  - "src/main/integrations/mcp/mcp-bridge.js"
+  - "src/main/shared/ipc-path-validator.js"
+  - "viewer-file-watch.js"
+  - "viewer-save-guard.js"
+  - "workers/file-lists-query.js"
+---
+
 # Context: viewer-panel
 
 ## Message viewer search (#819)

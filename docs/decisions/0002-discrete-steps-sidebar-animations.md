@@ -1,3 +1,8 @@
+---
+covers:
+  - "public/style.css"
+---
+
 # 0002 — Steady-state indicator animations must be discrete (`steps()`), never smooth 60fps
 
 **Status**: Accepted (2026-08-19)

@@ -1,3 +1,11 @@
+---
+covers:
+  - "fts-match.js"
+  - "public/sidebar.js"
+  - "src/main/session-index/session-refs.js"
+  - "workers/search-query.js"
+---
+
 # 0006 — Index the identifiers of the whole session beside its opening text
 
 Status: Proposed, 2026-11-25, for 0.1.0-beta.2 (#1255).

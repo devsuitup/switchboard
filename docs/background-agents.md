@@ -1,3 +1,11 @@
+---
+covers:
+  - "public/agents-view.js"
+  - "sidebar-bg-sessions.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/bg-agents/*.js"
+---
+
 # Background agents
 
 ![The Agents view grouped by state](../build/screenshot-agents.png)

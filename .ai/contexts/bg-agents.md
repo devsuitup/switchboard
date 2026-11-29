@@ -1,3 +1,43 @@
+---
+covers:
+  - "bridge-session-id.js"
+  - "claude-binary.js"
+  - "cli-session-state.js"
+  - "delete-session-guard.js"
+  - "derive-project-path.js"
+  - "main.js"
+  - "preload.js"
+  - "project-root.js"
+  - "public/agents-view.js"
+  - "public/app-notices.js"
+  - "public/app.js"
+  - "public/dialogs.js"
+  - "public/index.html"
+  - "public/resume-guard.js"
+  - "public/session-activity-dom.js"
+  - "public/shortcuts.js"
+  - "public/sidebar.js"
+  - "public/stop-session-ui.js"
+  - "public/style.css"
+  - "session-continuations.js"
+  - "session-transitions.js"
+  - "sidebar-bg-sessions.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/bg-agents/bg-agents-ipc.js"
+  - "src/main/bg-agents/bg-agents-roster.js"
+  - "src/main/bg-agents/bg-agents.js"
+  - "src/main/bg-agents/bg-handoff.js"
+  - "src/main/bg-agents/bg-worker-liveness.js"
+  - "src/main/projects/project-delete-main.js"
+  - "src/main/projects/project-delete-stop.js"
+  - "src/main/terminals/pty-ops.js"
+  - "src/main/terminals/shell-profiles.js"
+  - "src/main/terminals/tab-input-lock.js"
+  - "src/main/terminals/terminal-input.js"
+  - "task-records.js"
+  - "workers/task-records.js"
+---
+
 # Context: bg-agents
 
 ## Scheduled background jobs (#611, CLI 2.1.302 Windows measurements)

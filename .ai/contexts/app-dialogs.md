@@ -1,3 +1,19 @@
+---
+covers:
+  - "public/activity-trace-panel.js"
+  - "public/app-dialogs.js"
+  - "public/app-notices.js"
+  - "public/app.js"
+  - "public/dialogs.js"
+  - "public/file-panel.js"
+  - "public/modal-stack.js"
+  - "public/setting-defaults.js"
+  - "public/settings-panel.js"
+  - "public/viewer-panel.js"
+  - "src/main/app/ui-notice-log.js"
+  - "src/main/shared/redact-log-text.js"
+---
+
 # Renderer modal stack and questions
 
 ## Runtime launch form (#1201)

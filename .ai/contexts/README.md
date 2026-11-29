@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Context engineering — Switchboard
 
 Thirty sub-system docs, written for AI agents who need to make a focused

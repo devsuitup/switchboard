@@ -1,3 +1,30 @@
+---
+covers:
+  - "delete-session-target.js"
+  - "derive-project-path.js"
+  - "main.js"
+  - "public/app.js"
+  - "public/file-panel.js"
+  - "public/index.html"
+  - "public/session-activity-dom.js"
+  - "public/session-activity.js"
+  - "public/splitter.js"
+  - "public/style.css"
+  - "read-session-file.js"
+  - "src/main/changes/git-changes-file.js"
+  - "src/main/changes/git-changes-runner.js"
+  - "src/main/changes/git-changes-target.js"
+  - "src/main/changes/git-changes-watch.js"
+  - "src/main/changes/git-changes.js"
+  - "src/main/remote/remote-attach.js"
+  - "src/main/remote/remote-hosts.js"
+  - "src/main/remote/remote-index.js"
+  - "src/main/remote/remote-stop.js"
+  - "src/main/schedules/run-schedule-now-target.js"
+  - "src/main/shared/ipc-path-validator.js"
+  - "src/main/shared/run-to-exit.js"
+---
+
 # Context: changes-view
 
 ## Local file toolbar actions (#1203)

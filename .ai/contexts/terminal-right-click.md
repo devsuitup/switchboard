@@ -1,3 +1,13 @@
+---
+covers:
+  - "public/app.js"
+  - "public/dialogs.js"
+  - "public/setting-defaults.js"
+  - "public/settings-panel.js"
+  - "public/terminal-context-menu.js"
+  - "public/terminal-manager.js"
+---
+
 # Context: terminal-right-click
 
 **Purpose**: what the right mouse button does inside a session's terminal. The

@@ -1,3 +1,13 @@
+---
+covers:
+  - "main.js"
+  - "public/setting-defaults.js"
+  - "public/style.css"
+  - "public/terminal-themes.js"
+  - "public/theme.js"
+  - "src/main/app/window-theme.js"
+---
+
 # App appearance (#1176)
 
 `public/style.css` owns the color tokens: the default `:root` keeps the existing
