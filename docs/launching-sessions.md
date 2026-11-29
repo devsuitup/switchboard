@@ -214,11 +214,13 @@ shell's history:
 | bash (Linux, macOS) | `bash --rcfile <data dir>/shell-init/bashrc -i`: a non-login shell whose rcfile reads what a login shell would (`/etc/profile`, then the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile`), then defines the function. Being non-login, `logout` refuses (use `exit`) and `~/.bash_logout` does not run |
 | zsh (Linux, macOS) | `ZDOTDIR=<data dir>/shell-init/zsh`; the generated files source yours, then define the function |
 | fish | `--init-command` |
-| sh, dash, ksh and other POSIX shells, WSL, bash on Windows (Git Bash, MSYS2) | the definition is typed into the shell 300 ms after it starts, led by a space and followed by `clear`. It stays out of the history only where the shell ignores space-led lines (bash's `HISTCONTROL=ignorespace`/`ignoreboth`, Ubuntu's default; zsh's `HIST_IGNORE_SPACE`) |
+| every other shell (sh, dash, ksh, tcsh, csh…), WSL, and on Windows every shell but PowerShell, cmd, nushell and fish (Git Bash, MSYS2 bash or zsh) | the definition is typed into the shell 300 ms after it starts, led by a space and followed by `clear`. It stays out of the history only where the shell ignores space-led lines (bash's `HISTCONTROL=ignorespace`/`ignoreboth`, Ubuntu's default; zsh's `HIST_IGNORE_SPACE`) |
 | PowerShell, cmd, nushell | no function |
 
 The generated files live in `shell-init/` in the data directory, next to
-`switchboard.db`; nothing under `$HOME` is written.
+`switchboard.db` (`~/.switchboard` for the installed app, `~/.switchboard-dev`
+when run from source, or `SWITCHBOARD_DATA_DIR`); none of your shell start-up
+files is written or changed.
 
 When a terminal's shell exits, its view closes and its row leaves the sidebar;
 **+** → **Terminal** starts a new one.
