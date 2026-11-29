@@ -371,7 +371,7 @@ helper (`setHeaderToggle` already does it).
 
 - **Instances.** `.remote-badge` (alias text, `sidebar.js:1730-1740`),
   `.bg-badge` (`bg`, `1742-1749`), `.terminal-badge` (icon, `1751-1756`),
-  Changes state letter (`.ai/contexts/changes-view.md:859`), `Sandbox` chip
+  Changes state letter (`.ai/contexts/changes-view.md:575`), `Sandbox` chip
   (`index.html:113`), Diff `data-badge="pending"` (`tool-bar.js:77`).
 - **Note.** The Changes letter badge is the model: a letter that carries the
   meaning without colour, with the full name in the tooltip.
