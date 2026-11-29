@@ -11,21 +11,16 @@ covers:
 
 # Renderer modal stack and questions
 
-The modal stack and keyboard router (`public/modal-stack.js`), queued questions
-(`public/choice-dialog.js`, `public/app-dialogs.js`), app notices
-(`public/app-notices.js`), the launch form (`public/dialogs.js`), the resume
-guard (`public/resume-guard.js`) and the notice log
-(`src/main/app/ui-notice-log.js`).
-
 ## Runtime launch form (#1201)
 
 `showNewSessionDialog` and `showResumeSessionDialog` delegate to
 `showSessionLaunchDialog` in `public/dialogs.js`. The runtime is the session's
 (legacy rows: Claude), or the project argument's for creation. Claude shows
 permission, browser and Linux-only Sandbox fields; Codex shows sandbox,
-approval, model and effort selects, with choices from `CODEX_CHOICES`
-(`public/setting-defaults.js`, shared with `public/settings-panel.js`). The
-Codex model catalog is optional: a failed read leaves Default and any
+approval, model and effort selects. `CODEX_CHOICES` (`public/setting-defaults.js`,
+shared with `public/settings-panel.js`) supplies only the sandbox, approval and
+effort choices; models come from the optional catalog
+(`window.api.getHarnessModels`), and a failed read leaves Default and any
 configured model. The New session picker launches Codex directly with effective
 settings and has no Codex Configure entry.
 
@@ -116,7 +111,7 @@ Archive-folder keeps its identity array in step with its checkbox label (first
 five displayed running rows when checked, none unchecked). Archived-manager
 failures mark each label; single-session restore notices log the short ID for
 show and dismissal. Project descriptions without a session ID keep their
-wording. Resume marks its title but is not a logged question.
+wording.
 
 **Fail closed.** Every displayed session must be in `sessions` (or on notice
 members). Without a string `logText`, one unmarked supplied session makes
@@ -239,8 +234,10 @@ Respawn that started it (`afterRespawn`); otherwise `error`. The group is an
 error, and persistent, only while it holds one. It shows an action only for
 exactly one error member that has one, or, with no error, exactly one member
 with an action. `Restore:ended` is one info line for ended jobs dropped from the
-working set: a `retire` answer with a reason, or a refusal marked `ended` on a
-plain automatic restore (the exact guards are in `prepareBackgroundRestore`).
+working set: a `retire` answer with a reason, a refusal marked `ended` on a
+plain automatic restore, or a refusal marked `missing` (the job no longer
+exists) on any restore that reaches it (the exact guards are in
+`prepareBackgroundRestore`).
 It reads "N ended background jobs were removed from your open sessions."
 (singular for one), each job under Details.
 
@@ -274,8 +271,9 @@ reattach refusal passes its text as `logText`.
 The live-elsewhere question: title "Session running elsewhere", a body saying
 where the conversation runs (another process, or a scheduled run named when
 known) and that both copies would write to its transcript, session markers,
-Resume anyway, Cancel focused, danger. Automatic opens never ask: they skip a
-session live elsewhere (#337), unless allowed to attach to its background job.
+Resume anyway, Cancel focused, danger; `liveElsewhereQuestion` builds it for
+scheduled runs too. Automatic opens never ask: the guard skips a session live
+elsewhere (#337), unless allowed to attach to its background job.
 A background refusal without a job id: "Cannot attach to this session." / "Find
 it in the Agents view.", then a body naming the conversation and saying
 Switchboard cannot identify its job, without repeating the advice; it has its
@@ -531,13 +529,16 @@ discard paths stay async. `returnToPanelList()` returns a boolean for an
 immediate transition or a promise while a discard decision is pending; the
 diff's Escape listener consumes only a return that already succeeded.
 
-Destructive confirmations and the live-elsewhere warning focus Cancel; the
-continuation chooser focuses Open; lookup-failure and unknown-target questions
-focus Open as it was. `liveElsewhereQuestion` supplies the whole Resume anyway
-question to `appConfirm`, for scheduled tasks too, naming the schedule when
-known. An interactive open of a background session without a job id gets an
-error notice; an automatic one is skipped through `onBlocked`, silently.
-`guardResume` defaults `notify` to `showAppNotice` in the renderer and requires
+Destructive confirmations and the live-elsewhere warning (through `appConfirm`)
+focus Cancel; the continuation chooser focuses Open; lookup-failure and
+unknown-target questions focus Open as it was. For a session live elsewhere,
+including a background session without a job id, an automatic open gets no
+notice from `guardResume`: it only reports the part through `onBlocked` and
+returns `false`. The caller owns what follows: working-set restore and reload
+recovery collect those parts and show them in the `Restore:batch` error notice
+(`showLiveElsewhereNotice`); a trigger-file open fails its trigger with
+`session live elsewhere`; a caller without `onBlocked` gets only `false`. An interactive open of a background session without
+a job id gets the guard's own error notice. `guardResume` defaults `notify` to `showAppNotice` in the renderer and requires
 an injected adapter elsewhere.
 
 ESLint forbids native `confirm`, `alert` and `prompt` (bare or on `window`,
