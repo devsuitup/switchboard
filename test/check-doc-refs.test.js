@@ -103,6 +103,20 @@ test('githubSlug follows GitHub: rendered text, lower case, punctuation dropped,
   assert.equal(githubSlug('`a &amp; b`'), 'a-amp-b');
 });
 
+test('githubSlug restores code spans by position whatever the heading text holds', (t) => {
+  assert.equal(githubSlug('Use &#xE000;0&#xE001;'), 'use-0');
+  assert.equal(githubSlug('Use &#xE000;`x`&#xE001; 2'), 'use-x-2');
+  assert.equal(githubSlug('Step 2 and `a` 10'), 'step-2-and-a-10');
+  assert.equal(githubSlug('Use \uE000 `x` \uE001'), 'use--x-');
+  assert.equal(githubSlug('Use \u2460 `x` &amp; `y`'), 'use-\u2460-x--y');
+  assert.equal(githubSlug('`a`&#x30;`b`'), 'a0b');
+  const root = repo(t, {
+    'docs/other.md': '# Use &#xE000;0&#xE001; bar\n',
+    'docs/guide.md': '[a](other.md#use-0-bar) [b](other.md#use-undefined-bar)\n',
+  });
+  assert.deepEqual(checkDocRefs({ root, allow: [] }).failures.map(f => `${f.category} ${f.ref}`), ['anchor other.md#use-undefined-bar']);
+});
+
 test('GIVEN an identifier qualified by a cited file WHEN the file lacks it THEN it fails, also across a line wrap', (t) => {
   const doc = [
     '`fooBar()` in `public/app.js` and `public/app.js` `fooBar` and `spawnPty` (`src/main/terminals/pty-ops.js`).',

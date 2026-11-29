@@ -34,8 +34,8 @@ function decodeEntities(text) {
   });
 }
 
-function renderPlain(text) {
-  return decodeEntities(text
+function stripSyntax(text) {
+  return (text
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/<[^>]+>/g, '')
@@ -45,16 +45,20 @@ function renderPlain(text) {
 }
 
 function githubSlug(heading) {
+  let marker = 0x2460;
+  while (heading.includes(String.fromCodePoint(marker))) marker++;
+  const mark = String.fromCodePoint(marker);
   const code = [];
   let protectedText = '';
   let at = 0;
   for (const span of codeSpans(heading)) {
-    protectedText += `${heading.slice(at, span.start)}${code.length}`;
+    protectedText += `${heading.slice(at, span.start)}${mark}`;
     code.push(span.content);
     at = span.end;
   }
   protectedText += heading.slice(at);
-  const text = renderPlain(protectedText).replace(/(\d+)/g, (whole, i) => code[Number(i)]);
+  const text = stripSyntax(protectedText).split(mark)
+    .map((piece, i) => decodeEntities(piece) + (i < code.length ? code[i] : '')).join('');
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
 
