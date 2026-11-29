@@ -90,7 +90,10 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
 - Git listing, activity, status traversal and hashing check deadline/signal. armDeadlineTimer
   re-arms early timers against now() without moving the absolute deadline (including shorter port
   caps); settlement clears timer/listener. Discovery/worktree abort expires even with a frozen clock
-  as DISCOVERY_TIMEOUT; stop waits have no signal and retain STOP_TIMEOUT.
+  as DISCOVERY_TIMEOUT; stop waits have no signal and retain STOP_TIMEOUT. An early timer re-arms
+  instead of rejecting because timers run on libuv's monotonic millisecond clock, not `Date.now()`
+  (each clock is floored separately and the wall clock can be slewed or stepped); the shared
+  `project-delete-timer.js` rule covers discovery bounds, stop evidence waits and worktree reads.
 - Discovery retains elapsed/bound attribution and disposes late handles. Exhausted rows say "not
   inspected", are not removable and start no later status reads; unchecked failures add no refusal.
   Selected inspection/overall preview failure points to the sidebar "Delete worktree" action.
@@ -152,7 +155,11 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
   EXECUTION_PENDING returns the same operation ID/effect lists; readState waits on existing work
   with the same cap and never resubmits deletion.
 - Follow EXECUTION_PENDING from the first execute reply until PROJECT_DELETE_FOLLOWUP_TIMEOUT_MS
-  plus selected-worktree allowance. This conservative sum includes overlapping budgets and margin,
+  plus selected-worktree allowance. The constant (325 s, `public/setting-defaults.js`) sums the
+  service's execution budgets: three 20 s revalidations, two 10 s scope reads, the 60 s stop/verify
+  batch, 60 s for completion, the receipt-recovery observation window (60 s without progress, each
+  read capped at 10 s) and its 10 s fence, two 10 s notifications and one 10 s retained-file read,
+  plus 15 s of margin; change it when any of those budgets changes. This conservative sum includes overlapping budgets and margin,
   not an ownership deadline. Any other code stops following; changed IDs refuse. Expiry/unavailable
   reads retain ID and Check deletion state with STATE_READ_UNAVAILABLE; terminal refusal unlocks,
   commit follows ACK handling.
@@ -200,7 +207,8 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
 - Global Settings removes ['chrome'] explicitly; deferred removals replay against fresh global
   state, and later patches can set removed keys. Replay failure replaces the notice with Open
   Settings/review-and-save; successful replay adds no notice.
-- NOT_READY globally disables deletion with the retryable recovery reason. Only a successful
+- NOT_READY globally disables deletion with the retryable recovery reason
+  (`PROJECT_DELETION_RECOVERY_REASON`, `public/sidebar.js`). Only a successful
   next-open capability probe clears it; older previews cannot override newer NOT_READY. Only
   announced IDs create project unresolved state. Unknown offers Check deletion state; sealed partial
   offers fresh Review remaining deletion, never replay.
@@ -216,7 +224,8 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
   establish completion.
 - Tests: test/dom-project-delete.test.js and test/dom-project-delete-schedules.test.js load shipped
   scripts/extracted app functions; native layout/focus, Electron IPC and process death require
-  integration evidence.
+  integration evidence. Two-row DOM tests check row identity, not button order, and verify both rows
+  after failure or Cancel.
 
 ## Current state: internal main composition (A4c4)
 
@@ -346,7 +355,8 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
   [bg-agents.md](bg-agents.md) and the Windows helper in [ipc-bridge.md](ipc-bridge.md) for seam
   contracts.
 - Tests: test/project-delete-ipc.test.js invokes registered callbacks with real
-  planner/inventory/stop/service/facade/worker/SQLite and injected process/transport edges.
+  planner/inventory/stop/service/facade/worker/SQLite and injected process/transport edges; its
+  Node 20 real-store cases keep the supported fixture guard.
   keepArchived excludes skipped retirements from rendered unarchived results; do not duplicate that
   correction.
 
