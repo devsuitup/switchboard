@@ -118,7 +118,8 @@ bridge, `claude-auth.js`, `public/app.js`, `public/terminal-manager.js`, the
 CodeMirror and Mermaid files, workers, scripts, tests and `e2e/` excepted. The
 same workflow runs the [changelog check](changelog.md#the-ci-check) on pull
 requests and the [end-to-end journeys](e2e.md). Its `deadcode` job prints the
-[dead-code report](#dead-code-report) and never fails.
+[dead-code report](#dead-code-report); knip's findings and errors never fail it,
+though a failed install does.
 
 ### Dead-code report
 
