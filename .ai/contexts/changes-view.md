@@ -109,7 +109,10 @@ closing by quoting is available and preferred.
 ### Untracked files
 
 An untracked file is a first-class row: one row per file, a real diff on
-click, and counts that reach the header total. Pinned against real git in
+click, and counts that reach the header total. Its added-line count
+(`countNewFileDiffAdditions`) counts only after the first `@@`, because a file
+whose content starts with `+++ ` or `@@ ` is miscounted by a plain "starts with
+`+` but not `+++`" test. Pinned against real git in
 `test/git-changes-runner-real-git.test.js`.
 
 **1. `status` runs with `-uall`, with a floor under it.** Git's default mode
@@ -456,6 +459,12 @@ that starts with a slash after the colon.
 
 ### Containment, and which path the write runs on
 
+A write is refused inside the resolved git directories (`reason: 'git-dir'`,
+see the path guards below): `.git/config` carries `core.pager`,
+`core.fsmonitor` and `[alias]`, so writing it is command execution at the next
+git command, and a symlink such as `gitlink/config` → `.git` passes the
+string pre-filter.
+
 The boundary is the repository root (`git rev-parse --show-toplevel`), not the
 cwd: row paths come from `git status`, relative to the root, and a session in a
 subdirectory must still open its repository's files. git computes the root from
@@ -481,7 +490,7 @@ The panel sits beside a session writing the same files, so "changed since it
 was read" is the normal case. Two layers:
 
 1. **A version token.** `git-changes-file` returns `version` — SHA-1 of the bytes read plus their length — as opaque data. `git-changes-save` requires it, re-reads the file, and refuses with `reason: 'stale'` when it no longer matches; the write never happens. A save without a token is refused (`reason: 'invalid-version'`), so a caller that forgets it cannot clobber anything. A successful save returns the token of the bytes it wrote. A hash rather than an mtime, so two writes in one clock tick differ.
-2. **A watcher.** `git-changes-watch` resolves the same `resolveTargetInsideRepo` guard and hands the resolved path to `git-changes-watch.js`, which `fs.watch`es it and sends `git-changes-file-changed(sessionId, relPath)` — never an absolute path. The renderer re-reads, so the user is told (or a clean buffer refreshed) as it happens, not at the next idle edge. Keyed by session + repo-relative path; dropped when the file closes, the tab closes or another file opens. The registry is a module, not a closure in `main.js`, because `main.js` cannot be required from a test and the change-detecting half is the one worth pinning. **A `rename` event re-arms the watch**: `fs.watch` follows the inode, and an atomic replacement (`git checkout`, `git stash pop`, `sed -i`, an editor saving by rename) delivers one event then silence. Because of the token, a missed event costs a missing warning, never a lost file.
+2. **A watcher.** `git-changes-watch` resolves the same `resolveTargetInsideRepo` guard and hands the resolved path to `git-changes-watch.js`, which `fs.watch`es it and sends `git-changes-file-changed(sessionId, relPath)` — never an absolute path. The renderer re-reads, so the user is told (or a clean buffer refreshed) as it happens, not at the next idle edge. Keyed by session + repo-relative path; dropped when the file closes, the tab closes or another file opens. The registry is a module, not a closure in `main.js`, because `main.js` cannot be required from a test and the change-detecting half is the one worth pinning. **A `rename` event re-arms the watch** — the entry closes its watcher and re-arms on the same path *before* reporting the change (`disarm`, `arm`, then `send` in `git-changes-watch.js`): `fs.watch` follows the inode, and an atomic replacement (`git checkout`, `git stash pop`, `sed -i`, an editor saving by rename) delivers one event then silence. Because of the token, a missed event costs a missing warning, never a lost file.
 
 ### Caps, line endings and encoding
 
