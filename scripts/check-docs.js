@@ -83,8 +83,10 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
   const covering = file => [...coverage].filter(([, patterns]) => patterns.some(pattern => pattern.test(file))).map(([doc]) => doc);
   const uncovered = [...new Set([...trackedFiles, ...files])].filter(isAppPath).filter(file => covering(file).length === 0);
   const report = ['Uncovered app files (' + uncovered.length + '), advisory:', ...uncovered.map(file => '  ' + file)];
-  const changedBody = doc => Object.hasOwn(documents, doc)
-    && docBody(documents[doc]).replace(/[\s\p{Cc}\p{Cf}]/gu, '') !== docBody(previousDocuments[doc]).replace(/[\s\p{Cc}\p{Cf}]/gu, '');
+  const visible = text => docBody(text).replace(/[\s\p{Cc}\p{Cf}]/gu, '');
+  const movedBodies = new Set(Object.keys(previousDocuments).filter(doc => !Object.hasOwn(documents, doc)).map(doc => visible(previousDocuments[doc])));
+  const changedBody = doc => Object.hasOwn(documents, doc) && visible(documents[doc]) !== visible(previousDocuments[doc])
+    && (Object.hasOwn(previousDocuments, doc) || !movedBodies.has(visible(documents[doc])));
   const hasChangedCoverageDoc = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file) && changedBody(file));
   const reason = body.split(/\r?\n/).some(line => {
     const match = line.match(/^[ \t]*(?:[-*+][ \t]+)?no docs:[ \t]*(\S.*)$/i);
@@ -150,7 +152,7 @@ if (require.main === module) {
         ? execFileSync('gh', ['api', `repos/${opts.repo}/pulls/${opts.pr}`, '--jq', '.body // ""'], { encoding: 'utf8' }) : '';
       const base = execFileSync('git', ['merge-base', opts.base, opts.head], { cwd: root, encoding: 'utf8' }).trim();
       const baseFiles = new Set(execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', base], { cwd: root, encoding: 'utf8' }).split('\0'));
-      const status = execFileSync('git', ['diff', '--name-status', '-M', '-C', '--find-copies-harder', '-z', `${opts.base}...${opts.head}`], { encoding: 'utf8' }).split(' ');
+      const status = execFileSync('git', ['diff', '--name-status', '-M', '-C', '--find-copies-harder', '-z', `${opts.base}...${opts.head}`], { encoding: 'utf8' }).split('\0');
       const sources = new Map();
       for (let i = 0; i < status.length - 1;) {
         if (/^[RC]/.test(status[i])) { sources.set(status[i + 2], status[i + 1]); i += 3; } else i += 2;
