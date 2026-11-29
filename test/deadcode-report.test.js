@@ -63,7 +63,7 @@ test('the deadcode CI job runs on Node 22 Linux and fails on any finding', () =>
   }
 });
 
-test('knip silences its false positives file by file, never by a global switch', () => {
+test('knip silences its false positives export by export, never by a file or global switch', () => {
   const config = JSON.parse(read('knip.json'));
   assert.equal(config.ignoreExportsUsedInFile, undefined, 'no global export switch');
   assert.equal(config.includeEntryExports, undefined);
@@ -71,12 +71,17 @@ test('knip silences its false positives file by file, never by a global switch',
   assert.equal(config.exclude, undefined, 'no issue type excluded for the whole project');
   assert.equal(config.include, undefined, 'no issue type selection for the whole project');
   assert.equal(config.ignoreFiles, undefined);
+  assert.equal(config.ignoreIssues, undefined, 'a file-wide ignore would hide a new unused export in that file');
   for (const pattern of config.ignore) assert.ok(pattern === 'public/**', `only the renderer is ignored whole: ${pattern}`);
-  const entries = Object.entries(config.ignoreIssues || {});
-  assert.ok(entries.length > 0, 'the known false positives are declared');
-  for (const [file, types] of entries) {
-    assert.doesNotMatch(file, /[*?{}[\]!]/, `${file}: one file, no pattern`);
-    assert.ok(fs.statSync(path.join(root, file)).isFile(), `${file} exists`);
-    assert.deepEqual(types, ['exports'], `${file}: unused exports only`);
+  assert.equal(config.preprocessor, './scripts/knip-preprocessor.js', 'the per-export allow-list');
+  assert.equal(config.preprocessorOptions, undefined);
+});
+
+test('neither the task nor the CI step replaces the configured preprocessor', () => {
+  const { tasks } = yaml.load(read('Taskfile.yaml'));
+  const { jobs } = yaml.load(read('.github/workflows/test.yml'));
+  const commands = [...tasks.deadcode.cmds, ...jobs.deadcode.steps.map(step => step.run || '')];
+  for (const cmd of commands.filter(c => knipCommand.test(c))) {
+    assert.doesNotMatch(cmd, /--preprocessor|--no-exit-code|--max-issues|--include|--exclude/, cmd);
   }
 });

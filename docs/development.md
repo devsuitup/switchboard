@@ -167,15 +167,26 @@ source into a VM context, and one the module reads back through
 `module.exports.name`. Check every reported export for these patterns before
 removing it.
 
-`ignoreIssues` in `knip.json` lists the files whose exports are reached only
-that way, each with `["exports"]` and nothing else. knip 6 has no per-export
-setting short of a JSDoc tag, and production code carries no such comment, so
-the ignore covers every export of the file: a genuinely unused export added to
-one of those files is not reported. To handle a new false positive, add the
-one file to `ignoreIssues` with `["exports"]`, never a glob, a broader issue
-type or a global switch such as `ignoreExportsUsedInFile`, and give in the pull
-request the export and the line that reads it. `test/deadcode-report.test.js`
-refuses a pattern, another issue type or a global switch.
+The exports reached only that way are listed one by one in
+`scripts/knip-preprocessor.js`, which `knip.json` names as its `preprocessor`.
+knip hands it the report before printing it and computes its exit code from
+the counters it returns. Each entry of `ALLOWED_UNUSED_EXPORTS` is one file, one
+export and a reason: `namespace` (namespace access in app code),
+`test-namespace` (namespace access or destructuring in a test),
+`fixture-spread` (re-exported by spread from a test fixture), `source-loaded`
+(a test loads the module's source) or `self-read` (the module reads
+`module.exports.name` itself). The preprocessor drops exactly those pairs and
+decrements the counters, so any other unused export, in the same file or not,
+still fails knip. An entry knip no longer reports makes it fail with that pair
+named: remove the entry with the export, or when its last reader goes.
+
+To handle a new false positive, add one entry with its file, export and
+reason, and give in the pull request the line that reads the export. Never use
+a file-wide `ignoreIssues`, a glob or a global switch such as
+`ignoreExportsUsedInFile`; `test/deadcode-report.test.js` refuses them, and
+neither `task deadcode` nor the CI step passes `--preprocessor`, which would
+replace the configured one. Arguments after `--` reach knip unchanged, so
+`task deadcode -- --preprocessor …` drops the allow-list for that run.
 
 ## Running from source next to an installed copy
 

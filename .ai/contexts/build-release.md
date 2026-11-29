@@ -358,11 +358,14 @@ the job summary through `tee`. The step sets `shell: bash` for pipefail, so
 knip's non-zero exit fails the step through `tee`; neither the step nor the
 job sets `continue-on-error`, so a finding fails the workflow. Nothing `needs`
 it. Whether it is a required status check is a repository ruleset setting, not
-part of the workflow. False positives are silenced in `knip.json` by
-`ignoreIssues`, one file per key with `["exports"]` only.
+part of the workflow. False positives are dropped one (file, export) pair at a time by
+`scripts/knip-preprocessor.js`, the `preprocessor` of `knip.json`; knip
+computes its exit code from the counters the preprocessor returns, and a
+listed pair knip no longer reports fails the run.
 `test/deadcode-report.test.js` checks the pin, the job's shape, the absence
-of `continue-on-error`, that every ignore names one existing file for unused
-exports only, and that no gate task or job depends on it. What knip analyses,
+of `continue-on-error` and of any file-wide or global ignore, that neither the
+task nor the step overrides the preprocessor, and that no gate task or job
+depends on it; `test/knip-preprocessor.test.js` checks the filtering. What knip analyses,
 its known false positives and how to add one are in
 [development.md](../../docs/development.md#dead-code-report).
 
