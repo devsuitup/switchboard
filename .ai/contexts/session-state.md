@@ -30,8 +30,9 @@ covers:
 
 `public/session-state.js` owns activity and unread transitions for local PTY, local transcript and remote adapters.
 Shared projections select one head activity icon across sidebar, grid and terminal, separately from process liveness.
-This context records current contracts and the maintainer decisions that constrain them.
-Existing [ADRs](../../docs/decisions/) supply additional rationale; the decisions below remain binding.
+This context records current contracts and the decisions that constrain them.
+Existing [ADRs](../../docs/decisions/) supply additional rationale. A "Decided" line names its maintainer and date when one was recorded;
+the others mark a deliberate design (no recorded maintainer decision): change them only on purpose, with the tests that pin them.
 
 ## Current behaviour and invariants
 
