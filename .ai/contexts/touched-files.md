@@ -59,9 +59,10 @@ session. User doc: `docs/touched-files.md`. IPC and its guard row:
 - The transcript records intent, not outcome: a refused `Write` is listed. A
   local row's `state` is checked when the list is built: `present`, `gone`
   (`ENOENT`/`ENOTDIR`), `not-file`, `unreadable` (other error, or no answer in
-  3 s) or `refused` (see "Trust"). A remote row is `unknown` until its host
-  answers, except a path refused locally before transport, which is `refused`
-  at once ("Remote sessions" below).
+  3 s) or `refused` (see "Trust"). A remote row is `unknown` until its batch
+  resolves. A path refused locally before transport is classified without the
+  host but shown `refused` only with the batch's result; a batch made only of
+  refused paths never contacts the host ("Remote sessions" below).
 - The list is not live: built on open and on refresh, never on busy-to-idle.
 
 ## Trust: the paths are attacker-influenced
