@@ -170,19 +170,19 @@ printed as `doc:line: category: ref — reason`, then a count per category.
 
 | Category | What is checked |
 |---|---|
-| `path` | A relative Markdown link or reference definition (`[x](../public/app.js)`, `[x]: path`) resolves from the doc's directory (a leading `/` means the repository root); URLs and `mailto:` are skipped. A backticked path that contains a `/` resolves from the repository root, from the doc's directory, or as the tail of a repository path; it is only treated as a repository path when its first segment exists there. `./` and `../` paths resolve from the doc's directory or as a tail; without a known extension (`.js`, `.cjs`, `.mjs`, `.ts`, `.json`, `.md`, `.yml`, `.yaml`, `.sh`, `.ps1`, `.css`, `.html`) such a path is taken for a require specifier and skipped when it resolves nowhere |
+| `path` | A relative Markdown link or reference definition (`[x](../public/app.js)`, `[x]: path`) resolves from the doc's directory to a file or a directory, the repository root included (`[repository](../)`); a leading `/` means the repository root; URLs and `mailto:` are skipped. A backticked path that contains a `/` resolves from the repository root, from the doc's directory, or as the tail of a repository path; it is only treated as a repository path when its first segment exists there, so a branch name such as `test/<topic>` fails and goes to the allow-list. A backticked bare filename with a known extension (`.js`, `.cjs`, `.mjs`, `.ts`, `.json`, `.md`, `.yml`, `.yaml`, `.sh`, `.ps1`, `.css`, `.html`) must be the name of a repository file, at the root, in the doc's directory or anywhere in the tree; a file outside the repository (a file in the CLI's home directory, a library) goes to the allow-list. `./` and `../` paths resolve from the doc's directory or as a tail; without a known extension such a path is taken for a require specifier and skipped when it resolves nowhere |
 | `line` | `` `path:N` ``, `` `path:A-B` `` and links ending in `#LN` or `#LA-LB`: the file exists and has at least that many lines |
-| `anchor` | `[x](file.md#slug)` and `[x](#slug)`: the target Markdown file has a heading with that GitHub slug (lower case, punctuation dropped, spaces to hyphens, `-1`, `-2` for repeats) or an `<a id>`/`<a name>` anchor |
-| `symbol` | A backticked identifier (`name`, `a.b`, `name()`) written directly before ``in `file` `` or ``(`file` ``, or directly after `` `file` `` with only a space between: the last segment of the identifier occurs as a whole word in that file |
-| `setting` | `` `settings.<key>` ``, and every backticked identifier in a table column headed `Key` in a doc that cites `setting-defaults.js`: the key exists in `SETTING_DEFAULTS` (`public/setting-defaults.js`) |
+| `anchor` | `[x](file.md#slug)` and `[x](#slug)`: the target Markdown file has a heading with that slug, or an `<a id>`/`<a name>` anchor. Slugs follow GitHub: the heading's rendered text (code spans kept literally, link text kept, emphasis markers, HTML tags and images dropped, HTML entities decoded), lower-cased, punctuation dropped except `-` and `_`, spaces to hyphens; a slug already taken gets `-1`, `-2`…, so headings `Twice`, `Twice`, `Twice-1` give `twice`, `twice-1`, `twice-1-1` |
+| `symbol` | A backticked identifier (`name`, `a.b`, `name()`) written directly before ``in `file` `` or ``(`file` ``, directly after `` `file` `` with only a space between, or in a comma list right after a parenthesised path (`` (`public/app.js`, `a`, `b`) ``, the path containing a `/`): the last segment of the identifier occurs as a whole word in that file |
+| `setting` | `` `settings.<key>` ``, and every backticked identifier in a table column headed `Key` in a doc that cites `setting-defaults.js`, with or without outer pipes: the key exists in `SETTING_DEFAULTS` (`public/setting-defaults.js`) |
 
-It does not check: bare filenames without a `/` (most name files outside the
-repository, such as `claude.ps1` or `xterm.js`; one that resolves still feeds
-the `line` and `symbol` checks), paths starting with `~`, `/` or `$`, paths with
-spaces, placeholders or globs (`<id>`, `*`), anything inside fenced code, links
-inside inline code, anchors into non-Markdown files other than `#L`, and an
-identifier and file split across two sentences. The heuristics prefer missing
-a stale reference to failing a correct one.
+It does not check: bare names without a known extension, paths starting with
+`~`, `/` or `$`, paths with spaces, placeholders or globs (`<id>`, `*`),
+anything inside fenced code, links inside inline code, anchors into
+non-Markdown files other than `#L`, an identifier and file split across two
+sentences, and a comma list after a bare filename. Where a rule would fail on a
+correct reference, it is narrowed; a reference that is correct but points
+outside the repository is allow-listed instead.
 
 **Prefer symbol references to line numbers.** Write `` `fooBar()` in
 `public/app.js` `` rather than `` `public/app.js:120` ``: the symbol check

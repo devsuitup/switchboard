@@ -23,13 +23,61 @@ function listFiles(root) {
     .sort();
 }
 
-function githubSlug(heading) {
-  const text = heading
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name) => {
+    if (name[0] !== '#') return ENTITIES[name.toLowerCase()] ?? whole;
+    const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+function renderPlain(text) {
+  return decodeEntities(text
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/<[^>]+>/g, '')
-    .replace(/`/g, '')
-    .replace(/\*\*|__/g, '');
+    .replace(/\\([!-/:-@[-`{-~])/g, '$1')
+    .replace(/(\*\*|\*)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(^|[^\p{L}\p{N}_])(__|_)(?=\S)([\s\S]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3'));
+}
+
+function githubSlug(heading) {
+  let text = '';
+  let at = 0;
+  for (const span of codeSpans(heading)) {
+    text += renderPlain(heading.slice(at, span.start)) + span.content;
+    at = span.end;
+  }
+  text += renderPlain(heading.slice(at));
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
+}
+
+function cellRanges(line) {
+  const masked = mask(line, codeSpans(line));
+  const seps = [];
+  for (let i = 0; i < masked.length; i++) if (masked[i] === '|' && masked[i - 1] !== '\\') seps.push(i);
+  let start = 0;
+  let end = masked.length;
+  const lead = line.search(/\S/);
+  if (lead >= 0 && seps[0] === lead) { start = lead + 1; seps.shift(); }
+  const trail = line.trimEnd().length - 1;
+  if (trail >= start && seps.at(-1) === trail) { end = trail; seps.pop(); }
+  const ranges = [];
+  let from = start;
+  for (const sep of seps) { ranges.push([from, sep]); from = sep + 1; }
+  ranges.push([from, end]);
+  return { ranges, pipes: masked.slice(lead).includes('|') };
+}
+
+function tableStarts(header, delimiter) {
+  if (header === undefined || delimiter === undefined) return false;
+  const head = cellRanges(header);
+  const delim = cellRanges(delimiter);
+  if (!head.pipes || !delimiter.includes('-')) return false;
+  if (head.ranges.length !== delim.ranges.length) return false;
+  return delim.ranges.every(([from, to]) => /^\s*:?-+:?\s*$/.test(delimiter.slice(from, to)));
 }
 
 function parseDoc(text) {
@@ -39,9 +87,18 @@ function parseDoc(text) {
   const ids = [];
   let fence = null;
   let para = null;
+  let table = null;
+  let tables = 0;
   const flush = () => { if (para) blocks.push(para); para = null; };
   lines.forEach((line, i) => {
     const lineNo = i + 1;
+    if (table && !fence) {
+      if (line.trim() && line.includes('|')) {
+        blocks.push({ text: line, line: lineNo, kind: 'table', table: table.id, row: table.rows++ });
+        return;
+      }
+      table = null;
+    }
     const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
     if (fence) {
       if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !line.slice(fenceMatch[0].length).trim()) fence = null;
@@ -56,9 +113,10 @@ function parseDoc(text) {
       blocks.push({ text: line, line: lineNo, kind: 'heading' });
       return;
     }
-    if (/^\s*\|/.test(line)) {
+    if (tableStarts(line, lines[i + 1])) {
       flush();
-      blocks.push({ text: line, line: lineNo, kind: 'table' });
+      table = { id: tables++, rows: 1 };
+      blocks.push({ text: line, line: lineNo, kind: 'table', table: table.id, row: 0 });
       return;
     }
     if (!line.trim()) { flush(); return; }
@@ -72,14 +130,16 @@ function parseDoc(text) {
 
 function anchorsOf(parsed) {
   const anchors = new Set(parsed.ids);
-  const seen = new Map();
+  const occurrences = new Map();
   for (const heading of parsed.headings) {
-    const variants = new Set([githubSlug(heading), githubSlug(heading.replace(/(^|[^\w])_+|_+(?=[^\w]|$)/g, '$1'))]);
-    for (const slug of variants) {
-      const count = seen.get(slug) || 0;
-      seen.set(slug, count + 1);
-      anchors.add(count ? `${slug}-${count}` : slug);
+    const base = githubSlug(heading);
+    let slug = base;
+    while (occurrences.has(slug)) {
+      occurrences.set(base, occurrences.get(base) + 1);
+      slug = `${base}-${occurrences.get(base)}`;
     }
+    occurrences.set(slug, 0);
+    anchors.add(slug);
   }
   return anchors;
 }
@@ -134,9 +194,10 @@ class Repo {
 
   resolveLink(docDir, target) {
     const joined = target.startsWith('/') ? target.slice(1) : path.posix.join(docDir, target);
-    const rel = path.posix.normalize(joined).replace(/\/$/, '');
+    const rel = path.posix.normalize(joined || '.').replace(/\/$/, '') || '.';
     if (rel === '..' || rel.startsWith('../')) return null;
-    return this.exists(rel || '.') ? [rel] : null;
+    if (rel === '.') return ['.'];
+    return this.exists(rel) ? [rel] : null;
   }
 
   resolveCited(docDir, ref) {
@@ -145,7 +206,7 @@ class Repo {
       if (this.exists(clean)) return [clean];
       const local = path.posix.join(docDir, clean);
       if (this.exists(local)) return [local];
-      return this.byBase.get(clean) || [];
+      return this.byBase.get(clean) || (PATH_EXT.test(clean) ? null : []);
     }
     if (clean.startsWith('./') || clean.startsWith('../')) {
       const local = this.resolveLink(docDir, clean);
@@ -231,45 +292,37 @@ function checkDoc(repo, doc, keys, anchorCache, add) {
       return resolved.filter(file => repo.files.has(file));
     });
 
+    const isIdent = s => IDENT.test(s.content) && !PATH_EXT.test(s.content.replace(/\(\)$/, '')) && !s.content.startsWith('settings.');
+    const checkSymbol = (identSpan, files, fileRef) => {
+      if (!files.length) return;
+      const word = identSpan.content.replace(/\(\)$/, '').split('.').at(-1).replace(/\$/g, '\\$');
+      const re = new RegExp(`(^|[^\\w$])${word}($|[^\\w$])`);
+      add('symbol', doc, at(identSpan.start), `${identSpan.content} @ ${fileRef}`, files.some(file => re.test(repo.read(file))), 'identifier does not occur in the cited file');
+    };
     spans.forEach((span, i) => {
       const next = spans[i + 1];
       if (!next) return;
       const gap = block.text.slice(span.end, next.start);
-      const isIdent = s => IDENT.test(s.content) && !PATH_EXT.test(s.content.replace(/\(\)$/, '')) && !s.content.startsWith('settings.');
-      let ident;
-      let files;
-      let fileRef;
-      if (isIdent(span) && cited[i + 1] && /^(?:\s+in\s+|\s*\(\s*)$/.test(gap)) [ident, files, fileRef] = [span.content, cited[i + 1], next.content];
-      else if (cited[i] && isIdent(next) && /^ +$/.test(gap)) [ident, files, fileRef] = [next.content, cited[i], span.content];
-      else return;
-      if (!files.length) return;
-      const word = ident.replace(/\(\)$/, '').split('.').at(-1).replace(/\$/g, '\\$');
-      const re = new RegExp(`(^|[^\\w$])${word}($|[^\\w$])`);
-      add('symbol', doc, at(span.start), `${ident} @ ${fileRef}`, files.some(file => re.test(repo.read(file))), 'identifier does not occur in the cited file');
+      if (isIdent(span) && cited[i + 1] && /^(?:\s+in\s+|\s*\(\s*)$/.test(gap)) checkSymbol(span, cited[i + 1], next.content);
+      else if (cited[i] && isIdent(next) && /^ +$/.test(gap)) checkSymbol(next, cited[i], span.content);
+      else if (cited[i] && span.content.includes('/') && /\(\s*$/.test(block.text.slice(0, span.start))) {
+        for (let j = i + 1; j < spans.length && isIdent(spans[j]) && /^,\s*$/.test(block.text.slice(spans[j - 1].end, spans[j].start)); j++) {
+          checkSymbol(spans[j], cited[i], span.content);
+        }
+      }
     });
   }
 
   if (!citesDefaults) return;
-  const tableBlocks = parsed.blocks.filter(block => block.kind === 'table');
-  for (let i = 0; i < tableBlocks.length; i++) {
-    const cells = block => mask(block.text, codeSpans(block.text)).split('|').slice(1, -1);
-    const header = tableBlocks[i];
-    const sep = tableBlocks[i + 1];
-    if (!sep || sep.line !== header.line + 1 || !/^\s*\|[\s|:-]+\|?\s*$/.test(sep.text)) continue;
-    const col = cells(header).findIndex(cell => cell.trim() === 'Key');
-    if (col < 0) continue;
-    for (let j = i + 2; j < tableBlocks.length && tableBlocks[j].line === tableBlocks[j - 1].line + 1; j++) {
-      const row = tableBlocks[j];
-      const masked = cells(row);
-      if (masked.length <= col) continue;
-      const start = 1 + masked.slice(0, col).reduce((sum, cell) => sum + cell.length + 1, 0) + row.text.indexOf('|');
-      const cellText = row.text.slice(start, start + masked[col].length);
-      for (const span of codeSpans(cellText)) {
-        if (!/^[A-Za-z_$][\w$]*$/.test(span.content)) continue;
-        add('setting', doc, row.line, span.content, keys.has(span.content), 'no such key in SETTING_DEFAULTS (public/setting-defaults.js)');
-      }
+  let col = -1;
+  for (const row of parsed.blocks.filter(block => block.kind === 'table')) {
+    const cells = cellRanges(row.text).ranges.map(([from, to]) => row.text.slice(from, to));
+    if (row.row === 0) col = cells.findIndex(cell => cell.trim() === 'Key');
+    if (row.row < 2 || col < 0 || cells.length <= col) continue;
+    for (const span of codeSpans(cells[col])) {
+      if (!/^[A-Za-z_$][\w$]*$/.test(span.content)) continue;
+      add('setting', doc, row.line, span.content, keys.has(span.content), 'no such key in SETTING_DEFAULTS (public/setting-defaults.js)');
     }
-    i += 1;
   }
 }
 

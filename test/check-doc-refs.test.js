@@ -15,7 +15,7 @@ const BASE_FILES = {
   'public/app.js': 'function fooBar() {}\nconst x = 1;\nmodule.exports = { fooBar };\n',
   'src/main/terminals/pty-ops.js': 'exports.spawnPty = () => {};\n',
   'public/setting-defaults.js': "const SETTING_DEFAULTS = { theme: 'dark', autoUpdate: true };\nmodule.exports = { SETTING_DEFAULTS };\n",
-  'docs/other.md': '# Other\n\n## Real heading\n\n## The `foo()` call, again\n\n## Twice\n\n## Twice\n\n<a id="custom-anchor"></a>\n',
+  'docs/other.md': '# Other\n\n## Real heading\n\n## The `foo()` call, again\n\n## Twice\n\n## Twice\n\n## Twice-1\n\n## Build &amp; test\n\n## The `__dirname` and `a &amp; b` code\n\n<a id="custom-anchor"></a>\n',
 };
 
 function repo(t, docs, extra = {}) {
@@ -38,6 +38,7 @@ function failures(t, doc, extra) {
 test('GIVEN a relative link WHEN its target is missing THEN it fails, and existing, external and fenced links pass', (t) => {
   const doc = [
     '[ok](other.md) [up](../public/app.js) [dir](../src/main/) [web](https://example.com/x.md) [mail](mailto:a@b.c)',
+    '[repository](../) [root](/) [here](./) [docs](../docs)',
     '[gone](missing.md)',
     '```',
     '[example](nowhere.md)',
@@ -47,14 +48,18 @@ test('GIVEN a relative link WHEN its target is missing THEN it fails, and existi
   assert.deepEqual(failures(t, doc), ['path missing.md', 'path ../public/vanished.js']);
 });
 
-test('GIVEN backticked paths with a slash WHEN they resolve nowhere THEN they fail; bare names, non-repo and placeholder paths are not checked', (t) => {
+test('GIVEN backticked paths WHEN they resolve nowhere THEN they fail, bare filenames included; non-repo and placeholder paths are not checked', (t) => {
   const doc = [
     'See `public/app.js`, `terminals/pty-ops.js`, `app.js`, `other.md` and `src/main/`.',
-    'Gone: `public/removed.js`, `../public/gone.js` and `./src/main/terminals/lost.js`.',
+    'Gone: `public/removed.js`, `../public/gone.js`, `./src/main/terminals/lost.js`, bare `coverage-report.test.js` and `external.json`.',
+    'A branch name shaped like a repo path still fails, for the allow-list: `test/debug`.',
     'Not repo paths: `~/.switchboard/x.json`, `/usr/bin/env`, `projects/<id>.jsonl`, `node_modules/foo/index.js`, `a/b c.js`, `https://x.io/a.js`.',
-    'Not checked: bare `external.js`, extensions `.ps1` and `.d.ts`, the require specifier `./session-touched-files`.',
+    'Not checked: extensions `.ps1` and `.d.ts`, the require specifier `./session-touched-files`, the bare name `README` without extension.',
   ].join('\n');
-  assert.deepEqual(failures(t, doc), ['path public/removed.js', 'path ../public/gone.js', 'path ./src/main/terminals/lost.js']);
+  assert.deepEqual(failures(t, doc, { 'test/a.test.js': '' }), [
+    'path public/removed.js', 'path ../public/gone.js', 'path ./src/main/terminals/lost.js',
+    'path coverage-report.test.js', 'path external.json', 'path test/debug',
+  ]);
 });
 
 test('GIVEN path:line and path:a-b WHEN the line is past the end of the file THEN it fails', (t) => {
@@ -62,7 +67,7 @@ test('GIVEN path:line and path:a-b WHEN the line is past the end of the file THE
     '`public/app.js:3` `public/app.js:1-3` [l](../public/app.js#L2) [r](../public/app.js#L1-L3)',
     '`public/app.js:4` `public/app.js:2-9` [far](../public/app.js#L7) `app.js:4` `unknown.js:4`',
   ].join('\n');
-  assert.deepEqual(failures(t, doc), ['line ../public/app.js#L7', 'line public/app.js:4', 'line public/app.js:2-9', 'line app.js:4']);
+  assert.deepEqual(failures(t, doc), ['line ../public/app.js#L7', 'line public/app.js:4', 'line public/app.js:2-9', 'line app.js:4', 'path unknown.js']);
 });
 
 test('GIVEN a category-wide allow-list entry WHEN the doc has failures of that category THEN only those are suppressed', (t) => {
@@ -80,16 +85,21 @@ test('GIVEN anchors WHEN no heading has that GitHub slug THEN they fail', (t) =>
     '## Own section',
     '',
     '[a](other.md#real-heading) [b](other.md#the-foo-call-again) [c](other.md#twice-1) [d](other.md#custom-anchor) [e](#own-section)',
+    '[i](other.md#twice-1-1) [j](other.md#build--test) [k](other.md#the-__dirname-and-a-amp-b-code)',
     '[f](other.md#not-there) [g](#nope) [h](other.md#twice-2)',
   ].join('\n');
   assert.deepEqual(failures(t, doc), ['anchor other.md#not-there', 'anchor #nope', 'anchor other.md#twice-2']);
 });
 
-test('githubSlug follows GitHub: lower case, punctuation dropped, spaces to hyphens, underscores kept', () => {
+test('githubSlug follows GitHub: rendered text, lower case, punctuation dropped, spaces to hyphens, underscores kept', () => {
   assert.equal(githubSlug('The `foo()` call, again'), 'the-foo-call-again');
   assert.equal(githubSlug('Settings → Sessions'), 'settings--sessions');
   assert.equal(githubSlug('SETTING_DEFAULTS and **bold**'), 'setting_defaults-and-bold');
   assert.equal(githubSlug('[Linked](x.md) title'), 'linked-title');
+  assert.equal(githubSlug('The `__dirname` value'), 'the-__dirname-value');
+  assert.equal(githubSlug('_emphasis_ and __strong__ text'), 'emphasis-and-strong-text');
+  assert.equal(githubSlug('Build &amp; test &lt;x&gt; &#39;q&#39;'), 'build--test-x-q');
+  assert.equal(githubSlug('`a &amp; b`'), 'a-amp-b');
 });
 
 test('GIVEN an identifier qualified by a cited file WHEN the file lacks it THEN it fails, also across a line wrap', (t) => {
@@ -97,8 +107,12 @@ test('GIVEN an identifier qualified by a cited file WHEN the file lacks it THEN 
     '`fooBar()` in `public/app.js` and `public/app.js` `fooBar` and `spawnPty` (`src/main/terminals/pty-ops.js`).',
     '`gonePlace()` in `public/app.js`, `public/app.js` `alsoGone`, and `lostFn` in',
     '`src/main/terminals/pty-ops.js`. A lone `missingThing` cites no file; `lostParen` (`public/app.js`) does.',
+    'Glossary form: (`public/app.js`, `fooBar`, `goneComma`) and (`src/main/terminals/pty-ops.js`, `spawnPty`); a plain list `public/app.js`, `notQualified` is not, nor a list of bare names (`app.js`, `Makefile`).',
   ].join('\n');
-  assert.deepEqual(failures(t, doc), ['symbol gonePlace() @ public/app.js', 'symbol alsoGone @ public/app.js', 'symbol lostFn @ src/main/terminals/pty-ops.js', 'symbol lostParen @ public/app.js']);
+  assert.deepEqual(failures(t, doc), [
+    'symbol gonePlace() @ public/app.js', 'symbol alsoGone @ public/app.js', 'symbol lostFn @ src/main/terminals/pty-ops.js',
+    'symbol lostParen @ public/app.js', 'symbol goneComma @ public/app.js',
+  ]);
 });
 
 test('GIVEN setting keys WHEN a settings.<key> or a Key-column row names an unknown key THEN it fails', (t) => {
@@ -110,8 +124,13 @@ test('GIVEN setting keys WHEN a settings.<key> or a Key-column row names an unkn
     '| Theme | `theme` | dark |',
     '| Gone | `removedKey` | x |',
     '| None | — | x |',
+    '',
+    'Key | Default',
+    ':--- | ---',
+    '`autoUpdate` | on',
+    '`gonePipeless` | off',
   ].join('\n');
-  assert.deepEqual(failures(t, doc, { 'settings.json': '{}\n' }), ['setting settings.noSuchKey', 'setting removedKey']);
+  assert.deepEqual(failures(t, doc, { 'settings.json': '{}\n' }), ['setting settings.noSuchKey', 'setting removedKey', 'setting gonePipeless']);
 });
 
 test('GIVEN a Key-column table WHEN the doc never cites setting-defaults THEN its keys are not settings', (t) => {
