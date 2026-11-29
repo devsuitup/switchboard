@@ -220,12 +220,12 @@ it re-opens at once; an even count leaves it closed. Recording each click as
 after the old PTY's exit. If `openTerminal` rejects, only the `finally` runs:
 no stop, no re-open whatever the parity, no refusal.
 
-The `finally` clears the in-flight flag under `state.ownerSessionId`.
-`rekeyPanelTerminalState` moves the flag to the new id unconditionally but
-updates `state.ownerSessionId` only while the state is still registered. So
-after close, then re-key, then settle (fulfilled or rejected), the new id stays
-in `panelSpawnsInFlight`: later shell clicks for that session only flip
-`panelReopenAfterSpawn` and never open a shell (known limitation, #1384).
+`panelSpawnsInFlight` maps each owner to the state of its pending spawn, and
+the `finally` clears the flag under `state.ownerSessionId`.
+`rekeyPanelTerminalState` updates that state's owner and moves its entry to the
+new id whether or not the state is still registered, so a close, then a
+re-key, then a settle (fulfilled or rejected) clears the new id and a later
+shell click opens a shell (#1384).
 
 Both settled-spawn branches are guarded on `panelTerminalOwnerId === owner`: a
 success *or* refusal landing after a switch must not resync the panel to its
