@@ -137,3 +137,123 @@ test('GIVEN invalid coverage metadata WHEN reporting THEN shared validation name
     fs.writeFileSync(file, original);
   }
 });
+
+const withRepo = fn => {
+  const saved = repo;
+  repo = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-staleness-case-'));
+  try {
+    git('init');
+    return fn();
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    repo = saved;
+  }
+};
+const report = () => Object.fromEntries(load().collectStaleness(repo).map(row => [row.doc, row]));
+
+test('GIVEN a stamp that is not an ancestor of HEAD WHEN reporting THEN it ranks as unknown sha', () => {
+  withRepo(() => {
+    write('src/a.js', 'base');
+    commit('baseline');
+    const main = git('rev-parse', 'HEAD');
+    git('checkout', '-b', 'diverged');
+    write('src/a.js', 'diverged');
+    commit('diverged work');
+    const stamp = git('rev-parse', 'HEAD');
+    git('checkout', main);
+    write('src/a.js', 'main one');
+    commit('main one');
+    write('src/a.js', 'main two');
+    commit('main two');
+    write('docs/diverged.md', doc(['src/a.js'], stamp + ' 2026-11-29'));
+    write('docs/ancestor.md', doc(['src/a.js'], main + ' 2026-11-29'));
+    commit('docs');
+    const rows = report();
+    assert.equal(rows['docs/diverged.md'].status, 'unknown sha');
+    assert.equal(rows['docs/diverged.md'].commitsSince, null);
+    assert.equal(rows['docs/ancestor.md'].status, 'verified');
+    assert.equal(rows['docs/ancestor.md'].commitsSince, 2);
+  });
+});
+
+test('GIVEN a sha git cannot resolve to one commit WHEN resolving THEN it is unknown, and other git failures throw', () => {
+  const { resolveStampCommit } = load();
+  assert.equal(typeof resolveStampCommit, 'function');
+  const failing = (status, stderr) => () => {
+    throw Object.assign(new Error('git failed'), { status, stderr });
+  };
+  assert.equal(resolveStampCommit(failing(1, ''), 'abcd'), null);
+  assert.equal(resolveStampCommit(failing(128, 'error: short SHA1 abcd is ambiguous'), 'abcd'), null);
+  assert.throws(() => resolveStampCommit(failing(128, 'fatal: not a git repository'), 'abcd'), /git failed/);
+  assert.throws(() => resolveStampCommit(failing(null, ''), 'abcd'), /git failed/);
+  withRepo(() => {
+    write('a.txt', 'one');
+    commit('one');
+    const tree = git('rev-parse', 'HEAD^{tree}');
+    const shas = [];
+    let prefix;
+    for (let i = 0; i < 400 && !prefix; i++) {
+      shas.push(git('commit-tree', tree, '-m', 'm' + i));
+      const seen = shas.slice(0, -1).find(sha => sha.slice(0, 3) === shas[shas.length - 1].slice(0, 3));
+      if (seen) prefix = seen.slice(0, 3);
+    }
+    assert.ok(prefix, 'a 3-character collision must appear within 400 commits');
+    const runGit = args => git(...args);
+    assert.equal(resolveStampCommit(runGit, prefix), null);
+    assert.equal(resolveStampCommit(runGit, shas[0]), shas[0]);
+  });
+});
+
+test('GIVEN --repo-root inside a subdirectory WHEN reporting THEN the top level is used', () => {
+  const { collectStaleness } = load();
+  const sub = path.join(repo, 'src', 'deep');
+  assert.deepEqual(collectStaleness(sub), collectStaleness(repo));
+  const result = cli(['--repo-root', sub, '--json'], path.dirname(repo));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), collectStaleness(repo));
+});
+
+test('GIVEN a covered file with glob characters WHEN counting THEN the pathspec is literal', () => {
+  withRepo(() => {
+    write('src/a[1].js', 'base');
+    write('src/a1.js', 'base');
+    commit('baseline');
+    const stamp = git('rev-parse', 'HEAD');
+    write('docs/glob.md', doc(['src/*.js'], stamp + ' 2026-11-29'));
+    commit('doc');
+    write('src/a1.js', 'changed');
+    commit('touch a1');
+    git('rm', 'src/a1.js');
+    commit('delete a1');
+    assert.equal(report()['docs/glob.md'].commitsSince, 0);
+    write('src/a[1].js', 'changed');
+    commit('touch a[1]');
+    assert.equal(report()['docs/glob.md'].commitsSince, 1);
+  });
+});
+
+test('GIVEN a renamed and a deleted covered file WHEN counting THEN only commits on current paths count', () => {
+  withRepo(() => {
+    write('src/old.js', 'base');
+    write('src/gone.js', 'base');
+    write('src/keep.js', 'base');
+    commit('baseline');
+    const stamp = git('rev-parse', 'HEAD');
+    write('docs/rename.md', doc(['src/*.js'], stamp + ' 2026-11-29'));
+    write('docs/deleted.md', doc(['src/gone.js'], stamp + ' 2026-11-29'));
+    commit('docs');
+    write('src/old.js', 'edited before rename');
+    commit('edit old');
+    git('mv', 'src/old.js', 'src/new.js');
+    commit('rename');
+    write('src/gone.js', 'edited before delete');
+    commit('edit gone');
+    git('rm', 'src/gone.js');
+    commit('delete gone');
+    assert.throws(() => report(), /docs\/deleted.md: covers pattern matches no tracked file: src\/gone.js/);
+    fs.rmSync(path.join(repo, 'docs/deleted.md'));
+    git('rm', '--cached', 'docs/deleted.md');
+    commit('drop doc covering only the deleted file');
+    assert.equal(report()['docs/rename.md'].commitsSince, 1);
+  });
+});

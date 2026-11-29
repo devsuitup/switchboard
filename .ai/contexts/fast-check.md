@@ -91,18 +91,32 @@ requirement.
 `node scripts/doc-staleness.js` reports tracked coverage docs from the working
 tree, using the exported `coverageMap` and `isCoverageDoc` from
 `scripts/check-docs.js`. The coverage map also returns each doc's optional stamp.
-The report matches the same coverage patterns against the current tracked-file
+The report works from the top level of the repository that contains the start
+directory (`git rev-parse --show-toplevel`), so a `--repo-root` inside a
+subdirectory gives the same report as the top level.
+It matches the same coverage patterns against the current tracked-file
 list, then passes the matching paths as literal Git pathspecs to
 `git rev-list --count <verified-sha>..HEAD -- <paths>`. Each commit counts once
 even if it changes several covered files or patterns overlap. Empty coverage
-counts zero; deleted files absent from the current tracked list are not counted.
-Uncommitted code changes are outside the commit count.
+counts zero. Only paths in the current tracked list are counted: a commit that
+touched a file since renamed counts only through the new path, and a deleted
+file counts nothing, including the commit that deleted it. A doc whose only
+covered files are deleted fails the shared coverage validation (`covers pattern
+matches no tracked file`). Uncommitted code changes are outside the commit count.
 
-Unstamped docs and unresolved commit SHAs rank first, labelled `unstamped` and
+A stamp is `unknown sha` unless it resolves to exactly one commit that is an
+ancestor of `HEAD` (`git merge-base --is-ancestor`). An unmatched or ambiguous
+prefix, a SHA naming a non-commit object, and a commit on a diverged branch all
+rank as `unknown sha`.
+
+Unstamped docs and `unknown sha` docs rank first, labelled `unstamped` and
 `unknown sha`, with an unknown count rather than zero. Remaining docs sort by
 descending count; ties sort by doc path. `--json` emits rows with `doc`, `stamp`,
 `status` and `commitsSince` (null for unknown counts); `--limit N` selects the
 first N rows, and `--repo-root <dir>` selects a checkout (default: current
-directory). Staleness exits zero; invalid arguments, malformed metadata and
-Git failures exit nonzero. The report is advisory and does not run in the PR gate.
+directory). The exit code is zero for a report. It is nonzero (2) for invalid
+arguments, malformed coverage metadata, and any Git failure other than a stamp
+that does not resolve to one ancestor commit, such as a directory outside a
+repository or a repository without commits. The report is advisory and does not
+run in the PR gate.
 The weekly procedure is in [agent-practices.md](../agent-practices.md#doc-verification-audit).
