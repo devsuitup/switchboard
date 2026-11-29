@@ -103,6 +103,24 @@ test('githubSlug follows GitHub: rendered text, lower case, punctuation dropped,
   assert.equal(githubSlug('`a &amp; b`'), 'a-amp-b');
 });
 
+test('githubSlug picks markers absent from the decoded heading and keeps the old emphasis, link and tag behaviour', (t) => {
+  assert.equal(githubSlug('Use &#xE000;0&#xE001;'), 'use-0');
+  assert.equal(githubSlug('Use &#xE000;`x`&#xE001;'), 'use-x');
+  assert.equal(githubSlug('Use \uE000 `x` \uE001'), 'use--x-');
+  assert.equal(githubSlug('Step 2 and `a` 10'), 'step-2-and-a-10');
+  assert.equal(githubSlug('Use [x](&#xE000;&#xE001;) &#xE[002](a);0&#xE[003](b);'), 'use-x-0');
+  assert.equal(githubSlug('Use [x](&#xE000;&#xE001;) [label]`a`(&#xE00<i></i>2;0&#xE00<i></i>3;)'), 'use-x-labela0');
+  assert.equal(githubSlug('`x`_y_'), 'xy');
+  assert.equal(githubSlug('_x_`y`'), 'xy');
+  assert.equal(githubSlug('Use [link](`target`) `shown`'), 'use-link-shown');
+  assert.equal(githubSlug('Use <span title="`hidden`">label</span> `shown`'), 'use-label-shown');
+  const root = repo(t, {
+    'docs/other.md': '# Use &#xE000;0&#xE001; bar\n',
+    'docs/guide.md': '[a](other.md#use-0-bar) [b](other.md#use-undefined-bar)\n',
+  });
+  assert.deepEqual(checkDocRefs({ root, allow: [] }).failures.map(f => `${f.category} ${f.ref}`), ['anchor other.md#use-undefined-bar']);
+});
+
 test('GIVEN an identifier qualified by a cited file WHEN the file lacks it THEN it fails, also across a line wrap', (t) => {
   const doc = [
     '`fooBar()` in `public/app.js` and `public/app.js` `fooBar` and `spawnPty` (`src/main/terminals/pty-ops.js`).',

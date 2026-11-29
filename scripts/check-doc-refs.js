@@ -44,17 +44,46 @@ function renderPlain(text) {
     .replace(/(^|[^\p{L}\p{N}_])(__|_)(?=\S)([\s\S]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3'));
 }
 
-function githubSlug(heading) {
-  const code = [];
+function* unusedMarkerChars(heading, spans) {
+  let outside = '';
+  let from = 0;
+  for (const span of spans) {
+    outside += heading.slice(from, span.start);
+    from = span.end;
+  }
+  outside += heading.slice(from);
+  const used = new Set(heading + decodeEntities(heading) + renderPlain(outside));
+  for (let c = 0xe000; c <= 0xf8ff; c++) if (!used.has(String.fromCharCode(c))) yield String.fromCharCode(c);
+}
+
+function renderWithMarkers(heading, spans, open, close) {
   let protectedText = '';
   let at = 0;
-  for (const span of codeSpans(heading)) {
-    protectedText += `${heading.slice(at, span.start)}${code.length}`;
-    code.push(span.content);
+  spans.forEach((span, i) => {
+    protectedText += `${heading.slice(at, span.start)}${open}${i}${close}`;
     at = span.end;
+  });
+  const rendered = renderPlain(protectedText + heading.slice(at));
+  const pattern = new RegExp(`${open}(\\d+)${close}`, 'g');
+  const seen = new Set();
+  for (const m of rendered.matchAll(pattern)) {
+    const index = Number(m[1]);
+    if (index >= spans.length || seen.has(index)) return null;
+    seen.add(index);
   }
-  protectedText += heading.slice(at);
-  const text = renderPlain(protectedText).replace(/(\d+)/g, (whole, i) => code[Number(i)]);
+  const rest = rendered.replace(pattern, '');
+  if (rest.includes(open) || rest.includes(close)) return null;
+  return rendered.replace(pattern, (whole, i) => spans[Number(i)].content);
+}
+
+function githubSlug(heading) {
+  const spans = codeSpans(heading);
+  const free = unusedMarkerChars(heading, spans);
+  let text = null;
+  for (let open = free.next(), close = free.next(); text === null && !close.done; open = free.next(), close = free.next()) {
+    text = renderWithMarkers(heading, spans, open.value, close.value);
+  }
+  if (text === null) throw new Error('no usable private-use marker pair for heading slug');
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
 
