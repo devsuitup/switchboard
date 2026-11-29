@@ -28,9 +28,12 @@ to `slice` or `substring` preserves a full load; unknown `extract*` helpers rema
 unless their result is demonstrably excerpted at the call site.
 Full evaluations and unknown uses keep conservative ambiguity checking. This is syntactic
 inference, not lexical scope or interprocedural analysis; computed loaders and separate VM
-contexts still need review. Strings, regex patterns (with escaped punctuation, `['"]`/`["']`
-classes and `\x27`/`\x22` escapes decoded to quotes), and cooked template elements containing
-quoted moved references warn without changing their embedded assertions. References resolve
+contexts still need review. Strings, regex patterns and cooked template elements containing
+quoted moved references warn without changing their embedded assertions. Regex patterns are
+tokenised (`regexText`): `'`, `"`, `\'`, `\"`, `\x27`, `\x22` and classes made only of those
+forms become one canonical quote, so mixed delimiters still pair; escaped non-word characters
+read as themselves. Other classes (ranges, negation, any non-quote member) and other escapes
+(`\s`, `\\`, `'`) are opaque and contribute no literal text. References resolve
 from the test and the root only, so an assertion on a moved module's require of a module that
 stays put does not warn.
 

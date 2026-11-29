@@ -144,11 +144,24 @@ for (const [kind, input] of [
   ['regex double-single quote class', String.raw`const re = /require\(["']\.\/a["']\)/;`],
   ['regex hex single quote', String.raw`const re = /require\(\x27\.\/a\x27\)/;`],
   ['regex hex double quote', String.raw`const re = /require\(\x22\.\/a\x22\)/;`],
+  ['regex quote class closed by hex double quote', String.raw`const re = /require\(['"]\.\/a\x22\)/u;`],
+  ['regex hex single quote closed by double quote', String.raw`const re = /require\(\x27\.\/a"\)/u;`],
+  ['regex double quote closed by hex single quote', String.raw`const re = /require\("\.\/a\x27\)/u;`],
   ['template', "const text = `require('./a')`;"],
 ]) test(`${kind} source assertions warn without changing their text`, () => {
   const warnings = [];
   assert.equal(rewrite('test/assertions.test.js', input, map, { onWarning: w => warnings.push(w) }), input);
   assert.ok(warnings.some(w => /:1: source-text reference \.\/a;/.test(w)), warnings.join('\n'));
+});
+
+for (const [kind, input] of [
+  ['class of quotes and path characters', String.raw`const re = /^[\x27.\/a\x27]$/u;`],
+  ['class with a range', String.raw`const re = /^[a-z\x27.\/a\x27]$/u;`],
+  ['negated class', String.raw`const re = /^[^\x27.\/a\x27]$/u;`],
+]) test(`regex ${kind} is opaque and does not warn`, () => {
+  const warnings = [];
+  assert.equal(rewrite('test/assertions.test.js', input, map, { onWarning: w => warnings.push(w) }), input);
+  assert.deepEqual(warnings, []);
 });
 
 test('unsupported path.join anchors warn for moved keys and basenames only', () => {

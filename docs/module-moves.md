@@ -75,9 +75,14 @@ change; bare filenames remain valid. It does not evaluate code or computed path 
 Review dynamic paths manually, especially interpolated worker paths and source strings inside tests.
 Source-text assertions such as `"} = require('./db');"` are not parsed as executable requires and
 remain unchanged; string literals, regex patterns and cooked template elements containing quoted
-relative paths to moved modules produce a `WARNING` with the file, line and reference. In regex
-patterns, escaped punctuation, the quote classes `['"]` and `["']`, and the escapes `\x27` and
-`\x22` are read as quotes first, so `/require\(['"]\.\/a['"]\)/` warns. A reference is resolved
+relative paths to moved modules produce a `WARNING` with the file, line and reference. A regex
+pattern is tokenised before matching. Every quote form — `'`, `"`, `\'`, `\"`, `\x27`, `\x22`,
+and a character class whose members are all such forms (`['"]`, `["']`, `[']`, `[\x22]`) —
+becomes one canonical quote, so mixed delimiters such as `/require\(['"]\.\/a\x22\)/` warn.
+Escaped non-word characters (`\.`, `\/`, `\-`) read as themselves. Any other character class
+(a range, a negation, or any member that is not a quote) and any other escape (`\s`, `\d`,
+`\\`, `'`) are opaque: they never contribute literal text, so `/^[\x27.\/a\x27]$/` does
+not warn. A reference is resolved
 from the test and from the root, never from the module whose text it inspects: a test asserting
 that a moved module requires a module that stays put gets no warning, though the relative path
 in that assertion changes with the move. Review and update them manually after a move. Helper loaders such as
