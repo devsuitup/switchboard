@@ -43,6 +43,7 @@ covers:
   - "workers/scan-projects.js"
   - "workers/scan-session-titles.js"
   - "workers/search-query.js"
+  - "session-index-commands.js"
 ---
 
 # Context: session-cache

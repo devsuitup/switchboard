@@ -33,7 +33,8 @@ test('test-only, CI-only, tooling-only and docs-only PRs pass', () => {
 
 test('any accepted documentation path satisfies the fallback for uncovered app files', () => {
   for (const file of ['docs/guide.md', 'docs/nested/guide.md', '.ai/contexts/cli.md']) {
-    assert.equal(checkDocs({ files: ['new-service.js', file], labels: [] }).ok, true, file);
+    assert.equal(checkDocs({ files: ['new-service.js', file], labels: [], trackedFiles: ['new-service.js', file, 'other.js'],
+      documents: { [file]: '---\ncovers: ["other.js"]\n---\n# Guide\nNew section.' } }).ok, true, file);
   }
 });
 
@@ -353,6 +354,14 @@ for (const doc of ['docs/decisions/0001.md', 'docs/product/GLOSSARY.md', '.ai/co
     assert.equal(checkDocs({ files: ['new-service.js', doc], labels: [], documents: { [doc]: '# Updated' } }).ok, false, 'ineligible docs must not satisfy uncovered files');
   });
 }
+
+test('GIVEN uncovered code WHEN a coverage doc changes only its front matter THEN fallback fails', () => {
+  const before = '---\ncovers: ["docs-only.js"]\n---\n# Guide\nBody.';
+  const after = '---\ncovers: ["docs-only.js", "other.js"]\n---\n# Guide\nBody.';
+  const result = checkDocs({ files: ['new-service.js', 'docs/guide.md'], labels: [], trackedFiles: ['new-service.js', 'docs/guide.md', 'docs-only.js', 'other.js'],
+    documents: { 'docs/guide.md': after }, previousDocuments: { 'docs/guide.md': before } });
+  assert.equal(result.ok, false, 'metadata alone must not satisfy uncovered files');
+});
 
 for (const glob of ['s*', 'main*.js']) {
   test('GIVEN root glob ' + glob + ' WHEN validating THEN exact paths are required', () => {

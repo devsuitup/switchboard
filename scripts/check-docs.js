@@ -85,7 +85,6 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
   const report = ['Uncovered app files (' + uncovered.length + '), advisory:', ...uncovered.map(file => '  ' + file)];
   const changedBody = doc => Object.hasOwn(documents, doc)
     && docBody(documents[doc]).replace(/\s/g, '') !== docBody(previousDocuments[doc]).replace(/\s/g, '');
-  const hasDocs = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file));
   const hasChangedCoverageDoc = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file) && changedBody(file));
   const reason = body.split(/\r?\n/).some(line => {
     const match = line.match(/^[ \t]*(?:[-*+][ \t]+)?no docs:[ \t]*(\S.*)$/i);
@@ -95,7 +94,7 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
   const missing = files.filter(isAppPath).filter(file => {
     if (HUB_FILES.has(file)) return !hasChangedCoverageDoc;
     const docs = covering(file);
-    return docs.length ? !docs.some(doc => files.includes(doc) && changedBody(doc)) : !hasDocs;
+    return docs.length ? !docs.some(doc => files.includes(doc) && changedBody(doc)) : !hasChangedCoverageDoc;
   });
   if (errors.length) return { ok: false, uncovered, message: [...errors, ...report].join('\n') };
   if (!waived && missing.length) {

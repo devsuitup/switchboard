@@ -18,6 +18,9 @@ covers:
   - "src/main/terminals/pre-launch-cmd-guard.js"
   - "src/main/terminals/pty-ops.js"
   - "src/main/triggers/trigger-renderer-bridge.js"
+  - "src/main/terminals/windows-job-helper.js"
+  - "src/main/shared/clean-env.js"
+  - "worktree-delete.js"
 ---
 
 # Context: ipc-bridge

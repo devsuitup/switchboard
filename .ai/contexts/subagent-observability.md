@@ -11,6 +11,7 @@ covers:
   - "task-records.js"
   - "task-transcript-reader.js"
   - "workers/task-records.js"
+  - "session-transitions.js"
 ---
 
 # Context: subagent-observability
