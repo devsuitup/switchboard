@@ -44,7 +44,7 @@ function renderPlain(text) {
     .replace(/(^|[^\p{L}\p{N}_])(__|_)(?=\S)([\s\S]*?\S)\2(?![\p{L}\p{N}_])/gu, '$1$3'));
 }
 
-function unusedMarkerChars(heading, spans) {
+function* unusedMarkerChars(heading, spans) {
   let outside = '';
   let from = 0;
   for (const span of spans) {
@@ -52,10 +52,8 @@ function unusedMarkerChars(heading, spans) {
     from = span.end;
   }
   outside += heading.slice(from);
-  const used = heading + decodeEntities(heading) + renderPlain(outside);
-  const free = [];
-  for (let c = 0xe000; c <= 0xf8ff; c++) if (!used.includes(String.fromCharCode(c))) free.push(String.fromCharCode(c));
-  return free;
+  const used = new Set(heading + decodeEntities(heading) + renderPlain(outside));
+  for (let c = 0xe000; c <= 0xf8ff; c++) if (!used.has(String.fromCharCode(c))) yield String.fromCharCode(c);
 }
 
 function renderWithMarkers(heading, spans, open, close) {
@@ -82,7 +80,9 @@ function githubSlug(heading) {
   const spans = codeSpans(heading);
   const free = unusedMarkerChars(heading, spans);
   let text = null;
-  for (let k = 0; text === null && k + 1 < free.length; k += 2) text = renderWithMarkers(heading, spans, free[k], free[k + 1]);
+  for (let open = free.next(), close = free.next(); text === null && !close.done; open = free.next(), close = free.next()) {
+    text = renderWithMarkers(heading, spans, open.value, close.value);
+  }
   if (text === null) throw new Error('no usable private-use marker pair for heading slug');
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
