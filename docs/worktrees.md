@@ -23,7 +23,7 @@ one:
 
 - a new session;
 - a **fork**: with Worktree on in the effective settings, the command is
-  `claude --resume <id> --fork-session --worktree [name]`, so the fork runs in a
+  `claude --resume <id> --fork-session --session-id <new-id> --worktree [name]`, so the fork runs in a
   new worktree;
 - a row whose transcript was never written, which is started with
   `--session-id` rather than resumed.

@@ -23,6 +23,11 @@ This is the **#1 fork-specific feature** (upstream PR #47 still pending). It per
 |---|---|
 | `session-transitions.js` | Detects spawn/completion of local subagents (settle tick, stability ladder, late re-announce) and emits `subagent-spawned` / `subagent-completed` to the renderer. See "Not resurrecting finished subagents" and "The liveness signal needs a clock of its own". |
 
+### Fork tab identity
+
+See [cli-session-state.md](cli-session-state.md#fork-tab-identity) for launch
+identity, bounded transcript matching and re-key invariants.
+
 ### IPC bridge (main ↔ renderer)
 
 | IPC | What it does |

@@ -91,11 +91,11 @@ const EXISTING = [
     ['--session-id', ID, '--add-dir', 'C:\\space dir\\', '--append-system-prompt', `it's "x" a\\`]],
   ['a resume', { isNew: false, transcript: true, options: { addDirs: 'C:\\space dir\\', appendSystemPrompt: 'two  spaces & ^ %PATH% |<>' } },
     ['--resume', ID, '--add-dir', 'C:\\space dir\\', '--append-system-prompt', 'two  spaces & ^ %PATH% |<>']],
-  ['a fork', { isNew: true, options: { forkFrom: 'src id', permissionMode: 'plan' } }, ['--resume', 'src id', '--fork-session', '--permission-mode', 'plan']],
+  ['a fork', { isNew: true, options: { forkFrom: 'src id', permissionMode: 'plan' } }, ['--resume', 'src id', '--fork-session', '--session-id', ID, '--permission-mode', 'plan']],
   ['a fresh launch with a worktree', { isNew: true, git: true, options: { worktree: true, worktreeName: 'topic$SUFFIX' } },
     ['--session-id', ID, '--worktree', 'topic$SUFFIX']],
   ['a fork with a worktree', { isNew: true, git: true, options: { forkFrom: 'src', worktree: true, worktreeName: 'a b%PATH%^&' } },
-    ['--resume', 'src', '--fork-session', '--worktree', 'a b%PATH%^&']],
+    ['--resume', 'src', '--fork-session', '--session-id', ID, '--worktree', 'a b%PATH%^&']],
 ];
 
 for (const kind of ['exe', 'cmd', 'bat']) {
@@ -127,7 +127,7 @@ const WRAPPED = [
   ['a resume', { isNew: false, transcript: true, options: { addDirs: 'C:\\space dir\\', appendSystemPrompt: 'safe & echo MUTATED %PATH% ^ |<>' } },
     ['--resume', ID, '--add-dir', 'C:\\space dir\\', '--append-system-prompt', 'safe & echo MUTATED %PATH% ^ |<>']],
   ['a fork', { isNew: true, options: { forkFrom: 'src id', addDirs: 'C:\\x y', appendSystemPrompt: 'say "hi" & done\\' } },
-    ['--resume', 'src id', '--fork-session', '--add-dir', 'C:\\x y', '--append-system-prompt', 'say "hi" & done\\']],
+    ['--resume', 'src id', '--fork-session', '--session-id', ID, '--add-dir', 'C:\\x y', '--append-system-prompt', 'say "hi" & done\\']],
 ];
 for (const [label, request, expected] of WRAPPED) {
   test(`a native wrapper receives ${label} arguments through cmd.exe and node-pty and hands claude.exe the exact argv`, { skip, timeout: 60000 }, async () => {

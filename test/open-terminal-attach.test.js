@@ -330,3 +330,53 @@ test('registering an attach PTY notifies the sidebar even without a transcript o
   register('ordinary', {}, false);
   assert.equal(notifications, 1);
 });
+
+test('fork launch snapshots every root transcript in a populated folder and detects CLI 2.1.302', async t => {
+  const h = launchFixture();
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sb-fork-1350-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const project = path.join(tmp, 'project');
+  const projects = path.join(tmp, 'projects');
+  const folder = h.context.encodeProjectPath(project);
+  const dir = path.join(projects, folder);
+  fs.mkdirSync(project);
+  fs.mkdirSync(dir, { recursive: true });
+  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/fork-2.1.302.jsonl'), 'utf8');
+  fs.writeFileSync(path.join(dir, 'source.jsonl'), fixture.replaceAll('fork-302', 'source'));
+  const expected = ['source.jsonl'];
+  for (let i = 0; i < 24; i++) {
+    const name = 'old-' + i + '.jsonl';
+    expected.push(name);
+    fs.writeFileSync(path.join(dir, name), JSON.stringify({ type: 'user', sessionId: 'old-' + i }) + '\n');
+  }
+  fs.writeFileSync(path.join(dir, 'sessions-index.json'), '{}');
+  fs.mkdirSync(path.join(dir, 'source', 'subagents'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'source', 'subagents', 'agent-one.jsonl'), '{}\n');
+  h.context.PROJECTS_DIR = projects;
+  h.context.resolveSessionRealCwd = () => project;
+  const result = await h.open('temporary-fork', project, true, { forkFrom: 'source' });
+  assert.equal(result.ok, true, result.error);
+  const session = h.context.activeSessions.get('temporary-fork');
+  assert.equal(session.projectFolder, folder);
+  assert.deepEqual([...session.knownJsonlFiles].sort(), expected.sort(), 'all 25 root transcripts must be in the pre-spawn snapshot');
+  const transitions = require('../session-transitions');
+  const events = [];
+  transitions.init({
+    PROJECTS_DIR: projects, activeSessions: h.context.activeSessions,
+    log: { info() {}, debug() {}, warn() {}, error() {} }, rekeyMcpServer() {},
+    getMainWindow: () => ({ isDestroyed: () => false, webContents: { send: (...args) => events.push(args) } }),
+    setTimeout: () => ({ unref() {} }),
+  });
+  t.after(() => transitions.init({
+    PROJECTS_DIR: projects, activeSessions: new Map(), getMainWindow: () => null,
+    log: { info() {}, debug() {}, warn() {}, error() {} }, rekeyMcpServer() {},
+  }));
+  fs.writeFileSync(path.join(dir, 'fork-302.jsonl'), fixture);
+  transitions.detectSessionTransitions(folder);
+  assert.equal(h.context.activeSessions.get('temporary-fork'), session, 'a launched fork must retain its requested id during grace');
+  t.mock.method(Date, 'now', () => session._openedAt + 10000);
+  transitions.detectSessionTransitions(folder);
+  assert.equal(h.context.activeSessions.get('fork-302'), session, 'a fork launched in a populated folder must acquire its transcript id');
+  assert.equal(h.context.activeSessions.has('temporary-fork'), false);
+  assert.deepEqual(events.filter(e => e[0] === 'session-forked'), [['session-forked', 'temporary-fork', 'fork-302', 'fork']]);
+});

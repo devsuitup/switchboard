@@ -830,9 +830,8 @@ for its fork's transcript, which holds only snapshots until the first prompt.
 Such a file is taken as the fork only when `clearOwner` (it answers for any
 session id, not only a `/clear`) says the CLI under this PTY writes it. A
 `pending` owner is rechecked like a `/clear`; `other` or `unknown` leave the
-file eligible, and its first turn decides through `forkedFrom` or
-`parentSessionId`, as for any fork. Before, any snapshot-only file in the
-folder was taken, including another session's `/clear` or new session.
+file eligible, and its first turn decides through the lineage signals or
+copied-turn matching described in [Fork tab identity](#fork-tab-identity).
 
 `readNewSessionSignals()` recognises the file by its first user record that is
 not local-command bookkeeping, through `classifyUserText()` — the caveat record
@@ -1132,3 +1131,71 @@ This snapshot grants no process-tree stop authority. Deletion discovery keeps
 headless runs visible as uncontrolled external execution until a later guarded
 stop adapter supplies matching ownership and death evidence. No scheduler claim,
 launch or status-evidence behavior is changed.
+
+## Fork tab identity
+
+A Claude fork requests the tab's allocated UUID at launch:
+`--resume <sourceId> --fork-session --session-id <tabId>`. The shared Claude
+builder supplies these arguments to local PTYs, shell wrappers, WSL and the
+Linux sandbox. The remote tmux launcher creates fresh conversations and has
+no fork argument path. Codex uses its own adapter and fork arguments.
+
+The launch snapshot contains every direct `*.jsonl` entry under
+`PROJECTS_DIR / encodeProjectPath(spawnCwd)`, excluding nested subagents.
+When the tab's own transcript appears, even before it contains a turn,
+`detectSessionTransitions` records that id as resolved and ends that scan for
+the tab without emitting a re-key event.
+
+If the requested transcript is still absent, detection holds every alternative
+candidate for 10 seconds from the PTY's existing `_openedAt` timestamp and schedules
+a recheck. The requested file always wins if present when detection runs. Sessions
+without a launch timestamp retain the legacy immediate fallback.
+
+If Claude writes a different id, detection considers files absent from the
+launch snapshot. Header reads use 64 KiB blocks and stop at the first substantive
+user/assistant turn. The budget is 8 MiB only while this tab awaits its fork id;
+ordinary detection retains 512 KiB. Snapshot records and `api-request*` records
+do not supply identity signals. JSON is parsed per line; an incomplete trailing
+line cannot erase earlier signals. Metadata-only files remain eligible under the
+existing freshness rules. Header caches include file size, mtime and read budget,
+so a pending fork can reread a header previously examined under the smaller budget.
+
+The copied-turn fallback requires a nonempty UUID, the same type and the same
+complete message. It first checks the source's first substantive turn within an
+8 MiB header. Otherwise, one asynchronous source scan per pending tab reads
+backward from a snapshot of EOF in 512 KiB chunks, reconstructing lines across
+chunk boundaries. Only lines containing the target UUID or `compact_boundary`
+reach JSON.parse; the full turn or boundary fields still decide the match.
+It stops at the matching turn, the first `compact_boundary` encountered going
+backward, EOF, 64 MiB or 250 ms of accumulated CPU work. Each chunk measures
+`process.cpuUsage` around its synchronous processing, excluding asynchronous
+reads and yields. Reads use `fs.promises`; the scan yields between chunks.
+The smaller chunks aim to keep ordinary synchronous slices below 50 ms, but a
+single reconstructed line or JSON parse is not preempted. Rejected completion
+handlers release the pending tab's scan-busy flag.
+
+Pending scans keep candidates out of `knownJsonlFiles`. A byte/time cap or short
+read keeps the candidate eligible for one retry at least a second later, starting
+again from the source's then-current EOF. A second capped attempt is terminal;
+EOF/boundary misses and read failures are terminal immediately. Completion only
+schedules detection if the same tab still awaits the same source. Detection then
+rechecks the requested id and occupied targets before publishing a match.
+
+A candidate's first turn beyond its 8 MiB header, or a source turn outside the
+first-turn header and bounded backward search, can remain unmatched. Matching
+text alone is insufficient. Source and tab ids are excluded from copied-turn candidates. Existing `forkedFrom`, original
+session-id and snapshot-owner signals remain available after the grace period.
+
+A candidate already keyed in `activeSessions`, including an exited entry, is
+skipped without entering that tab's known-file set. Fork publication is synchronous
+following that check; asynchronous metadata completion has its own target-live
+check. Two fallback matches cannot overwrite an occupied tab. After the grace
+period, identical copied history
+still cannot identify which unclaimed fork belongs to which PTY, including a
+foreign plain-terminal fork or `/branch`; fallback assigns files in directory order.
+
+A fallback match uses `rekeySession` and emits
+`session-forked(tempId, newId, 'fork')`. Resolution disables the copied-turn
+and snapshot-owner launch fallback. It does not forbid every subsequent
+re-key: the existing explicit lineage, /clear and continuation paths remain
+available. Copied titles are not renamed by detection.
