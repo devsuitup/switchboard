@@ -478,9 +478,9 @@ const signalsCache = new Map();
 const SIGNALS_CACHE_MAX = 256;
 const SIGNAL_READ_BYTES = 512 * 1024;
 const FORK_SIGNAL_READ_BYTES = 8 * 1024 * 1024;
-const FORK_SOURCE_CHUNK_BYTES = 4 * 1024 * 1024;
+const FORK_SOURCE_CHUNK_BYTES = 512 * 1024;
 const FORK_SOURCE_MAX_BYTES = 64 * 1024 * 1024;
-const FORK_SOURCE_MAX_MS = 250;
+const FORK_SOURCE_MAX_CPU_US = 250000;
 const FORK_ID_GRACE_MS = 10000;
 
 function readNewSessionSignals(filePath, budget = SIGNAL_READ_BYTES) {
@@ -564,19 +564,19 @@ function sameTurn(entry, turn) {
 async function sourceContainsTurn(filePath, turn) {
   let file;
   try {
-    const started = Date.now();
+    let cpuUsed = 0;
     file = await fs.promises.open(filePath, 'r');
     let position = (await file.stat()).size;
     let remaining = FORK_SOURCE_MAX_BYTES;
     let pending = Buffer.alloc(0);
     while (position > 0 && remaining > 0) {
-      if (Date.now() - started >= FORK_SOURCE_MAX_MS) return 'capped';
       const length = Math.min(position, remaining, FORK_SOURCE_CHUNK_BYTES);
       position -= length;
       remaining -= length;
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await file.read(buffer, 0, length, position);
       if (bytesRead !== length) return 'capped';
+      const cpuStart = process.cpuUsage();
       const data = Buffer.concat([buffer, pending]);
       let end = data.length;
       while (end > 0) {
@@ -584,13 +584,16 @@ async function sourceContainsTurn(filePath, turn) {
         if (newline < 0 && position > 0) break;
         const line = data.subarray(newline + 1, end).toString('utf8');
         end = Math.max(0, newline);
+        if (!line.includes(turn.uuid) && !line.includes('compact_boundary')) continue;
         let entry;
         try { entry = JSON.parse(line); } catch { continue; }
         if (sameTurn(entry, turn)) return 'matched';
         if (entry?.type === 'system' && entry.subtype === 'compact_boundary') return 'miss';
-        if (Date.now() - started >= FORK_SOURCE_MAX_MS) return 'capped';
       }
       pending = Buffer.from(data.subarray(0, end));
+      const cpu = process.cpuUsage(cpuStart);
+      cpuUsed += cpu.user + cpu.system;
+      if (cpuUsed >= FORK_SOURCE_MAX_CPU_US) return 'capped';
       await new Promise(resolve => setImmediate(resolve));
     }
     return position > 0 ? 'capped' : 'miss';
@@ -622,7 +625,7 @@ function copiedTurnMatch(sessionId, session, newFile, filePath, turn) {
     scan.result = result === 'capped' && scan.attempts >= 2 ? 'miss' : result;
     scan.retryAt = Date.now() + RECHECK_MS;
     scheduleRecheck(session.projectFolder);
-  });
+  }).catch(() => { session._forkScanBusy = false; });
   return 'pending';
 }
 

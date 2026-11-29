@@ -1163,11 +1163,16 @@ so a pending fork can reread a header previously examined under the smaller budg
 The copied-turn fallback requires a nonempty UUID, the same type and the same
 complete message. It first checks the source's first substantive turn within an
 8 MiB header. Otherwise, one asynchronous source scan per pending tab reads
-backward from a snapshot of EOF in 4 MiB chunks, reconstructing lines across
-chunk boundaries. It stops at the matching turn, the first `compact_boundary`
-encountered going backward, EOF, 64 MiB or a cooperative 250 ms deadline checked
-between reads and parsed records. Reads use `fs.promises`; the scan yields between
-chunks. A single read or JSON parse is not preempted by the deadline.
+backward from a snapshot of EOF in 512 KiB chunks, reconstructing lines across
+chunk boundaries. Only lines containing the target UUID or `compact_boundary`
+reach JSON.parse; the full turn or boundary fields still decide the match.
+It stops at the matching turn, the first `compact_boundary` encountered going
+backward, EOF, 64 MiB or 250 ms of accumulated CPU work. Each chunk measures
+`process.cpuUsage` around its synchronous processing, excluding asynchronous
+reads and yields. Reads use `fs.promises`; the scan yields between chunks.
+The smaller chunks aim to keep ordinary synchronous slices below 50 ms, but a
+single reconstructed line or JSON parse is not preempted. Rejected completion
+handlers release the pending tab's scan-busy flag.
 
 Pending scans keep candidates out of `knownJsonlFiles`. A byte/time cap or short
 read keeps the candidate eligible for one retry at least a second later, starting
@@ -1176,18 +1181,16 @@ EOF/boundary misses and read failures are terminal immediately. Completion only
 schedules detection if the same tab still awaits the same source. Detection then
 rechecks the requested id and occupied targets before publishing a match.
 
-This covers synthetic copied compacted history exceeding 8 MiB after its summary.
-It does not prove the 1.28 GB live source pair: a candidate's first turn beyond its
-8 MiB header, or a source turn outside the first-turn header and bounded backward
-search, can remain unmatched. Matching text alone is insufficient. Source and tab
-ids are excluded from copied-turn candidates. Existing `forkedFrom`, original
+A candidate's first turn beyond its 8 MiB header, or a source turn outside the
+first-turn header and bounded backward search, can remain unmatched. Matching
+text alone is insufficient. Source and tab ids are excluded from copied-turn candidates. Existing `forkedFrom`, original
 session-id and snapshot-owner signals remain available after the grace period.
 
 A candidate already keyed in `activeSessions`, including an exited entry, is
 skipped without entering that tab's known-file set. Fork publication is synchronous
 following that check; asynchronous metadata completion has its own target-live
-check. The redundant fork guard in `publishRekey` is removed. Two fallback matches
-cannot overwrite an occupied tab. After the grace period, identical copied history
+check. Two fallback matches cannot overwrite an occupied tab. After the grace
+period, identical copied history
 still cannot identify which unclaimed fork belongs to which PTY, including a
 foreign plain-terminal fork or `/branch`; fallback assigns files in directory order.
 

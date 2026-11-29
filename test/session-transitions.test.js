@@ -1546,6 +1546,9 @@ test('fork detection: a CLI 2.1.302 title-only write remains eligible when copie
 test('fork fallback: skips large metadata and matches a compact summary over 8 MiB behind the source tail', async t => {
   const tmp = mkTmp();
   try {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.mock.method(process, 'cpuUsage', () => ({ user: 0, system: 0 }));
     const h = fork302Fixture(tmp);
     const { source, fork, head } = require('./fixtures/compacted-fork.cjs').writeCompactedFork(h.dir);
     assert.equal(fork.split('\n')[299].includes('isCompactSummary'), true);
@@ -1556,6 +1559,17 @@ test('fork fallback: skips large metadata and matches a compact summary over 8 M
     const sourceText = fs.readFileSync(source, 'utf8');
     assert.ok(Buffer.byteLength(sourceText.slice(sourceText.indexOf('{"type":"user","uuid":"44444444'))) > 8 * 1024 * 1024,
       'the compact summary must be more than 8 MiB behind EOF');
+    const asyncOpen = fs.promises.open;
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const file = await asyncOpen(...args);
+      const read = file.read.bind(file);
+      file.read = async (...readArgs) => {
+        const result = await read(...readArgs);
+        now += 1000;
+        return result;
+      };
+      return file;
+    });
     const sourceFds = new Set();
     const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
     let sourceBytes = 0;
@@ -1571,7 +1585,8 @@ test('fork fallback: skips large metadata and matches a compact summary over 8 M
     });
     t.mock.method(fs, 'closeSync', fd => { sourceFds.delete(fd); return close(fd); });
     sessionTransitions.detectSessionTransitions(h.folder);
-    await pollFork(() => { sessionTransitions.detectSessionTransitions(h.folder); return h.activeSessions.has('fork-302'); });
+    await settleForkScan(h.session);
+    sessionTransitions.detectSessionTransitions(h.folder);
     assert.equal(h.activeSessions.get('fork-302'), h.session, 'compacted fork must match a summary more than 8 MiB behind EOF');
     assert.ok(sourceBytes < 2 * 1024 * 1024, 'deep source scan must use async reads, not sync reads on the main thread');
     assertFork302(h);
@@ -1643,6 +1658,10 @@ test('fork launch: its own transcript settles identity before a matching sibling
   } finally { cleanup(tmp); }
 });
 
+async function settleForkScan(session) {
+  while (session._forkScanBusy) await new Promise(resolve => realSetTimeout(resolve, 1));
+}
+
 async function pollFork(predicate) {
   const until = performance.now() + 2000;
   while (!predicate() && performance.now() < until) await new Promise(resolve => realSetTimeout(resolve, 5));
@@ -1654,6 +1673,7 @@ for (const repair of [true, false]) {
     try {
       let now = Date.now();
       t.mock.method(Date, 'now', () => now);
+      t.mock.method(process, 'cpuUsage', () => ({ user: 0, system: 0 }));
       const timers = [];
       const h = fork302Fixture(tmp, { setTimeout: fn => { timers.push(fn); return { unref() {} }; } });
       const source = path.join(h.dir, 'source-id.jsonl');
@@ -1664,13 +1684,13 @@ for (const repair of [true, false]) {
       for (let i = 0; i < 68; i++) fs.appendFileSync(source, padding);
       fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), JSON.stringify({ type: 'custom-title', sessionId: 'fork-302' }) + '\n' + row);
       sessionTransitions.detectSessionTransitions(h.folder);
-      await pollFork(() => timers.length > 0);
+      await settleForkScan(h.session);
       assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false, 'cap miss must keep the candidate eligible for one retry');
       assert.equal(timers.length, 1, 'cap miss must schedule a later retry');
       if (repair) fs.writeFileSync(source, row);
       now += 1001;
       timers.shift()();
-      await pollFork(() => timers.length > 0 || h.activeSessions.has('fork-302'));
+      await settleForkScan(h.session);
       if (timers.length) timers.shift()();
       if (repair) assertFork302(h);
       else {
@@ -1761,5 +1781,110 @@ test('fork fallback: backward search stops at the latest compact boundary', asyn
     await pollFork(() => { sessionTransitions.detectSessionTransitions(h.folder); return h.session.knownJsonlFiles.has('fork-302.jsonl'); });
     assert.equal(h.activeSessions.get('temp-id'), h.session, 'a copied turn before the latest compact boundary must not match');
     assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), true, 'boundary miss is terminal, not capped');
+  } finally { cleanup(tmp); }
+});
+
+function backwardForkFixture(tmp, extra = {}) {
+  const h = fork302Fixture(tmp, extra);
+  const turn = { type: 'user', sessionId: 'fork-302', uuid: 'backward-target', message: { content: 'copied' } };
+  const source = path.join(h.dir, 'source-id.jsonl');
+  fs.writeFileSync(source, JSON.stringify({ type: 'user', uuid: 'head', message: { content: 'head' } }) + '\n'
+    + JSON.stringify(turn) + '\n'
+    + (JSON.stringify({ type: 'assistant', uuid: 'irrelevant', message: { content: 'x'.repeat(1024) } }) + '\n').repeat(1200));
+  fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), JSON.stringify(turn) + '\n');
+  return { ...h, source, turn };
+}
+
+for (const contract of ['prefilter', 'read-slice']) {
+  test('fork fallback: backward scan bounds ' + contract + ' work', async t => {
+    const tmp = mkTmp();
+    try {
+      t.mock.method(process, 'cpuUsage', () => ({ user: 0, system: 0 }));
+      t.mock.method(Date, 'now', () => 100000);
+      const h = backwardForkFixture(tmp);
+      const parse = JSON.parse, open = fs.promises.open;
+      let scanning = false, unrelatedParses = 0, largestRead = 0;
+      t.mock.method(fs.promises, 'open', async (...args) => {
+        const file = await open(...args);
+        const read = file.read.bind(file);
+        file.read = async (buffer, offset, length, position) => {
+          scanning = true;
+          largestRead = Math.max(largestRead, length);
+          return read(buffer, offset, length, position);
+        };
+        return file;
+      });
+      t.mock.method(JSON, 'parse', (line, ...args) => {
+        if (scanning && line.includes('irrelevant')) unrelatedParses++;
+        return parse(line, ...args);
+      });
+      sessionTransitions.detectSessionTransitions(h.folder);
+      await settleForkScan(h.session);
+      scanning = false;
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assertFork302(h);
+      if (contract === 'prefilter') assert.equal(unrelatedParses, 0, 'irrelevant backward lines must not reach JSON.parse');
+      else assert.ok(largestRead <= 512 * 1024, 'backward reads must stay within a 512 KiB slice');
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork fallback: CPU time cap is deterministic and excludes async wait time', async t => {
+  const tmp = mkTmp();
+  try {
+    let cpu = 0;
+    t.mock.method(Date, 'now', () => 100000);
+    t.mock.method(process, 'cpuUsage', previous => ({ user: cpu - (previous?.user || 0), system: 0 }));
+    const timers = [];
+    const h = backwardForkFixture(tmp, { setTimeout: fn => { timers.push(fn); return { unref() {} }; } });
+    fs.appendFileSync(h.source, JSON.stringify({ type: 'assistant', uuid: 'different', message: { content: h.turn.uuid } }) + '\n');
+    const parse = JSON.parse, open = fs.promises.open;
+    let scanning = false, reads = 0;
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const file = await open(...args);
+      const read = file.read.bind(file);
+      file.read = (...args) => { scanning = true; reads++; return read(...args); };
+      return file;
+    });
+    t.mock.method(JSON, 'parse', (line, ...args) => {
+      if (scanning && line.includes('different')) cpu += 251000;
+      return parse(line, ...args);
+    });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    await settleForkScan(h.session);
+    assert.equal(h.session._forkScans.get('fork-302.jsonl').result, 'capped', '251 ms of scan CPU must cap the attempt');
+    assert.equal(reads, 1, 'CPU exhaustion must stop before the next read');
+    assert.equal(timers.length, 1, 'CPU cap must schedule a retry');
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false);
+  } finally { cleanup(tmp); }
+});
+
+test('fork fallback: a rejected completion releases the busy flag and handles its rejection', async t => {
+  const tmp = mkTmp();
+  try {
+    const h = backwardForkFixture(tmp);
+    const then = Promise.prototype.then, open = fs.promises.open;
+    const rejections = [];
+    t.mock.method(Promise.prototype, 'then', function (...args) {
+      const next = then.apply(this, args);
+      then.call(next, undefined, error => { rejections.push(error); });
+      return next;
+    });
+    let closed;
+    const finished = new Promise(resolve => { closed = resolve; });
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const file = await open(...args);
+      const close = file.close.bind(file);
+      file.close = () => {
+        void close().then(closed);
+        throw new Error('injected close failure');
+      };
+      return file;
+    });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    await finished;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.session._forkScanBusy, false, 'a rejected scan must release the busy flag');
+    assert.ok(rejections.some(error => error.message === 'injected close failure'), 'the injected completion rejection must be exercised');
   } finally { cleanup(tmp); }
 });

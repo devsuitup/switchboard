@@ -181,17 +181,8 @@ Additional Directories is passed only with Workspace write or Full access.
 `claude --resume <id> --fork-session --session-id <new-id>`, using the project's effective settings —
 including Worktree, which adds `--worktree [name]`: the fork then runs in a new
 worktree (see [Worktree sessions](worktrees.md)). The CLI copies the conversation into the new session; the original is left
-as it was. The new row appears at once with its allocated id. If the CLI
-writes a different id, Switchboard waits 10 seconds from launch for the requested
-transcript before considering another file. Its fallback compares the first copied
-turn (UUID, type and complete message) with the source, including compact summaries
-more than 8 MiB behind the source’s end. Candidate headers are limited to 8 MiB.
-After checking the source’s first turn, the fallback searches backward asynchronously
-in 4 MiB chunks, stopping at the latest compaction boundary, 64 MiB, or a cooperative
-250 ms deadline per attempt. Hitting a limit allows one later retry, then stops.
-History outside those bounds may remain unlinked. After the grace period, identical
-copied history cannot distinguish this fork from a foreign fork of the same source;
-unclaimed matches are assigned in directory order.
+as it was. The new row appears at once with its allocated id. If the CLI ignores the requested id,
+a very long or still-growing source may leave the new tab unlinked.
 
 For Codex, see [Codex sessions](#codex-sessions). For a first session on an SSH
 host, use **New session…** on a saved, enabled host in
