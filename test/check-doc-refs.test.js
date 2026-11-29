@@ -15,7 +15,7 @@ const BASE_FILES = {
   'public/app.js': 'function fooBar() {}\nconst x = 1;\nmodule.exports = { fooBar };\n',
   'src/main/terminals/pty-ops.js': 'exports.spawnPty = () => {};\n',
   'public/setting-defaults.js': "const SETTING_DEFAULTS = { theme: 'dark', autoUpdate: true };\nmodule.exports = { SETTING_DEFAULTS };\n",
-  'docs/other.md': '# Other\n\n## Real heading\n\n## The `foo()` call, again\n\n## Twice\n\n## Twice\n\n## Twice-1\n\n## Build &amp; test\n\n## The `__dirname` and `a &amp; b` code\n\n<a id="custom-anchor"></a>\n',
+  'docs/other.md': '# Other\n\n## Real heading\n\n## The `foo()` call, again\n\n## Twice\n\n## Twice\n\n## Twice-1\n\n## Build &amp; test\n\n## The `__dirname` and `a &amp; b` code\n\n## Use [`foo()`](../public/app.js)\n\n## __Use `foo` now__\n\nName | Value\n--- | ---\na | b\n## A | B\n\n<a id="custom-anchor"></a>\n',
 };
 
 function repo(t, docs, extra = {}) {
@@ -86,6 +86,7 @@ test('GIVEN anchors WHEN no heading has that GitHub slug THEN they fail', (t) =>
     '',
     '[a](other.md#real-heading) [b](other.md#the-foo-call-again) [c](other.md#twice-1) [d](other.md#custom-anchor) [e](#own-section)',
     '[i](other.md#twice-1-1) [j](other.md#build--test) [k](other.md#the-__dirname-and-a-amp-b-code)',
+    '[l](other.md#use-foo) [m](other.md#use-foo-now) [n](other.md#a--b)',
     '[f](other.md#not-there) [g](#nope) [h](other.md#twice-2)',
   ].join('\n');
   assert.deepEqual(failures(t, doc), ['anchor other.md#not-there', 'anchor #nope', 'anchor other.md#twice-2']);

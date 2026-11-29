@@ -180,7 +180,10 @@ It does not check: bare names without a known extension, paths starting with
 `~`, `/` or `$`, paths with spaces, placeholders or globs (`<id>`, `*`),
 anything inside fenced code, links inside inline code, anchors into
 non-Markdown files other than `#L`, an identifier and file split across two
-sentences, and a comma list after a bare filename. Where a rule would fail on a
+sentences, and a comma list after a bare filename. A bare filename passes when
+any repository file has that name, so a deleted file whose name survives
+elsewhere in the tree (a homonym in another directory) is not caught; cite the
+path with its directory to have it checked exactly. Where a rule would fail on a
 correct reference, it is narrowed; a reference that is correct but points
 outside the repository is allow-listed instead.
 

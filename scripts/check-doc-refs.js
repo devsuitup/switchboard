@@ -44,13 +44,16 @@ function renderPlain(text) {
 }
 
 function githubSlug(heading) {
-  let text = '';
+  const code = [];
+  let protectedText = '';
   let at = 0;
   for (const span of codeSpans(heading)) {
-    text += renderPlain(heading.slice(at, span.start)) + span.content;
+    protectedText += `${heading.slice(at, span.start)}${code.length}`;
+    code.push(span.content);
     at = span.end;
   }
-  text += renderPlain(heading.slice(at));
+  protectedText += heading.slice(at);
+  const text = renderPlain(protectedText).replace(/(\d+)/g, (whole, i) => code[Number(i)]);
   return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
 }
 
@@ -93,7 +96,8 @@ function parseDoc(text) {
   lines.forEach((line, i) => {
     const lineNo = i + 1;
     if (table && !fence) {
-      if (line.trim() && line.includes('|')) {
+      const newBlock = /^\s{0,3}(?:#{1,6}(?:\s|$)|`{3,}|~{3,}|>)/.test(line);
+      if (line.trim() && line.includes('|') && !newBlock) {
         blocks.push({ text: line, line: lineNo, kind: 'table', table: table.id, row: table.rows++ });
         return;
       }
