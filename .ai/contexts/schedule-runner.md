@@ -1,17 +1,6 @@
 ---
 covers:
-  - "archived-projects.js"
-  - "claude-binary.js"
-  - "file-lists.js"
-  - "main.js"
-  - "public/dialogs.js"
-  - "public/index.html"
-  - "public/memory-workfiles-view.js"
-  - "public/resume-guard.js"
   - "public/schedules-view.js"
-  - "public/sidebar.js"
-  - "scan-md-files.js"
-  - "session-index-writer.js"
   - "src/main/schedules/run-schedule-now-target.js"
   - "src/main/schedules/schedule-background.js"
   - "src/main/schedules/schedule-delete-file.js"
@@ -21,8 +10,6 @@ covers:
   - "src/main/schedules/schedule-run-results.js"
   - "src/main/schedules/schedule-runner.js"
   - "src/main/schedules/schedules-tab-migration.js"
-  - "src/main/shared/normalize-project-path.js"
-  - "workers/session-index-writer.js"
 ---
 
 # Context: schedule-runner

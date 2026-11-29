@@ -1,8 +1,3 @@
----
-covers:
-  - "main.js"
----
-
 # 0005 — Move main-process modules into flat contexts
 
 Status: Accepted by JB, 2026-10-28. Preparation: #832; lint prerequisite: #833.

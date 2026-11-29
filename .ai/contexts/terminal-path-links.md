@@ -1,11 +1,6 @@
 ---
 covers:
-  - "main.js"
-  - "public/codemirror-setup.js"
-  - "public/file-panel.js"
-  - "public/terminal-manager.js"
   - "public/terminal-path-links.js"
-  - "public/touched-files-view.js"
   - "src/main/terminals/terminal-path-target.js"
 ---
 

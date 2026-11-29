@@ -1,15 +1,9 @@
 ---
 covers:
   - "cli-session-state.js"
-  - "eslint.config.js"
   - "local-transcript-activity.js"
-  - "main.js"
-  - "public/agents-view.js"
-  - "public/app-notices.js"
   - "public/app.js"
   - "public/cli-liveness.js"
-  - "public/dialogs.js"
-  - "public/file-panel.js"
   - "public/jsonl-viewer.js"
   - "public/local-transcript-adapter.js"
   - "public/process-exit.js"
@@ -21,22 +15,12 @@ covers:
   - "public/sidebar.js"
   - "public/stop-session-ui.js"
   - "public/style.css"
-  - "public/utils.js"
   - "remote-activity.js"
   - "session-continuations.js"
   - "session-transitions.js"
-  - "src/main/integrations/mcp/mcp-bridge.js"
-  - "src/main/remote/remote-attach.js"
-  - "src/main/remote/remote-index.js"
   - "src/main/remote/remote-stop.js"
-  - "src/main/remote/remote-transport.js"
   - "src/main/terminals/no-cli-restart.js"
-  - "src/main/terminals/pty-ops.js"
-  - "src/main/triggers/session-status.js"
   - "src/main/viewer/transcript-follower.js"
-  - "transcript-tail.js"
-  - "transcript-turn.js"
-  - "workers/task-records.js"
 ---
 
 # Session state — one domain module, one icon slot

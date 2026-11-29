@@ -1,10 +1,3 @@
----
-covers:
-  - "harnesses/claude.js"
-  - "harnesses/codex.js"
-  - "package.json"
----
-
 # Switchboard
 
 A desktop app for Claude Code and Codex CLI sessions.

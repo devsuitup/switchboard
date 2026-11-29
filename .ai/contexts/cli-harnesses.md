@@ -1,29 +1,15 @@
 ---
 covers:
-  - "classify-title-activity.js"
-  - "delete-session-guard.js"
-  - "delete-session-target.js"
+  - "main.js"
   - "harnesses/claude.js"
   - "harnesses/codex.js"
   - "harnesses/contract.js"
   - "harnesses/index.js"
   - "jsonl-scan.js"
-  - "main.js"
-  - "preload.js"
-  - "public/app.js"
-  - "public/grid-view.js"
-  - "public/setting-defaults.js"
-  - "public/sidebar.js"
   - "read-session-file.js"
   - "scripts/launcher-env.js"
-  - "scripts/test-pr.js"
   - "session-cache.js"
-  - "session-index-commands.js"
-  - "session-index-store.js"
-  - "session-transitions.js"
-  - "src/main/terminals/plain-terminal-shell.js"
   - "src/main/usage/codex-usage.js"
-  - "workers/session-index-writer.js"
 ---
 
 # CLI harness port

@@ -1,6 +1,5 @@
 ---
 covers:
-  - "main.js"
   - "src/main/app/linux-startup.js"
   - "src/main/app/relaunch.js"
   - "src/main/shared/clean-env.js"

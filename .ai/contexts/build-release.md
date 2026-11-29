@@ -4,18 +4,12 @@ covers:
   - ".github/workflows/pr-title.yml"
   - ".github/workflows/release-provenance.yml"
   - ".github/workflows/test.yml"
-  - "package-lock.json"
   - "package.json"
-  - "scripts/after-pack.js"
-  - "scripts/check-changelog.js"
-  - "scripts/check-docs.js"
   - "scripts/check-release-provenance.js"
   - "scripts/check-release-tag.js"
   - "scripts/lint-pr-title.js"
   - "scripts/platform-tests.js"
-  - "scripts/postinstall.js"
   - "scripts/publish-release.sh"
-  - "src/main/app/changelog.js"
 ---
 
 # Build and release workflow

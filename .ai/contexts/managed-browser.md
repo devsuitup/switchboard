@@ -1,8 +1,5 @@
 ---
 covers:
-  - "harnesses/claude.js"
-  - "public/setting-defaults.js"
-  - "scripts/test-pr.js"
   - "src/main/browser/discovery.js"
   - "src/main/browser/linux-process.js"
   - "src/main/browser/managed-browser.js"

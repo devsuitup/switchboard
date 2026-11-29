@@ -1,6 +1,5 @@
 ---
 covers:
-  - "public/file-panel.js"
   - "src/main/changes/git-changes*.js"
 ---
 

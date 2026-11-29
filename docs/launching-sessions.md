@@ -1,7 +1,6 @@
 ---
 covers:
   - "harnesses/*.js"
-  - "main.js"
   - "public/dialogs.js"
   - "public/resume-guard.js"
   - "src/main/terminals/plain-terminal-shell.js"

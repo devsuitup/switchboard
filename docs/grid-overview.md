@@ -1,7 +1,6 @@
 ---
 covers:
   - "public/grid-view.js"
-  - "public/terminal-manager.js"
 ---
 
 # Grid Overview

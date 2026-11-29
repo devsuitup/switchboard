@@ -1,9 +1,6 @@
 ---
 covers:
-  - "main.js"
   - "public/activity-reporting-panel.js"
-  - "public/app.js"
-  - "session-transitions.js"
   - "src/main/integrations/activitywatch/activitywatch-client.js"
   - "src/main/integrations/activitywatch/activitywatch-reporter.js"
 ---

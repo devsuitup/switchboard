@@ -1,7 +1,5 @@
 ---
 covers:
-  - "main.js"
-  - "src/main/projects/project-delete.js"
   - "src/main/shared/project-operation-gate.js"
 ---
 

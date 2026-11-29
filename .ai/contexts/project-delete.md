@@ -1,26 +1,9 @@
 ---
 covers:
   - "derive-project-path.js"
-  - "main.js"
   - "public/archived-manager.js"
-  - "public/memory-workfiles-view.js"
-  - "public/setting-defaults.js"
-  - "public/settings-panel.js"
-  - "public/sidebar.js"
-  - "session-index-writer.js"
   - "src/main/projects/project-archive-workflow.js"
-  - "src/main/projects/project-delete-identity.js"
-  - "src/main/projects/project-delete-ipc.js"
-  - "src/main/projects/project-delete-main.js"
-  - "src/main/projects/project-delete-owner.js"
-  - "src/main/projects/project-delete-plan.js"
-  - "src/main/projects/project-delete-progress.js"
-  - "src/main/projects/project-delete-stop.js"
-  - "src/main/projects/project-delete-timer.js"
-  - "src/main/projects/project-delete-worktrees.js"
-  - "src/main/projects/project-delete-writer.js"
-  - "src/main/projects/project-delete.js"
-  - "workers/session-index-writer.js"
+  - "src/main/projects/project-delete*.js"
 ---
 
 # Project deletion (#474 A4a–A4d, E)

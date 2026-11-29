@@ -1,9 +1,5 @@
 ---
 covers:
-  - "public/app.js"
-  - "public/dialogs.js"
-  - "public/setting-defaults.js"
-  - "public/settings-panel.js"
   - "public/terminal-context-menu.js"
   - "public/terminal-manager.js"
 ---

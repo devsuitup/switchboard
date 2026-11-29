@@ -1,6 +1,5 @@
 ---
 covers:
-  - "main.js"
   - "public/setting-defaults.js"
   - "public/style.css"
   - "public/terminal-themes.js"

@@ -3,19 +3,12 @@ covers:
   - "cache-effects.js"
   - "db.js"
   - "folder-index-state.js"
-  - "public/worktree-nesting.js"
   - "session-index-commands.js"
   - "session-index-store.js"
   - "session-index-writer-client.js"
   - "session-index-writer.js"
-  - "src/main/projects/project-delete-main.js"
-  - "src/main/projects/project-delete-progress.js"
-  - "src/main/projects/project-delete-writer.js"
-  - "src/main/triggers/trigger-watcher.js"
-  - "workers/file-lists-query.js"
-  - "workers/projects-query.js"
-  - "workers/search-query.js"
   - "workers/session-index-writer.js"
+  - "src/main/projects/project-delete-writer.js"
 ---
 
 # Session index writer — ADR 0004 slice 1b, step 1

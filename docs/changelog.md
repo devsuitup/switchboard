@@ -132,7 +132,7 @@ Every PR that changes behaviour updates the affected user documentation in
 `docs/` (or `README.md`) and agent documentation in `.ai/contexts/` in that
 same PR. Name the files in the PR body's Docs section. If either category
 needs no update, explain why. If neither needs an update, write
-`no docs: <reason>` and apply the `no-docs` label. The PR template also asks
+`- no docs: <reason>` on its own line and apply the `no-docs` label. The PR template also asks
 for the summary, changelog entry or `no-changelog` waiver, and test results.
 
 The PR-only `docs` job in `.github/workflows/test.yml` invokes
@@ -140,7 +140,7 @@ The PR-only `docs` job in `.github/workflows/test.yml` invokes
 root JavaScript except `eslint.config.js`, `src/`, `public/`, `workers/`,
 `harnesses/`, and `scripts/claude-sandbox.sh`.
 
-Every agent context and every user page describing code declares YAML front
+Each eligible agent context and user page documenting code declares YAML front
 matter at the start of the file. For example:
 
 ```yaml
@@ -157,13 +157,26 @@ more directories (or any remaining path when last). Quote globs. Exact paths
 are preferred where the whole directory is not documented. The only metadata
 key is `covers`, an array of strings; unknown keys, malformed YAML, absolute
 paths, parent traversal and patterns matching no tracked file fail the check.
-Each `.ai/contexts/*.md` must declare it. The context index uses `covers: []`
-because it routes readers rather than describing code; other navigation-only
-pages can omit front matter.
+Every eligible `.ai/contexts/*.md` must declare it. `covers` means the page
+documents the file: retain files with a substantive section explaining their
+behavior, contracts or invariants. A path mention, test list or cross-reference
+is insufficient. ADRs (`docs/decisions/`), product vocabulary (`docs/product/`),
+`.ai/contexts/_issues.md` and navigation READMEs carry no `covers`; the map
+ignores those pages, including every `README.md`.
+
+A pattern needs a literal directory or filename prefix: a leading `**`,
+`*.js` or `*/app.js` is invalid; `src/main/projects/project-delete*.js` is
+valid. There is no files-per-pattern limit. Instead, each tracked file may have
+at most four covering documents, counting a document once even if its patterns
+overlap. A fifth owner is a validation error, including for non-app files.
+Choose a small owner set for hub files; do not add every context that cites them.
 
 For each changed app file covered by a doc, at least one changed doc must cover
-that file. Changing an unrelated page does not satisfy it. If several docs
-cover a file, one is sufficient mechanically. A deleted doc cannot count.
+that file and change its body outside the initial YAML front matter, compared
+with the merge-base version. CRLF/LF differences alone do not count. A new doc
+needs a nonempty body. Changing only metadata or an unrelated page does not
+satisfy the rule. If several docs cover a file, one is sufficient mechanically.
+A deleted doc cannot count.
 App files with no covering doc keep the previous fallback: any changed doc
 under `docs/` or `.ai/contexts/`, or `README.md`. The check prints all uncovered
 app files and their count, including on success; this inventory is advisory.
@@ -171,19 +184,21 @@ app files and their count, including on success; this inventory is advisory.
 Non-app changes need no doc update, but their coverage metadata is validated.
 
 The exact `no-docs` label waives the update requirement only with a nonempty
-`no docs: <reason>` line in the PR body, replacing the placeholder with the
-reason. It does not waive invalid coverage metadata. The checker reads the
+`no docs: <reason>` line in the PR body, optionally preceded by a Markdown
+list marker (`-`, `*` or `+`), replacing the placeholder with the reason. It does not waive invalid coverage metadata. The checker reads the
 whole merge-base PR diff with renames disabled, current labels and current
 body through `gh api`. Re-run the job after adding the label or editing the
 reason. This waiver is independent of `no-changelog`.
 
 ```bash
 node scripts/check-docs.js --base <sha> --head <sha> --repo <owner/name> --pr <number>
-node scripts/check-docs.js --base <sha> --head <sha> --labels '["no-docs"]' --body 'no docs: internal refactor'
+node scripts/check-docs.js --validate
+node scripts/check-docs.js --base <sha> --head <sha> --labels '["no-docs"]' --body '- no docs: internal refactor'
 ```
 
-Validation lives in the docs gate so invalid declarations cannot weaken the
-same decision that uses them. It uses the existing js-yaml development
+Validation runs in the docs gate and locally through `task check`
+(`node scripts/check-docs.js --validate`, without PR metadata).
+`test/check-docs.test.js` also validates the real checkout declarations. It uses the existing js-yaml development
 dependency; the CI job installs locked dependencies with lifecycle scripts
 disabled. It reads tracked, existing Markdown files from the checkout.
 Exit codes are 0 for a pass, 1 for missing docs or invalid coverage metadata,

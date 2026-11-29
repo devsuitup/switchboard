@@ -1,17 +1,3 @@
----
-covers:
-  - ".github/workflows/build.yml"
-  - ".github/workflows/test.yml"
-  - "cli-session-state.js"
-  - "main.js"
-  - "session-cache.js"
-  - "session-continuations.js"
-  - "session-transitions.js"
-  - "src/main/terminals/plain-terminal-shell.js"
-  - "src/main/triggers/trigger-context.js"
-  - "src/main/triggers/trigger-watcher.js"
----
-
 # 0003 — Deliver triggers under one tab lock and a per-write ownership check
 
 **Status**: Accepted (2026-10-13). The maintainer's decisions on the four open questions (13/10) are recorded under "Maintainer decisions". No implementation existed at acceptance.

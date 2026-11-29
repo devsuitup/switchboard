@@ -1,23 +1,3 @@
----
-covers:
-  - "db.js"
-  - "folder-index-state.js"
-  - "local-transcript-activity.js"
-  - "main.js"
-  - "package.json"
-  - "public/app.js"
-  - "public/session-activity.js"
-  - "read-session-file.js"
-  - "scripts/postinstall.js"
-  - "session-cache.js"
-  - "session-index-writer.js"
-  - "session-transitions.js"
-  - "src/main/remote/remote-hosts.js"
-  - "workers/projects-query.js"
-  - "workers/search-query.js"
-  - "workers/session-index-writer.js"
----
-
 # 0004 — Update the session index incrementally through one writer and bind the display with deltas
 
 **Status**: Decided (2026-10-14), following the maintainer decisions for #616 and the review of PR #640. Implementation, performance acceptance and packaged-build qualification remain pending.

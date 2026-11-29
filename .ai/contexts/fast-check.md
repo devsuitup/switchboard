@@ -16,12 +16,13 @@ skips tests, retaining staged-JS lint in both routes. When any staged path ends
 in `.md`, it first spawns `scripts/check-doc-refs.js --root <cwd>` (the whole
 tree, about a second) and returns its status if nonzero; `SKIP_TESTS` does not
 skip it. Reference scanning skips initial YAML front matter, retaining body
-line numbers. Coverage declarations are validated by the separate PR docs gate
-(`scripts/check-docs.js`), which requires a changed matching doc for covered app
-files and prints uncovered files. A rename in JavaScript that breaks a doc is caught by `task check` and
+line numbers. Coverage declarations are validated by `scripts/check-docs.js --validate` in
+`Taskfile.yaml` (`task check`), by the real-checkout regression in
+`test/check-docs.test.js`, and by the PR docs gate. The PR gate requires a body
+change in a matching owner doc, comparing against the merge base, and prints
+uncovered files. Metadata-only edits do not count. A rename in JavaScript that breaks a doc is caught by `task check` and
 the `docs-refs` CI job, not here. Rules are in
-[changelog.md](../../docs/changelog.md#doc-references). `task check` and the full
-suite runner remain unchanged and are the required gate before a PR.
+[changelog.md](../../docs/changelog.md#doc-references). `task check` and the full suite remain the required gate before a PR.
 
 The script reads `git diff --cached --name-only --diff-filter=ACMR -z`, so
 deleted paths are excluded and spaces survive. The exported pure `selectTests`
@@ -51,3 +52,24 @@ required CI and `task check` cover unrelated regressions.
 real lint and test execution and leaving files and the index untouched.
 `test/check-fast.test.js` exercises mapping, orchestration, errors and wiring;
 external command spawning is replaced only at its process boundary.
+
+## Coverage ownership
+
+`covers` records substantive documentation, not path mentions or test inventories.
+ADRs, product docs, `_issues.md` and all navigation READMEs are excluded.
+Patterns require a literal prefix; leading wildcards are rejected. There is no
+files-per-pattern cap: validation instead limits each tracked file to four
+distinct owner documents, even when a no-docs waiver is present.
+
+The hub owner sets are deliberately narrow:
+
+| File | Owners and substantive sections |
+|---|---|
+| `main.js` | ipc-bridge (IPC contracts), cli-harnesses (launching), window-frame (construction and exit) |
+| `preload.js` | ipc-bridge (public surface), window-frame (exit handshake and native dialogs) |
+| `public/app.js` | bg-agents (background restore), session-cache (startup and project projections), session-state (restore and lifecycle), docs/session-restore (restore behavior) |
+| `public/sidebar.js` | session-cache (search and grouping), session-state (row state and lifecycle), subagent-observability (child rows), docs/session-browser (browser behavior) |
+| `session-cache.js` | session-cache (index and watcher), cli-harnesses (harness folder dispatch), subagent-observability (subagent projection) |
+
+The PR template and checker accept `- no docs: <reason>` on its own line with
+the exact `no-docs` label. Replace the placeholder with a nonempty reason.

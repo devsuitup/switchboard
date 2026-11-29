@@ -51,7 +51,7 @@ test('only the exact no-docs label waives runtime documentation', () => {
   }
 });
 
-function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents = {}, trackedFiles = files, failCommand } = {}) {
+function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents = {}, trackedFiles = files, previousDocuments = {}, failCommand } = {}) {
   const calls = [];
   const output = [];
   const module = { exports: {} };
@@ -61,6 +61,9 @@ function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents
       calls.push({ command, argv: Array.from(argv), options: { ...options } });
       if (command === failCommand) throw new Error(`${command} unavailable`);
       assert.ok(['git', 'gh'].includes(command), command);
+      if (command === 'git' && argv[0] === 'merge-base') return 'merge-base-sha';
+      if (command === 'git' && argv[0] === 'ls-tree') return Object.keys(previousDocuments).join('\0');
+      if (command === 'git' && argv[0] === 'show') return previousDocuments[argv[1].slice('merge-base-sha:'.length)];
       if (command === 'git') return (argv[0] === 'ls-files' ? trackedFiles : files).join('\0') + '\0';
       return argv.includes('.body // ""') ? body : labels;
     },
@@ -228,4 +231,101 @@ test('GIVEN CLI input WHEN tracked docs cover the changed file THEN unrelated or
 
 test('GIVEN live no-docs label WHEN the live PR body has no reason THEN CLI rejects the waiver', () => {
   assert.equal(runCli([...REFS, '--repo', 'o/r', '--pr', '7'], { labels: '["no-docs"]' }).code, 1);
+});
+
+const root = path.join(__dirname, '..');
+const { execFileSync } = require('node:child_process');
+const realFiles = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+const realDocuments = Object.fromEntries(realFiles.filter(file => /^(docs\/|\.ai\/contexts\/|README\.md$)/.test(file) && file.endsWith('.md'))
+  .map(file => [file, fs.readFileSync(path.join(root, file), 'utf8')]));
+
+for (const doc of ['docs/decisions/0001.md', 'docs/product/GLOSSARY.md', '.ai/contexts/_issues.md', '.ai/contexts/README.md', 'docs/nested/README.md', 'README.md']) {
+  test('GIVEN ineligible ' + doc + ' WHEN declaring covers THEN it cannot cover code', () => {
+    const result = checkDocs({ files: [], labels: [], trackedFiles: ['main.js'],
+      documents: { [doc]: '---\ncovers: ["main.js"]\n---\n# Navigation or historical note' } });
+    assert.deepEqual(result.uncovered, ['main.js']);
+  });
+}
+
+for (const glob of ['**', '**/*.js', '*.js', '*/app.js']) {
+  test('GIVEN unprefixed glob ' + glob + ' WHEN validating THEN it fails', () => {
+    const result = checkDocs({ files: [], labels: [], trackedFiles: ['main.js', 'public/app.js'],
+      documents: { 'docs/a.md': '---\ncovers: ["' + glob + '"]\n---\n# A' } });
+    assert.equal(result.ok, false, glob);
+  });
+}
+
+test('GIVEN five owners WHEN validating THEN the fifth fails even with a waiver', () => {
+  const documents = Object.fromEntries(Array.from({ length: 5 }, (_, i) => ['docs/owner-' + i + '.md', '---\ncovers: ["main.js", "main.js"]\n---\n# Owner']));
+  const input = { files: [], labels: ['no-docs'], body: 'no docs: internal', trackedFiles: ['main.js'], documents };
+  assert.equal(checkDocs(input).ok, false, 'five documents must fail validation');
+  assert.match(checkDocs(input).message, /main.js.*5.*4/);
+  delete documents['docs/owner-4.md'];
+  assert.equal(checkDocs(input).ok, true, 'four documents, even with duplicate patterns, are allowed');
+});
+
+test('GIVEN front-matter-only edits WHEN a covering doc is touched THEN it fails until its body changes', () => {
+  const previousDocuments = { 'docs/terminal.md': COVERAGE['docs/terminal.md'].replace('public/terminal*.js', 'public/terminal.js') };
+  const files = ['public/terminal.js', 'docs/terminal.md'];
+  assert.equal(covered(files, { previousDocuments }).ok, false, 'metadata alone must not satisfy coverage');
+  assert.equal(covered(files, { previousDocuments, documents: { ...COVERAGE, 'docs/terminal.md': COVERAGE['docs/terminal.md'] + '\nUpdated behavior.' } }).ok, true);
+  assert.equal(covered(files, { previousDocuments: COVERAGE }).ok, false, 'unchanged bodies must fail');
+});
+
+test('GIVEN CLI comparison WHEN only front matter changes THEN it fails using the merge-base document', () => {
+  const options = { files: ['public/terminal.js', 'docs/terminal.md'], documents: COVERAGE, trackedFiles: TRACKED,
+    previousDocuments: { 'docs/terminal.md': COVERAGE['docs/terminal.md'].replace('public/terminal*.js', 'public/terminal.js') } };
+  const result = runCli([...REFS, '--labels', '[]'], options);
+  assert.equal(result.code, 1, 'CLI must reject metadata-only coverage edits');
+  assert.ok(result.calls.some(call => call.argv[0] === 'show' && call.argv[1] === 'merge-base-sha:docs/terminal.md'));
+  assert.equal(runCli([...REFS, '--labels', '[]'], { ...options, documents: { ...COVERAGE, 'docs/terminal.md': COVERAGE['docs/terminal.md'] + '\nBehavior changed.' } }).code, 0);
+});
+
+for (const marker of ['- ', '* ', '+ ']) {
+  test('GIVEN a list waiver ' + marker + ' WHEN the exact label and reason exist THEN it passes', () => {
+    assert.equal(covered(['public/terminal.js'], { labels: ['no-docs'], body: marker + 'no docs: internal refactor' }).ok, true);
+    for (const reason of ['', '<reason>']) assert.equal(covered(['public/terminal.js'], { labels: ['no-docs'], body: marker + 'no docs: ' + reason }).ok, false);
+  });
+}
+
+test('GIVEN validate mode WHEN checking a checkout THEN no PR metadata is needed and invalid covers fail', () => {
+  assert.equal(runCli(['--validate'], { documents: COVERAGE, trackedFiles: TRACKED }).code, 0);
+  assert.equal(runCli(['--validate'], { documents: { '.ai/contexts/broken.md': '# No covers' }, trackedFiles: ['.ai/contexts/broken.md'] }).code, 1);
+  const task = require('js-yaml').load(fs.readFileSync(path.join(root, 'Taskfile.yaml'), 'utf8'));
+  assert.ok(task.tasks.check.cmds.includes('node scripts/check-docs.js --validate'));
+});
+
+test('GIVEN the real checkout WHEN validating covers THEN declarations are valid and excluded docs have none', () => {
+  const result = checkDocs({ files: [], labels: [], documents: realDocuments, trackedFiles: realFiles });
+  assert.equal(result.ok, true, result.message);
+  for (const [doc, text] of Object.entries(realDocuments)) {
+    if (/^(docs\/(decisions|product)\/|\.ai\/contexts\/_issues\.md$)|(^|\/)README\.md$/i.test(doc)) {
+      assert.doesNotMatch(text, /^covers:/m, doc);
+    }
+  }
+});
+
+for (const hub of ['main.js', 'preload.js', 'public/app.js', 'public/sidebar.js', 'session-cache.js']) {
+  test('GIVEN the real checkout WHEN counting owners of ' + hub + ' THEN there are one to four', () => {
+    const owners = Object.entries(realDocuments).filter(([doc, text]) => !checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: text } }).uncovered.includes(hub)).map(([doc]) => doc);
+    assert.ok(owners.length >= 1 && owners.length <= 4, hub + ': ' + owners.length + ' owners');
+  });
+}
+
+for (const file of ['src/main/projects/project-delete-deadline.js', 'src/main/projects/project-delete-inventory.js', 'src/main/projects/project-delete-snapshot.js', 'src/main/terminals/windows-job-helper.js']) {
+  test('GIVEN the owning context WHEN checking ' + file + ' THEN it is covered', () => {
+    const doc = '.ai/contexts/' + (file.includes('project-delete') ? 'project-delete' : 'cli-session-state') + '.md';
+    const result = checkDocs({ files: [], labels: [], trackedFiles: realFiles, documents: { [doc]: realDocuments[doc] } });
+    assert.ok(!result.uncovered.includes(file), file + ' must be covered by ' + doc);
+  });
+}
+
+test('GIVEN horizontal rules in the body WHEN their enclosed prose changes THEN it counts as a body edit', () => {
+  const file = 'docs/terminal.md';
+  const previousDocuments = { [file]: COVERAGE[file] + '\n\n---\nOld behavior\n---\n' };
+  const documents = { ...COVERAGE, [file]: previousDocuments[file].replace('Old behavior', 'New behavior') };
+  assert.equal(covered(['public/terminal.js', file], { documents, previousDocuments }).ok, true);
+  const noFront = { [file]: '# Terminal\n\n---\nOld behavior\n---\n' };
+  assert.equal(covered(['public/terminal.js', file], { documents, previousDocuments: noFront }).ok, true);
+  assert.equal(covered(['public/terminal.js', file], { documents: { ...COVERAGE, [file]: '---\ncovers: ["public/terminal.js"]\n---\n' + noFront[file] }, previousDocuments: noFront }).ok, false, 'adding front matter above existing horizontal rules is metadata-only');
 });
