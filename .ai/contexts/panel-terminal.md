@@ -15,9 +15,9 @@ working directory** — the worktree, not the collapsed project root. User docs:
 `docs/terminal.md` ("Panel shell"), `docs/changes-view.md`. The panel:
 `.ai/contexts/viewer-panel.md`, `.ai/contexts/changes-view.md`.
 
-It is a property of the panel, not a tab: the region sits under every tab type
-and survives tab switches. Decided (the user, 2026-09-18, #300): not a fourth
-tab, not a split under the main terminal, not one global shell.
+The region sits under every tab type and survives tab switches. Decided (the
+user, 2026-09-18, #300): a property of the panel — not a fourth tab, not a split
+under the main terminal, not one global shell.
 
 ## Key files
 
@@ -88,10 +88,10 @@ wiring a shell should get like any shell. The quit inventory
    `opts.mount || terminalsEl` and adds `.panel-terminal` when `opts.panel`.
 2. **The `.visible` sweeps.** Clearing `.visible` from every
    `.terminal-container` blanks a panel container on an unrelated switch. The
-   sweep exists **twice** — `showSession` and `layoutGridCards` — and the grid
-   one bites hardest: `toggleGridView` calls `showSession` only when the focused
-   id is still open, so leaving the grid could leave the container stripped with
-   `panelMounted` still true (exemption 3 on an invisible terminal). Both are
+   sweep exists **twice** — `showSession` and `layoutGridCards`; since
+   `toggleGridView` calls `showSession` only when the focused id is still open,
+   leaving the grid could leave the container stripped with `panelMounted` still
+   true (exemption 3 on an invisible terminal). Both are
    `.terminal-container:not(.panel-terminal)`; re-widening either turns a test
    red. `hideGridView`'s `suspendTerminalWebgl` loop **skips a mounted** shell,
    which nothing would remount to restore; an **unmounted** one is suspended
@@ -102,8 +102,10 @@ wiring a shell should get like any shell. The quit inventory
    16 per process (`loadTerminalWebgl`), and unmounted shells holding contexts
    would eat that headroom.
 3. **Hidden-write exemption.** `isHiddenSingleViewSession()` is true for any id
-   other than `activeSessionId` outside grid mode; such a session gets zero
-   `terminal.write()` calls (output accumulates for replay). A *mounted* shell is
+   other than `activeSessionId` outside grid mode; for such a session the PTY
+   data path (`handleTerminalData`) makes no `terminal.write()` call and
+   accumulates the output for replay. Writes outside that path are not gated:
+   `notePanelTerminalExit` writes a hidden shell's exit banner directly. A *mounted* shell is
    visible beside another session, so it is exempt — on `entry.panelMounted`,
    set by the mount/unmount pair, not `entry.panel`. The exemption is only as
    true as `panelMounted`, hence point 2. The grid branch is evaluated first. An
@@ -148,11 +150,12 @@ The ceiling applies wherever the height is *used* — drag,
 maximised would crush the content above on a short window. It applies **to the
 display only**: no clamp writes `panelTerminalDesiredHeight`, so a transient
 shrink (resize, a round trip on a short panel, devtools) gives the height back.
-Clamping the element's own value would ratchet the region down to its floor.
 Besides `initPanelTerminal` reading storage, only a drag writes the desired
 height, recording **what the drag asked for** (pointer target, floored), not
 what was shown — so a drag stopped by the ceiling on a laptop springs back on a
-large monitor, like a resize. Recording the shown value re-opens the ratchet.
+large monitor, like a resize. Clamping the element's own value on resize, or
+recording the shown value on a drag, would ratchet the region down to its floor
+one shrink at a time.
 
 `refitOpenTerminals()` refits only the active session in single view; the
 per-entry `ResizeObserver` covers geometry at 80 ms
@@ -206,9 +209,15 @@ PTY the call created; the close's own `stopSession` hit an id main did not know
 yet. A re-open waits while `panelSpawnsInFlight` holds the owner: a second
 `open-terminal` for the same id lands on main's *reattach* branch and would
 resurrect the shell being killed. Shell clicks in that window flip
-`panelReopenAfterSpawn`: once the close settles, an odd number re-opens if the
-panel still shows that owner, an even number leaves it closed — not every click
-read as "open", which would hand back a shell the user just closed.
+`panelReopenAfterSpawn`. When the initial `open-terminal` request fulfils, the
+closed-while-spawning branch issues the stop (`stopPanelShell`, whose
+`stopSession` is neither returned nor awaited, and main's `stop-session` does
+not wait for the exit) and then, with an odd count and the panel still showing
+that owner, re-opens at once; an even count leaves it closed. Recording each
+click as "open" would hand back a shell the user just closed. Nothing orders
+the re-open after the old PTY's exit. If `openTerminal` rejects, only the
+`finally` runs (in-flight flag cleared, re-key followed): no stop, no re-open
+whatever the parity, no refusal.
 
 Both settled-spawn branches are guarded on `panelTerminalOwnerId === owner`: a
 success *or* refusal landing after a switch must not resync the panel to its
