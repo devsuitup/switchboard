@@ -97,23 +97,40 @@ function createStallDetector({ read, now, wallNow = Date.now, write,
   let lastCount = null;
   let lastChangeAt = 0;
   let lastCheckAt = null;
+  let lastCheckWall = 0;
+  let sinceFloor = 0;
   let stall = null;
   const iso = ms => new Date(ms).toISOString();
   return {
     check() {
       const t = now();
       const hb = read();
+      const wall = wallNow();
       const gap = lastCheckAt === null ? 0 : t - lastCheckAt;
+      const previousCheckWall = lastCheckWall;
       lastCheckAt = t;
+      lastCheckWall = wall;
       if (lastCount === null) {
         lastCount = hb.count;
         lastChangeAt = t;
         return;
       }
-      const wall = wallNow();
+      if (gap > checkMs + thresholdMs) {
+        if (stall) {
+          write(`${iso(previousCheckWall)} stall-end durationMs=${Math.round(previousCheckWall - stall.since)}`
+            + ` since=${iso(stall.since)} activity=${JSON.stringify(stall.activity)} endedBy=watchdog-paused`);
+          stall = null;
+        }
+        write(`${iso(wall)} watchdog-paused gapMs=${Math.round(gap)}`);
+        lastCount = hb.count;
+        lastChangeAt = t;
+        sinceFloor = wall;
+        return;
+      }
       if (hb.count !== lastCount) {
         lastCount = hb.count;
         lastChangeAt = t;
+        sinceFloor = 0;
         if (stall) {
           write(`${iso(wall)} stall-end durationMs=${Math.round(wall - stall.since)} since=${iso(stall.since)}`
             + ` activity=${JSON.stringify(stall.activity)}`);
@@ -121,14 +138,9 @@ function createStallDetector({ read, now, wallNow = Date.now, write,
         }
         return;
       }
-      if (gap > checkMs + thresholdMs) {
-        write(`${iso(wall)} watchdog-paused gapMs=${Math.round(gap)}`);
-        if (!stall) lastChangeAt = t;
-        return;
-      }
       if (!stall) {
         if (t - lastChangeAt <= thresholdMs) return;
-        const since = hb.beatWall > 0 ? hb.beatWall : wall - (t - lastChangeAt);
+        const since = Math.max(hb.beatWall > 0 ? hb.beatWall : wall - (t - lastChangeAt), sinceFloor);
         stall = { since, activity: hb.activity, nextMark: FIRST_ONGOING_MS };
         const lastEnded = hb.lastEndedWall > 0 ? Math.round(wall - hb.lastEndedWall) : null;
         write(`${iso(wall)} stall-start stalledMs=${Math.round(wall - since)} since=${iso(since)}`
@@ -167,15 +179,20 @@ function createHangLogWriter({ file, maxBytes = DEFAULT_LOG_MAX_BYTES, fsImpl = 
 
 const STOPPED = Object.freeze({ running: false, stop() {} });
 
-function startMainHangWatchdog({ buffer, recorder, logFile, Worker, workerPath = WORKER_PATH, log,
-  env = process.env, setInterval: schedule = setInterval, clearInterval: cancel = clearInterval,
+function startMainHangWatchdog({ buffer, recorder, logFile, Worker, workerPath = WORKER_PATH,
+  appendFile = (file, data) => fs.promises.appendFile(file, data), env = process.env, setInterval: schedule = setInterval, clearInterval: cancel = clearInterval,
   beatMs = DEFAULT_BEAT_MS, thresholdMs, checkMs }) {
   if (env.SWITCHBOARD_MAIN_HANG_WATCHDOG === '0' || !buffer) return STOPPED;
+  const notice = text => {
+    try { Promise.resolve(appendFile(logFile, `${new Date().toISOString()} ${text}
+`)).catch(() => {}); } catch {}
+  };
+  const reason = error => JSON.stringify(error?.message || String(error));
   let worker;
   try {
     worker = new Worker(workerPath, { workerData: { buffer, logFile, thresholdMs, checkMs } });
   } catch (error) {
-    log.warn(`[hang] watchdog unavailable: ${error?.message || String(error)}`);
+    notice(`watchdog-unavailable error=${reason(error)}`);
     return STOPPED;
   }
   const beats = recorder || createActivityRecorder(buffer);
@@ -192,15 +209,15 @@ function startMainHangWatchdog({ buffer, recorder, logFile, Worker, workerPath =
     terminated = true;
     try { Promise.resolve(worker.terminate()).catch(() => {}); } catch {}
   }
-  worker.unref();
-  worker.on('message', message => {
-    if (message && typeof message.line === 'string') log.warn(`[hang] ${message.line}`);
-  });
   worker.on('error', error => {
-    log.warn(`[hang] watchdog stopped: ${error?.message || String(error)}`);
+    notice(`watchdog-error error=${reason(error)}`);
     halt();
   });
-  worker.on('exit', halt);
+  worker.on('exit', code => {
+    if (!terminated) notice(`watchdog-exited code=${code}`);
+    halt();
+  });
+  worker.unref();
   heartbeat = schedule(() => beats.beat(), beatMs);
   heartbeat.unref?.();
   return handle;

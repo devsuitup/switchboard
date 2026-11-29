@@ -128,3 +128,50 @@ test('GIVEN once and handleOnce implemented on top of on and handle WHEN they fi
   ipcMain.emit('o', {});
   assert.deepEqual(seen, ['ipc h', 'ipc o']);
 });
+
+test('GIVEN an instrumented ipcMain WHEN a listener is added THEN listeners, rawListeners and listenerCount still expose the original function', () => {
+  const { ipcMain } = setup();
+  const listener = () => {};
+  ipcMain.on('x', listener);
+  assert.equal(ipcMain.listenerCount('x'), 1);
+  assert.equal(ipcMain.listenerCount('x', listener), 1);
+  assert.deepEqual(ipcMain.listeners('x'), [listener]);
+  assert.deepEqual(ipcMain.rawListeners('x'), [listener]);
+});
+
+test('GIVEN an instrumented ipcMain WHEN listeners are added and removed THEN newListener and removeListener receive the original function, outside any activity', () => {
+  const { ipcMain, current } = setup();
+  const added = [];
+  const removed = [];
+  ipcMain.on('newListener', (channel, fn) => added.push([channel, fn, current().activity]));
+  ipcMain.on('removeListener', (channel, fn) => removed.push([channel, fn, current().activity]));
+  const listener = () => {};
+  ipcMain.on('x', listener);
+  ipcMain.removeListener('x', listener);
+  assert.deepEqual(added.at(-1), ['x', listener, '']);
+  assert.deepEqual(removed.at(-1), ['x', listener, '']);
+});
+
+test('GIVEN a listener registered before instrumentation WHEN its channel is emitted THEN its activity is recorded too', () => {
+  const ipcMain = fakeIpcMain();
+  const buffer = createHeartbeatBuffer();
+  const seen = [];
+  ipcMain.on('__ELECTRON_LOG__', () => seen.push(readHeartbeat(buffer).activity));
+  instrumentIpcMain(ipcMain, createActivityRecorder(buffer));
+  ipcMain.emit('__ELECTRON_LOG__', {});
+  assert.deepEqual(seen, ['ipc __ELECTRON_LOG__']);
+});
+
+test('GIVEN a throwing listener WHEN emitted THEN the error propagates and the activity is cleared', () => {
+  const { ipcMain, current } = setup();
+  ipcMain.on('bad', () => { throw new Error('listener failed'); });
+  assert.throws(() => ipcMain.emit('bad', {}), /listener failed/);
+  assert.equal(current().activity, '');
+});
+
+test('GIVEN instrumentation WHEN a channel is emitted THEN emit still returns whether it had listeners', () => {
+  const { ipcMain } = setup();
+  assert.equal(ipcMain.emit('nobody', {}), false);
+  ipcMain.on('somebody', () => {});
+  assert.equal(ipcMain.emit('somebody', {}), true);
+});

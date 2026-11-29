@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
+const { spawnSync } = require('node:child_process');
 const {
   createHeartbeatBuffer, createActivityRecorder, readHeartbeat, createStallDetector,
   createHangLogWriter, startMainHangWatchdog, WORKER_PATH,
@@ -211,13 +212,19 @@ function fakeTimers() {
   };
 }
 
+function noticeSink() {
+  const notices = [];
+  return { notices, appendFile: (file, data) => { notices.push([file, data]); return Promise.resolve(); } };
+}
+
 test('GIVEN the watchdog started WHEN the app quits THEN stop clears the heartbeat and terminates the unref\'d worker', () => {
   const { FakeWorker, created } = fakeWorkerClass();
   const timers = fakeTimers();
   const buffer = createHeartbeatBuffer();
   const recorder = createActivityRecorder(buffer);
+  const sink = noticeSink();
   const watchdog = startMainHangWatchdog({
-    buffer, recorder, logFile: 'C:/logs/main-hang.log', Worker: FakeWorker, log: { warn() {} }, env: {}, ...timers,
+    buffer, recorder, logFile: 'C:/logs/main-hang.log', Worker: FakeWorker, env: {}, appendFile: sink.appendFile, ...timers,
   });
   assert.equal(watchdog.running, true);
   assert.equal(created.length, 1);
@@ -226,6 +233,7 @@ test('GIVEN the watchdog started WHEN the app quits THEN stop clears the heartbe
   assert.equal(worker.options.workerData.buffer, buffer);
   assert.equal(worker.options.workerData.logFile, 'C:/logs/main-hang.log');
   assert.equal(worker.unrefs, 1, 'the worker never keeps the process alive');
+  assert.equal(worker.handlers.message, undefined, 'main never listens for worker messages');
   assert.equal(timers.timers.length, 1);
   assert.equal(timers.timers[0].ms, 250);
   assert.equal(timers.timers[0].unrefed, true);
@@ -237,47 +245,112 @@ test('GIVEN the watchdog started WHEN the app quits THEN stop clears the heartbe
   assert.equal(watchdog.running, false);
   watchdog.stop();
   assert.equal(worker.terminated, 1, 'stop is idempotent');
+  worker.handlers.exit(1);
+  assert.deepEqual(sink.notices, [], 'an exit caused by stop is not a failure');
 });
 
-test('GIVEN the worker reports a line WHEN main receives it THEN it is copied to the main log with a [hang] prefix', () => {
-  const { FakeWorker, created } = fakeWorkerClass();
-  const warnings = [];
-  const watchdog = startMainHangWatchdog({
-    buffer: createHeartbeatBuffer(), logFile: 'x', Worker: FakeWorker, log: { warn: line => warnings.push(line) }, env: {}, ...fakeTimers(),
-  });
-  created[0].handlers.message({ line: 'stall-end durationMs=4500' });
-  created[0].handlers.message('not an object');
-  assert.deepEqual(warnings, ['[hang] stall-end durationMs=4500']);
-  watchdog.stop();
-});
-
-test('GIVEN the worker fails WHEN it errors or exits THEN the heartbeat stops and main does not throw', () => {
+test('GIVEN the worker fails WHEN it errors THEN the heartbeat stops and one asynchronous notice goes to the hang log', () => {
   const { FakeWorker, created } = fakeWorkerClass();
   const timers = fakeTimers();
-  const warnings = [];
+  const sink = noticeSink();
   const watchdog = startMainHangWatchdog({
-    buffer: createHeartbeatBuffer(), logFile: 'x', Worker: FakeWorker, log: { warn: line => warnings.push(String(line)) }, env: {}, ...timers,
+    buffer: createHeartbeatBuffer(), logFile: 'L', Worker: FakeWorker, env: {}, appendFile: sink.appendFile, ...timers,
   });
   assert.doesNotThrow(() => created[0].handlers.error(new Error('worker crashed')));
   assert.equal(timers.timers[0].cleared, true);
   assert.equal(watchdog.running, false);
-  assert.ok(warnings.some(line => line.includes('worker crashed')));
+  assert.equal(sink.notices.length, 1);
+  assert.equal(sink.notices[0][0], 'L');
+  assert.match(sink.notices[0][1], / watchdog-error error="worker crashed"\n$/);
+});
+
+test('GIVEN the worker exits on its own WHEN main sees it THEN the heartbeat stops and the exit code is noted', () => {
+  const { FakeWorker, created } = fakeWorkerClass();
+  const timers = fakeTimers();
+  const sink = noticeSink();
+  startMainHangWatchdog({ buffer: createHeartbeatBuffer(), logFile: 'L', Worker: FakeWorker, env: {}, appendFile: sink.appendFile, ...timers });
+  created[0].handlers.exit(3);
+  assert.equal(timers.timers[0].cleared, true);
+  assert.equal(sink.notices.length, 1);
+  assert.match(sink.notices[0][1], / watchdog-exited code=3\n$/);
+});
+
+test('GIVEN a failing asynchronous notice WHEN it rejects THEN nothing throws', async () => {
+  const { FakeWorker, created } = fakeWorkerClass();
+  startMainHangWatchdog({ buffer: createHeartbeatBuffer(), logFile: 'L', Worker: FakeWorker, env: {},
+    appendFile: () => Promise.reject(new Error('disk gone')), ...fakeTimers() });
+  created[0].handlers.error(new Error('x'));
+  await new Promise(resolve => setImmediate(resolve));
 });
 
 test('GIVEN an opt-out, no SharedArrayBuffer support or a throwing Worker WHEN started THEN a stopped no-op watchdog is returned', () => {
   const timers = fakeTimers();
+  const sink = noticeSink();
   const optOut = startMainHangWatchdog({ buffer: createHeartbeatBuffer(), logFile: 'x', Worker: fakeWorkerClass().FakeWorker,
-    log: { warn() {} }, env: { SWITCHBOARD_MAIN_HANG_WATCHDOG: '0' }, ...timers });
+    env: { SWITCHBOARD_MAIN_HANG_WATCHDOG: '0' }, appendFile: sink.appendFile, ...timers });
   assert.equal(optOut.running, false);
-  const noBuffer = startMainHangWatchdog({ buffer: null, logFile: 'x', Worker: fakeWorkerClass().FakeWorker, log: { warn() {} }, env: {}, ...timers });
+  const noBuffer = startMainHangWatchdog({ buffer: null, logFile: 'x', Worker: fakeWorkerClass().FakeWorker, env: {}, appendFile: sink.appendFile, ...timers });
   assert.equal(noBuffer.running, false);
-  const warnings = [];
+  assert.deepEqual(sink.notices, []);
   const throwing = startMainHangWatchdog({ buffer: createHeartbeatBuffer(), logFile: 'x',
-    Worker: class { constructor() { throw new Error('no workers here'); } }, log: { warn: line => warnings.push(String(line)) }, env: {}, ...timers });
+    Worker: class { constructor() { throw new Error('no workers here'); } }, env: {}, appendFile: sink.appendFile, ...timers });
   assert.equal(throwing.running, false);
   assert.equal(timers.timers.length, 0, 'no heartbeat is armed when the watchdog is off');
   assert.doesNotThrow(() => { optOut.stop(); noBuffer.stop(); throwing.stop(); });
-  assert.ok(warnings.some(line => line.includes('no workers here')));
+  assert.equal(sink.notices.length, 1);
+  assert.match(sink.notices[0][1], / watchdog-unavailable error="no workers here"\n$/);
+});
+
+test('GIVEN a writer between its two sequence bumps WHEN the reader runs THEN it reports (changing), never a torn activity', () => {
+  const buffer = createHeartbeatBuffer();
+  const midWrite = [];
+  const recorder = createActivityRecorder(buffer, { wallNow: () => { midWrite.push(readHeartbeat(buffer)); return 1; } });
+  recorder.run('ipc first', () => {});
+  assert.equal(midWrite.length, 1, 'wallNow runs inside the sequence-locked write');
+  assert.equal(midWrite[0].activity, '(changing)');
+  assert.equal(midWrite[0].last, '(changing)');
+  const after = readHeartbeat(buffer);
+  assert.equal(after.activity, '');
+  assert.equal(after.last, 'ipc first');
+});
+
+test('GIVEN a stall open WHEN the watchdog itself is paused and main beats again THEN the stall ends at the pause and the sleep is not counted', () => {
+  const time = clock(Date.UTC(2026, 10, 28, 22, 53, 0));
+  const buffer = createHeartbeatBuffer();
+  const recorder = createActivityRecorder(buffer, { wallNow: time.wallNow });
+  const { detector, lines } = detectorWith(time, buffer);
+  recorder.beat();
+  detector.check();
+  for (let i = 0; i < 6; i++) { time.advance(500); detector.check(); }
+  assert.equal(lines.length, 1);
+  time.advance(60_000);
+  recorder.beat();
+  detector.check();
+  assert.deepEqual(lines.slice(1), [
+    '2026-11-28T22:53:03.000Z stall-end durationMs=3000 since=2026-11-28T22:53:00.000Z activity="" endedBy=watchdog-paused',
+    '2026-11-28T22:54:03.000Z watchdog-paused gapMs=60000',
+  ]);
+  for (let i = 0; i < 10; i++) { time.advance(500); recorder.beat(); detector.check(); }
+  assert.equal(lines.length, 3);
+});
+
+test('GIVEN a stall open WHEN the watchdog is paused and main is still stalled after THEN a new stall starts after the threshold, counted from the pause', () => {
+  const time = clock();
+  const buffer = createHeartbeatBuffer();
+  const recorder = createActivityRecorder(buffer, { wallNow: time.wallNow });
+  const { detector, lines } = detectorWith(time, buffer);
+  recorder.beat();
+  detector.check();
+  for (let i = 0; i < 6; i++) { time.advance(500); detector.check(); }
+  time.advance(60_000);
+  detector.check();
+  assert.deepEqual(lines.slice(1).map(line => line.split(' ')[1]), ['stall-end', 'watchdog-paused']);
+  for (let i = 0; i < 4; i++) { time.advance(500); detector.check(); }
+  assert.equal(lines.length, 3, 'not stale for 2 s since the pause yet');
+  time.advance(500);
+  detector.check();
+  assert.equal(lines.length, 4);
+  assert.match(lines[3], / stall-start stalledMs=2500 /);
 });
 
 function waitFor(predicate, timeoutMs, label) {
@@ -297,9 +370,7 @@ test('GIVEN the real worker entry WHEN main stops beating then resumes THEN the 
   const logFile = path.join(dir, 'main-hang.log');
   const buffer = createHeartbeatBuffer();
   const recorder = createActivityRecorder(buffer);
-  const messages = [];
   const worker = new Worker(WORKER_PATH, { workerData: { buffer, logFile, thresholdMs: 150, checkMs: 25 } });
-  worker.on('message', message => messages.push(message));
   t.after(async () => { await worker.terminate(); fs.rmSync(dir, { recursive: true, force: true }); });
   recorder.beat();
   recorder.enter('clipboard.readText');
@@ -310,6 +381,20 @@ test('GIVEN the real worker entry WHEN main stops beating then resumes THEN the 
   recorder.beat();
   await waitFor(() => read().includes('stall-end'), 5000, 'stall-end');
   assert.match(read(), /stall-end durationMs=\d+ since=\S+ activity="clipboard\.readText"\n$/);
-  await waitFor(() => messages.length >= 2, 5000, 'messages to main');
-  assert.ok(messages.every(message => typeof message.line === 'string'));
 });
+
+const LIFECYCLE = path.join(__dirname, 'fixtures', 'main-hang-watchdog-lifecycle.cjs');
+
+for (const mode of ['idle', 'stop']) {
+  test(`GIVEN the production starter with a real worker WHEN the process has nothing else to do (${mode}) THEN it exits by itself, promptly`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-lifecycle-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const started = Date.now();
+    const result = spawnSync(process.execPath, [LIFECYCLE, mode, path.join(dir, 'main-hang.log')], { timeout: 10_000, encoding: 'utf8' });
+    const elapsed = Date.now() - started;
+    assert.equal(result.error, undefined, `the child was killed after ${elapsed} ms: the watchdog held the event loop`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /running=true/);
+    assert.ok(elapsed < 8000, `exit took ${elapsed} ms`);
+  });
+}

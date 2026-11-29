@@ -122,11 +122,13 @@ starts with the ISO time it was written:
   real stall by up to 0.75 s (one heartbeat plus one check).
 - `watchdog-paused gapMs=…`: the watchdog itself did not run, so the whole
   process (or the machine, during sleep) was frozen, not main alone. No
-  stall is reported for that gap.
+  stall is reported for that gap. A stall already open ends at the pause,
+  with a `stall-end … endedBy=watchdog-paused` line written just before it.
+- `watchdog-unavailable`, `watchdog-error`, `watchdog-exited`: the watchdog
+  could not start or stopped early; stalls after it are not recorded.
 
-The same lines reach `main.log` with a `[hang]` prefix once main runs again,
-so a hang that ends with the app killed is only in `main-hang.log`. The file
-is renamed to `main-hang.old.log` past 1 MiB.
+These lines are only in `main-hang.log`, never in `main.log`. The file is
+renamed to `main-hang.old.log` past 1 MiB.
 
 ### Renderer long frames
 

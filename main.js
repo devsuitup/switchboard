@@ -1,4 +1,10 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen, session, shell } = require('electron');
+const { createHeartbeatBuffer, createActivityRecorder, startMainHangWatchdog } = require('./src/main/app/main-hang-watchdog');
+const { instrumentIpcMain } = require('./src/main/app/ipc-activity');
+const mainHeartbeat = createHeartbeatBuffer();
+const mainActivity = createActivityRecorder(mainHeartbeat);
+instrumentIpcMain(ipcMain, mainActivity);
+let mainHangWatchdog;
 const { Worker } = require('worker_threads');
 const { performance } = require('node:perf_hooks');
 const { createMainLoopMonitor } = require('./src/main/app/main-loop-monitor');
@@ -38,13 +44,7 @@ log.transports.console.level = app.isPackaged ? 'info' : 'debug';
 const LOG_DEBUG_ON = log.transports.file.level === 'debug' || log.transports.console.level === 'debug';
 const { createPowerLog } = require('./src/main/app/power-log');
 let powerLog;
-const { createHeartbeatBuffer, createActivityRecorder, startMainHangWatchdog } = require('./src/main/app/main-hang-watchdog');
-const { instrumentIpcMain } = require('./src/main/app/ipc-activity');
 const { registerClipboardIpc } = require('./src/main/app/clipboard-ipc');
-const mainHeartbeat = createHeartbeatBuffer();
-const mainActivity = createActivityRecorder(mainHeartbeat);
-instrumentIpcMain(ipcMain, mainActivity);
-let mainHangWatchdog;
 
 // Opt-in activity trace — see docs/activity-trace.md.
 const activityTrace = require('./src/main/shared/activity-trace');
@@ -4612,7 +4612,7 @@ if (!app.isPackaged) {
   });
 
   app.whenReady().then(async () => {
-    mainHangWatchdog = startMainHangWatchdog({ buffer: mainHeartbeat, recorder: mainActivity, logFile: hangLogFile(), Worker, log });
+    mainHangWatchdog = startMainHangWatchdog({ buffer: mainHeartbeat, recorder: mainActivity, logFile: path.join(app.getPath('logs'), 'main-hang.log'), Worker });
     if (process.platform === 'win32') void configureWindowsJobHelper(message => log.warn(message), readWindowsDaemonPids).start();
     await legacySearchCleanup;
     // Content Security Policy — restrict what the renderer can load or execute.
@@ -4892,10 +4892,6 @@ function exitOnce() {
   if (exitRequested || !shutdownComplete) return;
   exitRequested = true;
   app.exit();
-}
-function hangLogFile() {
-  try { return path.join(path.dirname(log.transports.file.getFile().path), 'main-hang.log'); }
-  catch { return path.join(app.getPath('logs'), 'main-hang.log'); }
 }
 let nonDatabaseResourcesStopped = false;
 let taskRecordsStopped;
