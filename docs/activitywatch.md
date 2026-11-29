@@ -37,10 +37,10 @@ focus, and there has been input in the last 3 minutes. It stops while Settings,
 Agent Files, Stats, the Agents view or a transcript viewer replaces the terminals.
 
 **What ran** counts every Claude or Codex session Switchboard opens in a
-terminal on this machine, while that terminal runs, and every scheduled run
-(named `Scheduled: <schedule name>`), whether or not you looked at it.
-A background scheduled run is counted from its launch until Switchboard has
-finished following and cleaning up its job, so it can last longer than the job.
+terminal on this machine, while that terminal runs, and the scheduled runs
+Switchboard starts (named `Scheduled: <schedule name>`), while it launches, runs
+and supervises them, whether or not you looked at it. A background scheduled
+run can be counted before its job starts and after it ends.
 Other background jobs are counted only while open in a terminal.
 Each running session is written when it starts, every minute, and when it ends,
 so a crash loses at most its last minute. Plain terminals and panel shells are

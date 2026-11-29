@@ -191,8 +191,8 @@ The **What is sent** explanation expands when selected. It names the two
 buckets: your attention, which stops while Settings, Agent Files, Stats, the
 Agents view or another full-page view replaces the terminals; and what ran,
 every Claude or Codex session Switchboard opens in a terminal on this machine
-and every scheduled run, without remote sessions or background jobs not open
-in a terminal. See [ActivityWatch](activitywatch.md#two-buckets).
+and the scheduled runs it starts, without remote sessions or other background
+jobs not open in a terminal. See [ActivityWatch](activitywatch.md#two-buckets).
 
 ### Archived
 
