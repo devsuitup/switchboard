@@ -45,7 +45,14 @@ function renderPlain(text) {
 }
 
 function freeMarkers(heading) {
-  const used = heading + decodeEntities(heading);
+  let outside = '';
+  let from = 0;
+  for (const span of codeSpans(heading)) {
+    outside += heading.slice(from, span.start);
+    from = span.end;
+  }
+  outside += heading.slice(from);
+  const used = heading + decodeEntities(heading) + renderPlain(outside);
   const found = [];
   for (let c = 0xe000; c <= 0xf8ff && found.length < 2; c++) {
     if (!used.includes(String.fromCharCode(c))) found.push(String.fromCharCode(c));
