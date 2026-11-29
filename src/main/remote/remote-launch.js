@@ -178,5 +178,4 @@ module.exports = {
   NO_DIR_EXIT_CODE,
   NO_TMUX_EXIT_CODE,
   NO_CLAUDE_EXIT_CODE,
-  PERMISSION_MODES,
-};
+  };

@@ -137,4 +137,4 @@ function createViewerWatchRegistry(deps) {
   return { watch, unwatch, closeAll, size: () => entries.size, refs: (p) => (entries.get(p) || { refs: 0 }).refs };
 }
 
-module.exports = { watchFileForViewer, createViewerWatchRegistry, sameFileName, watchTargets, DEFAULT_DEBOUNCE_MS };
+module.exports = { watchFileForViewer, createViewerWatchRegistry, sameFileName, watchTargets };

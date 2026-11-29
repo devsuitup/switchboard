@@ -26,4 +26,4 @@ function normalizeTaskEvidence(raw) {
     inFlightKinds: (flight?.kinds || []).map(kind => ({ kind, label: IN_FLIGHT_LABELS.get(kind) || `Unknown activity (${kind.length > 40 ? kind.slice(0, 40) + '…' : kind})`, known: IN_FLIGHT_KINDS.has(kind) })), terminal };
 }
 
-module.exports = { normalizeTaskEvidence, TASK_KINDS, IN_FLIGHT_KINDS };
+module.exports = { normalizeTaskEvidence, IN_FLIGHT_KINDS };

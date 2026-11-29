@@ -541,7 +541,6 @@ module.exports = {
   parseInventory,
   parseSessions,
   splitListOutput,
-  transcriptSessionIds,
   LIST_COMMAND,
   PROBE_COMMAND,
   parseProbe,
@@ -553,5 +552,4 @@ module.exports = {
   SESSIONS_MARKER,
   MAX_SESSION_DESCRIPTORS,
   MAX_SESSION_DESCRIPTOR_BYTES,
-  MAX_RANGE_FETCH_BYTES,
-};
+  };

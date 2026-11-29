@@ -140,4 +140,4 @@ function createLastKnownProjectsStore({ dir, appVersion, log = console, maxBytes
   return { load, remember, flush, filename };
 }
 
-module.exports = { createLastKnownProjectsStore, FORMAT_VERSION, MAX_BYTES, WRITE_DELAY_MS };
+module.exports = { createLastKnownProjectsStore, FORMAT_VERSION, MAX_BYTES };

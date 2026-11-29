@@ -207,4 +207,4 @@ function compareTouch(a, b) {
     || a.path.localeCompare(b.path) || a.tool.localeCompare(b.tool);
 }
 
-module.exports = { createTouchedFilesCache, timestampOf };
+module.exports = { createTouchedFilesCache };

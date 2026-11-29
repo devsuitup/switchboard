@@ -217,8 +217,6 @@ function createRemoteWatcher(opts = {}) {
 module.exports = {
   createRemoteWatcher,
   parseWatchLine,
-  buildWatchCommand,
   buildSshArgs,
   NO_INOTIFYWAIT_MARKER,
-  NO_INOTIFYWAIT_EXIT_CODE,
-};
+  };

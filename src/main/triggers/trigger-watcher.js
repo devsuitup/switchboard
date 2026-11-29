@@ -2409,4 +2409,4 @@ function start(ctx) {
   };
 }
 
-module.exports = { deliverSingle, start, getTriggersDir, getQuietMs, describeBusyComposer, weakestSubmitted, SUBMITTED_RANK, normalizeCwd, submitWithVerify, waitForCliIdleAfter, waitForBusyFall, transcriptOwnEntryAt, transcriptShowsTurnOver, isCompactCommand, REASON_REMOTE_NO_FRESH_PULL, REASON_REMOTE_SHELL };
+module.exports = { deliverSingle, start, getTriggersDir, getQuietMs, describeBusyComposer, weakestSubmitted, SUBMITTED_RANK, normalizeCwd, submitWithVerify, waitForCliIdleAfter, waitForBusyFall, transcriptOwnEntryAt, transcriptShowsTurnOver, isCompactCommand };

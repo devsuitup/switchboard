@@ -248,4 +248,4 @@ async function syncMirror({ alias, transport, projectsDir, manifestPath, log }) 
   };
 }
 
-module.exports = { syncMirror, readManifest, writeManifest, MAX_CYCLE_FILES, MAX_CYCLE_BYTES, MAX_FILE_BYTES };
+module.exports = { syncMirror, readManifest, writeManifest, MAX_CYCLE_FILES, MAX_CYCLE_BYTES };
