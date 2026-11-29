@@ -87,7 +87,6 @@ identity, bounded transcript matching and re-key invariants.
 - **Orphan subagents** (parent absent from the project's sessions) render in `.sidebar-orphan-subagents`, **collapsed by default**, persisted in `localStorage['orphanExpanded:' + projectStateKey(project)]` (path for a local project, `folderId(projectPath, remoteAlias)` for a remote one); forced open during a search.
 - **A subagent never owns a PTY**: `activePtyIds.has(<subagent id>)` is structurally false, and `updateRunningIndicators` (`public/app.js`) skips `dataset.subagent` items.
 - **Row DOM ids equal `subagentDomId(parent, agentId)` by construction** (`'si-' + 'sub:'+parent+':'+agentId`) for local, mirrored and legacy rows. `subagentDomId()` is a local copy of `subagentSessionId()` because `read-session-file.js` is main-only.
-- **The type label reads `session.subagentType` unconditionally** in `buildSubagentItem()` (no `remoteAlias` branch); `readSubagentMeta()` fills it identically for local and mirrored files and `buildProjectsFromCache()` projects `subagentType: row.subagentType || null`. A remote row showing `sub` means its `.meta.json` sidecar has not mirrored yet ([session-cache.md](session-cache.md), "Remote hosts — meta.json sidecars"); it fills in once the sidecar arrives and the transcript is re-reported dirty. Pinned by the first test of `test/dom-sidebar-remote-subagent-attribution.test.js`.
 
 ## Workflow agent transcripts (#875)
 
@@ -473,6 +472,10 @@ launches Electron or a CLI session.
 
 A subagent write reaches the renderer on its parent's existing channel,
 discriminated by `kind`, never as a second IPC event.
+
+Remote and local subagent rows share one type label:
+
+- **The type label reads `session.subagentType` unconditionally** in `buildSubagentItem()` (no `remoteAlias` branch); `readSubagentMeta()` fills it identically for local and mirrored files and `buildProjectsFromCache()` projects `subagentType: row.subagentType || null`. A remote row showing `sub` means its `.meta.json` sidecar has not mirrored yet ([session-cache.md](session-cache.md), "Remote hosts — meta.json sidecars"); it fills in once the sidecar arrives and the transcript is re-reported dirty. Pinned by the first test of `test/dom-sidebar-remote-subagent-attribution.test.js`.
 
 `subagentParentFromParts(parts)` takes a split path (`[folder, ...rest]`, the
 shape of a `fs.watch` filename or a mirror's rel path) and returns
@@ -886,7 +889,7 @@ Order is unchanged; only membership is. `appendSubagentRows` splits workflow
 children first; each workflow has its own preview.
 
 The toggle builds the rest in place, removes itself, and records the list in the
-`expandedSubagentRest` set (`p:<parentSessionId>`, `o:<projectStateKey>`); the
+`expandedSubagentRest` `localStorage` set (`p:<parentSessionId>`, `o:<projectStateKey>`); the
 next render reads it *before* splitting, so the expansion survives morphdom —
 like `expandedSubagents` and `orphanExpanded:<projectStateKey>`, including the
 one-shot GC (`_gcExpandedSubagentsOnce`) dropping `p:` entries whose group left
