@@ -192,9 +192,11 @@ test('GIVEN a sha git cannot resolve to one commit WHEN resolving THEN it is unk
     const fixedDate = '1700000000 +0000';
     const env = { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_AUTHOR_DATE: fixedDate,
       GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@example.com', GIT_COMMITTER_DATE: fixedDate };
-    const colliding = [19170, 22379].map(n => execFileSync('git', ['commit-tree', emptyTree],
-      { cwd: repo, env, input: 'collision ' + n + '\n', encoding: 'utf8' }).trim());
+    const commitTree = (input, ...parents) => execFileSync('git', ['-c', 'i18n.commitEncoding=UTF-8', 'commit-tree',
+      emptyTree, ...parents.flatMap(parent => ['-p', parent])], { cwd: repo, env, input, encoding: 'utf8' }).trim();
+    const colliding = [19170, 22379].map(n => commitTree('collision ' + n + '\n'));
     assert.deepEqual(colliding, ['585bc065a4f9004617843a4d6194a7313862db7c', '585bc06e5e7e1b1922cd01af449e2c640335d3b9']);
+    git('update-ref', 'HEAD', commitTree('join\n', ...colliding));
     const runGit = args => git(...args);
     assert.equal(resolveStampCommit(runGit, '585bc06'), null);
     assert.equal(resolveStampCommit(runGit, colliding[0]), colliding[0]);
