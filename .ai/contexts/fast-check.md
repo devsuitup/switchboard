@@ -106,8 +106,9 @@ matches no tracked file`). Uncommitted code changes are outside the commit count
 
 A stamp is `unknown sha` unless it resolves to exactly one commit that is an
 ancestor of `HEAD` (`git merge-base --is-ancestor`). An unmatched or ambiguous
-prefix, a SHA naming a non-commit object, and a commit on a diverged branch all
-rank as `unknown sha`.
+prefix, a SHA naming an object that does not peel to a commit (a tree or a blob),
+and a commit on a diverged branch all rank as `unknown sha`; an annotated tag
+that points at an ancestor commit resolves to that commit.
 
 Unstamped docs and `unknown sha` docs rank first, labelled `unstamped` and
 `unknown sha`, with an unknown count rather than zero. Remaining docs sort by

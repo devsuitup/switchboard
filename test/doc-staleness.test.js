@@ -187,20 +187,21 @@ test('GIVEN a sha git cannot resolve to one commit WHEN resolving THEN it is unk
   assert.throws(() => resolveStampCommit(failing(128, 'fatal: not a git repository'), 'abcd'), /git failed/);
   assert.throws(() => resolveStampCommit(failing(null, ''), 'abcd'), /git failed/);
   withRepo(() => {
-    write('a.txt', 'one');
-    commit('one');
-    const tree = git('rev-parse', 'HEAD^{tree}');
-    const shas = [];
-    let prefix;
-    for (let i = 0; i < 400 && !prefix; i++) {
-      shas.push(git('commit-tree', tree, '-m', 'm' + i));
-      const seen = shas.slice(0, -1).find(sha => sha.slice(0, 3) === shas[shas.length - 1].slice(0, 3));
-      if (seen) prefix = seen.slice(0, 3);
-    }
-    assert.ok(prefix, 'a 3-character collision must appear within 400 commits');
+    const emptyTree = execFileSync('git', ['hash-object', '-t', 'tree', '-w', '--stdin'],
+      { cwd: repo, input: '', encoding: 'utf8' }).trim();
+    const fixedDate = '1700000000 +0000';
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'A', GIT_AUTHOR_EMAIL: 'a@example.com', GIT_AUTHOR_DATE: fixedDate,
+      GIT_COMMITTER_NAME: 'A', GIT_COMMITTER_EMAIL: 'a@example.com', GIT_COMMITTER_DATE: fixedDate };
+    const colliding = [19170, 22379].map(n => execFileSync('git', ['commit-tree', emptyTree],
+      { cwd: repo, env, input: 'collision ' + n + '\n', encoding: 'utf8' }).trim());
+    assert.deepEqual(colliding, ['585bc065a4f9004617843a4d6194a7313862db7c', '585bc06e5e7e1b1922cd01af449e2c640335d3b9']);
     const runGit = args => git(...args);
-    assert.equal(resolveStampCommit(runGit, prefix), null);
-    assert.equal(resolveStampCommit(runGit, shas[0]), shas[0]);
+    assert.equal(resolveStampCommit(runGit, '585bc06'), null);
+    assert.equal(resolveStampCommit(runGit, colliding[0]), colliding[0]);
+    write('src/a.js', 'base');
+    write('docs/ambiguous.md', doc(['src/a.js'], '585bc06 2026-11-29'));
+    commit('ambiguous stamp');
+    assert.equal(report()['docs/ambiguous.md'].status, 'unknown sha');
   });
 });
 
