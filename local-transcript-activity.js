@@ -231,4 +231,4 @@ function createLocalTranscriptTracker(opts = {}) {
   return { record, dispose, stats };
 }
 
-module.exports = { createLocalTranscriptTracker, sessionIdFromWatchParts, SESSION_ID_RE };
+module.exports = { createLocalTranscriptTracker, sessionIdFromWatchParts };

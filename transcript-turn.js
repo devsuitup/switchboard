@@ -252,4 +252,4 @@ function createTranscriptTurnReader({ tailBytes = DEFAULT_TAIL_BYTES } = {}) {
   };
 }
 
-module.exports = { classifyTranscriptTail, createTranscriptTurnReader, promptMatches, CLOSED_STOP_REASONS };
+module.exports = { classifyTranscriptTail, createTranscriptTurnReader, promptMatches };

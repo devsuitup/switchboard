@@ -689,4 +689,4 @@ async function refreshRemoteHeadTurns(ctx, hostAlias) {
   if (rows.length) await ctx.readBatch(rows);
 }
 
-module.exports = { createRemoteIndexer, refreshRemoteHeadTurns, PROBE_INTERVAL_MS, PROBE_RETRY_MS, backoffDelayMs, buildPlaceholderSession, placeholderTitle, sanitizeWaitingFor };
+module.exports = { createRemoteIndexer, refreshRemoteHeadTurns, PROBE_INTERVAL_MS, PROBE_RETRY_MS, backoffDelayMs, sanitizeWaitingFor };

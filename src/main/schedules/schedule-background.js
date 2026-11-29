@@ -358,4 +358,4 @@ function resumeBackgroundRuns(deps, claim) {
   return lifetimes;
 }
 
-module.exports = { launchBackgroundSchedule, resumeBackgroundRuns, discoverBackgroundRuns, backgroundRefusal, BACKGROUND_RUN_LIMIT_MS, LAUNCH_TIMEOUT_MS };
+module.exports = { launchBackgroundSchedule, resumeBackgroundRuns, backgroundRefusal };

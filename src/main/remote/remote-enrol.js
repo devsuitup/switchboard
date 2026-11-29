@@ -92,4 +92,4 @@ async function handleEnrolRequest(payload, deps) {
   }
 }
 
-module.exports = { buildChecklist, handleEnrolRequest, UNKNOWN_AUTH_TEXT, LOGIN_COMMAND };
+module.exports = { buildChecklist, handleEnrolRequest, UNKNOWN_AUTH_TEXT };

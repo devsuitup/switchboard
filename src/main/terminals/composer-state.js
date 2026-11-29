@@ -375,4 +375,4 @@ function noteUserInput(state, data, now) {
   return finish();
 }
 
-module.exports = { createComposerState, noteUserInput, isComposerEmpty, MAX_PARTIAL };
+module.exports = { createComposerState, noteUserInput, isComposerEmpty };
