@@ -140,6 +140,10 @@ test('prototype-named literals stay byte-identical with a nonempty move map', ()
 
 for (const [kind, input] of [
   ['regex', String.raw`const re = /require\('\.\/a'\)/;`],
+  ['regex single-double quote class', String.raw`const re = /require\(['"]\.\/a['"]\)/;`],
+  ['regex double-single quote class', String.raw`const re = /require\(["']\.\/a["']\)/;`],
+  ['regex hex single quote', String.raw`const re = /require\(\x27\.\/a\x27\)/;`],
+  ['regex hex double quote', String.raw`const re = /require\(\x22\.\/a\x22\)/;`],
   ['template', "const text = `require('./a')`;"],
 ]) test(`${kind} source assertions warn without changing their text`, () => {
   const warnings = [];

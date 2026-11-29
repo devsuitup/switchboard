@@ -226,7 +226,10 @@ function rewrite(file, source, map, options = {}) {
       }
     };
     for (const { node } of tree) {
-      if (node.regex) warnSourceText(node, node.regex.pattern.replace(/\\([.\/()'"])/g, '$1'));
+      if (node.regex) {
+        warnSourceText(node, node.regex.pattern.replace(/\[(?:'"|"')\]|\\x(27|22)|\\([.\/()'"\\])/g,
+          (match, hex, escaped) => escaped ?? (hex === '22' ? '"' : "'")));
+      }
       if (node.type === 'TemplateElement') warnSourceText(node, node.value.cooked ?? node.value.raw);
       if (node.type !== 'Literal' || typeof node.value !== 'string' || handled.has(node)) continue;
       const value = node.value;
