@@ -42,7 +42,7 @@ test('task deadcode runs the locked knip and no gate task depends on it', () => 
   }
 });
 
-test('the deadcode CI job reports on Node 22 Linux without ever failing the workflow', () => {
+test('the deadcode CI job runs on Node 22 Linux and fails on any finding', () => {
   const { jobs } = yaml.load(read('.github/workflows/test.yml'));
   const job = jobs.deadcode;
   assert.ok(job, 'test.yml has a deadcode job');
@@ -55,9 +55,28 @@ test('the deadcode CI job reports on Node 22 Linux without ever failing the work
   assert.match(install.run, /--ignore-scripts/, 'knip needs no native rebuild');
   const report = job.steps.filter(step => knipCommand.test(step.run || ''));
   assert.equal(report.length, 1, 'one step runs knip');
-  assert.equal(report[0]['continue-on-error'], true, 'findings never fail the job');
-  assert.equal(report[0].shell, 'bash', 'bash runs with pipefail, so the step still shows knip\'s exit');
+  assert.equal(job['continue-on-error'], undefined, 'a finding fails the workflow');
+  for (const step of job.steps) assert.equal(step['continue-on-error'], undefined, step.name || step.uses);
+  assert.equal(report[0].shell, 'bash', 'bash runs with pipefail, so tee does not hide knip\'s exit');
   for (const [id, other] of Object.entries(jobs)) {
     assert.ok(![].concat(other.needs || []).includes('deadcode'), `${id} must not wait on deadcode`);
+  }
+});
+
+test('knip silences its false positives file by file, never by a global switch', () => {
+  const config = JSON.parse(read('knip.json'));
+  assert.equal(config.ignoreExportsUsedInFile, undefined, 'no global export switch');
+  assert.equal(config.includeEntryExports, undefined);
+  assert.equal(config.rules, undefined, 'no issue type turned off for the whole project');
+  assert.equal(config.exclude, undefined, 'no issue type excluded for the whole project');
+  assert.equal(config.include, undefined, 'no issue type selection for the whole project');
+  assert.equal(config.ignoreFiles, undefined);
+  for (const pattern of config.ignore) assert.ok(pattern === 'public/**', `only the renderer is ignored whole: ${pattern}`);
+  const entries = Object.entries(config.ignoreIssues || {});
+  assert.ok(entries.length > 0, 'the known false positives are declared');
+  for (const [file, types] of entries) {
+    assert.doesNotMatch(file, /[*?{}[\]!]/, `${file}: one file, no pattern`);
+    assert.ok(fs.statSync(path.join(root, file)).isFile(), `${file} exists`);
+    assert.deepEqual(types, ['exports'], `${file}: unused exports only`);
   }
 });

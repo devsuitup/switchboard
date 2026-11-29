@@ -28,5 +28,52 @@
     "css-tree",
     "app-builder-lib",
     "builder-util"
-  ]
+  ],
+  "ignoreIssues": {
+    "archived-projects.js": [
+      "exports"
+    ],
+    "jsonl-scan.js": [
+      "exports"
+    ],
+    "project-remap.js": [
+      "exports"
+    ],
+    "session-transitions.js": [
+      "exports"
+    ],
+    "worktree-delete.js": [
+      "exports"
+    ],
+    "src/main/changes/git-changes-file.js": [
+      "exports"
+    ],
+    "src/main/projects/project-delete-writer.js": [
+      "exports"
+    ],
+    "src/main/remote/remote-ssh-binary.js": [
+      "exports"
+    ],
+    "src/main/schedules/schedule-background.js": [
+      "exports"
+    ],
+    "src/main/schedules/schedule-delete-file.js": [
+      "exports"
+    ],
+    "src/main/schedules/schedule-ipc.js": [
+      "exports"
+    ],
+    "src/main/schedules/schedule-run-results.js": [
+      "exports"
+    ],
+    "src/main/session-index/read-counters.js": [
+      "exports"
+    ],
+    "src/main/triggers/trigger-name.js": [
+      "exports"
+    ],
+    "src/main/triggers/trigger-watcher.js": [
+      "exports"
+    ]
+  }
 }

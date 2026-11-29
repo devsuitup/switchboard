@@ -349,18 +349,21 @@ The rule is in [changelog.md](../../docs/changelog.md#documentation-in-the-same-
 Review still assesses the prose. Adding the label or editing the reason needs
 a rerun. Required-check settings and label creation remain separate actions.
 
-The `deadcode` job reports and never blocks (#1356, first step). It runs one
+The `deadcode` job blocks on any finding (#1356). It runs one
 cell, Node 22 on `ubuntu-latest`, installs locked dependencies with
 `npm ci --ignore-scripts` (knip needs no native rebuild and no Electron
 download), then runs the locked knip with `npx --no-install`, so the version
 is the one pinned in `package.json`. The markdown report goes to the log and to
 the job summary through `tee`. The step sets `shell: bash` for pipefail, so
-knip's non-zero exit still marks the step, and `continue-on-error: true`, so
-the job and the workflow stay green whatever knip finds. Nothing `needs` it and
-it is not a required check. Making it blocking is a later step of #1356, once
-the report is clean. `test/deadcode-report.test.js` checks the pin, the job's
-shape and that no gate task or job depends on it. What knip analyses and its
-known false positives are in
+knip's non-zero exit fails the step through `tee`; neither the step nor the
+job sets `continue-on-error`, so a finding fails the workflow. Nothing `needs`
+it. Whether it is a required status check is a repository ruleset setting, not
+part of the workflow. False positives are silenced in `knip.json` by
+`ignoreIssues`, one file per key with `["exports"]` only.
+`test/deadcode-report.test.js` checks the pin, the job's shape, the absence
+of `continue-on-error`, that every ignore names one existing file for unused
+exports only, and that no gate task or job depends on it. What knip analyses,
+its known false positives and how to add one are in
 [development.md](../../docs/development.md#dead-code-report).
 
 Linux runs the full Node suite with coverage. Every non-Linux runner runs
