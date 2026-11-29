@@ -107,7 +107,7 @@ non-colour cue for that state. The session count and time do not express it.
 
 | Concept | Where | Mark | Text |
 |---|---|---|---|
-| Changes file state | Changes panel (`.ai/contexts/changes-view.md:575`) | porcelain letter badge on `--control-surface`, coloured | state name in tooltip — letter kept so colour is not the only cue |
+| Changes file state | Changes panel (`.ai/contexts/changes-view.md:584`) | porcelain letter badge on `--control-surface`, coloured | state name in tooltip — letter kept so colour is not the only cue |
 | Diff waiting for an answer | tool bar Diff (`tool-bar.js:74-80`) | `data-badge="pending"` | `aria-description="Claude is waiting for your answer"` |
 | Sandbox | terminal header (`index.html:113`) | text chip `Sandbox` | ~900-character tooltip |
 | Archived row | sidebar (`style.css:1291-1292`) | row opacity 0.55 | none |
