@@ -209,15 +209,23 @@ PTY the call created; the close's own `stopSession` hit an id main did not know
 yet. A re-open waits while `panelSpawnsInFlight` holds the owner: a second
 `open-terminal` for the same id lands on main's *reattach* branch and would
 resurrect the shell being killed. Shell clicks in that window flip
-`panelReopenAfterSpawn`. When the initial `open-terminal` request fulfils, the
-closed-while-spawning branch issues the stop (`stopPanelShell`, whose
-`stopSession` is neither returned nor awaited, and main's `stop-session` does
-not wait for the exit) and then, with an odd count and the panel still showing
-that owner, re-opens at once; an even count leaves it closed. Recording each
-click as "open" would hand back a shell the user just closed. Nothing orders
-the re-open after the old PTY's exit. If `openTerminal` rejects, only the
-`finally` runs (in-flight flag cleared, re-key followed): no stop, no re-open
-whatever the parity, no refusal.
+`panelReopenAfterSpawn`. When the request fulfils and the shell was closed
+meanwhile, a successful answer (`ok`) stops the PTY it created
+(`stopPanelShell`, whose `stopSession` is neither returned nor awaited; main's
+`stop-session` does not wait for the exit), while a refusal (`ok: false`, a
+target-resolution refusal for instance) only destroys the renderer entry if one
+exists. Either way, with an odd count and the panel still showing that owner,
+it re-opens at once; an even count leaves it closed. Recording each click as
+"open" would hand back a shell the user just closed. Nothing orders the re-open
+after the old PTY's exit. If `openTerminal` rejects, only the `finally` runs:
+no stop, no re-open whatever the parity, no refusal.
+
+The `finally` clears the in-flight flag under `state.ownerSessionId`.
+`rekeyPanelTerminalState` moves the flag to the new id unconditionally but
+updates `state.ownerSessionId` only while the state is still registered. So
+after close, then re-key, then settle (fulfilled or rejected), the new id stays
+in `panelSpawnsInFlight`: later shell clicks for that session only flip
+`panelReopenAfterSpawn` and never open a shell (known limitation, #1384).
 
 Both settled-spawn branches are guarded on `panelTerminalOwnerId === owner`: a
 success *or* refusal landing after a switch must not resync the panel to its
