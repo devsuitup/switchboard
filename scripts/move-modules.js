@@ -92,7 +92,7 @@ function excerptOnly(join, tree) {
 function regexAtom(pattern, i) {
   if (pattern[i] !== '\\') return { text: pattern[i], quote: /['"]/.test(pattern[i]), end: i + 1 };
   const hex = pattern.slice(i + 1, i + 4);
-  if (/^x(27|22)$/i.test(hex)) return { text: "'", quote: true, end: i + 4 };
+  if (/^x(27|22)$/.test(hex)) return { text: "'", quote: true, end: i + 4 };
   const escaped = pattern[i + 1] ?? '';
   if (/['"]/.test(escaped)) return { text: "'", quote: true, end: i + 2 };
   if (/^[^\w]$/.test(escaped)) return { text: escaped, quote: false, end: i + 2 };

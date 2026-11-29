@@ -158,6 +158,8 @@ for (const [kind, input] of [
   ['class of quotes and path characters', String.raw`const re = /^[\x27.\/a\x27]$/u;`],
   ['class with a range', String.raw`const re = /^[a-z\x27.\/a\x27]$/u;`],
   ['negated class', String.raw`const re = /^[^\x27.\/a\x27]$/u;`],
+  ['uppercase X identity escape', String.raw`const re = /"\.\/a\X27/;`],
+  ['uppercase X inside a class', String.raw`const re = /[\X27]\.\/a"/;`],
 ]) test(`regex ${kind} is opaque and does not warn`, () => {
   const warnings = [];
   assert.equal(rewrite('test/assertions.test.js', input, map, { onWarning: w => warnings.push(w) }), input);
