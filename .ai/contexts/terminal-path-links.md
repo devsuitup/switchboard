@@ -7,8 +7,7 @@ covers:
 # Context: terminal-path-links
 
 **Purpose**: a path or bare filename printed in the terminal — prose, `git
-status`, a stack trace, `grep -n` — is a link that opens the side panel. Only
-what the panel has established it can open becomes a link.
+status`, a stack trace, `grep -n` — is a link that opens the side panel.
 
 ## Key files
 
@@ -50,12 +49,14 @@ Everything that exists still passes `isSensitivePath` before anything else, so
 a linked path survived the same checks; only the reason differs for a path
 both missing and credential-shaped.
 
-Regular-file-ness is load-bearing: a FIFO answers `stat`, then blocks `open`
-and `readFileSync` until a writer appears — on the main process, no IPC, no PTY
-pumped, no window response until killed. `read-file-for-panel` makes the same
-check itself: the two are separate resolutions of one string — the answer is
-cached 30 s and the user still has to click — so the name can become a FIFO in
-between, and only the reader's check protects its read.
+Regular-file-ness is load-bearing: a FIFO answers `stat`, then blocks an open
+until a writer appears. The sniff opens only after this check, and through
+`fs.promises.open`; the panel reader opens and reads synchronously
+(`readFileSync`), so a FIFO reaching it freezes the main process — no IPC, no
+PTY pumped, no window response until killed. `read-file-for-panel` therefore
+makes the same check itself: the two are separate resolutions of one string —
+the answer is cached 30 s and the user still has to click — so the name can
+become a FIFO in between, and only the reader's check protects its read.
 
 ### Relative paths resolve main-side, against the session's own cwd
 
@@ -78,7 +79,7 @@ Unified, side-by-side and plain all show the working-tree document, so the line
 means the same in each: `window.cmRevealLine` (`public/codemirror-setup.js`)
 takes a view or a merge view, whose editable side is `.b`, and clamps past the
 end. `ViewerPanel.revealLine(n)` does the same once the bundle loads, unless
-another file was opened meanwhile.
+`open()` (any file, the same one too) or `destroy()` ran meanwhile.
 
 A markdown file opens in source at the line, whatever the formatted
 preference, which is not written. A link with a line to the file already in the
@@ -91,21 +92,26 @@ click; the refusal shows above the Touched list.
 **Existence and openability are the filter, not a guess about what the writer
 meant.** A token with no separator is a candidate: `README.md` in prose links
 when that file is in the cwd. Extensionless names too (`Makefile`, `LICENSE`):
-a list of filename-shaped extensions would be exactly that guess; the cost is
-main-side only, under "The cache". Accepted consequence: "we should **plan**
-the work" links `plan` next to a file of that name.
+a list of filename-shaped extensions would be exactly that guess. Most prose
+candidates have no dot; admitting them costs main-side about 40 µs per dense
+hovered line, once per text while it is memoised — what including them rests
+on. Accepted consequence: "we should **plan** the work" links `plan` next to a
+file of that name.
 
 Two passes over the hovered logical line:
 
 1. **Bare** — `(?:[A-Za-z]:)?(?:SEG(?:[/\]SEG)*|(?:[/\]SEG)+)(?::\d+(?::\d+)?)?`,
-   with a lookbehind refusing a start inside a longer token. A candidate
-   followed by `://` is dropped, and every interior position of a URL follows a
-   path character, `:` or `/`, so `http`/`https` stays with `WebLinksAddon` and
-   `file://` with the existing `linkHandler`.
+   with a lookbehind refusing a start after a path character, `:`, `/` or `\`.
+   A candidate followed by `://` is dropped, and a URL's path parts follow `/`,
+   so the URL is left to `WebLinksAddon` (`http`/`https`) and the `linkHandler`
+   (`file://`). Not all of it: after a character outside that set, such as `?`
+   or `&`, a candidate starts — `https://example.test/?README.md` yields
+   `README.md`, which links if that file is openable.
 2. **Quoted** — the inner text of a `` ` ``, `"` or `'` span on one line, only
-   when it contains a space and has no surrounding whitespace: a quote is the only
-   delimiter that makes a space in a name unambiguous. Unquoted, `my file.txt`
-   matches `my`, which fails openability — half a name is not linked.
+   when it contains a space and has no surrounding whitespace: a quote is the
+   only delimiter that makes a space in a name unambiguous. Unquoted, `my file.txt`
+   gives two separate candidates, `my` and `file.txt`, and each links if a file
+   of that name is openable.
 
 No component over 255 characters, what a filename component can be. Trailing
 `.,;:!?)]}>'"` `` ` `` is stripped before `:line:col` is parsed: `see
@@ -120,21 +126,20 @@ apostrophes is refused and leaves the bare link inside standing.
 A line's unknown candidates go out in **one** call, however many words it has.
 `createTerminalPathResolver` memoises answers per `sessionId` + text, refusals
 included, and stores the in-flight promise: a second hover while the first is
-out adds nothing. A call that rejects or returns no array is a refusal
-(`unresolved`), memoised too. Entries live 30 s, the map holds 4096, and
-`forget(sessionId)` runs when a terminal is destroyed.
-
-In a 1000-line prose sweep (~3200 distinct candidates) over nine in ten have no
-dot: extensionless names cost about 40 µs per dense hovered line, once — what
-including them rests on.
+out adds nothing while the entry lasts. An entry lives 30 s from its insertion,
+pending or not, and the map holds 4096; an expired or evicted entry is asked
+again on the next hover. A call that rejects or returns no array is a refusal
+(`unresolved`), memoised too. `forget(sessionId)` runs when a terminal is
+destroyed.
 
 ### The memo evicts least-recently-used
 
 A `Map` sheds its oldest insertion, so a hit re-inserts its entry. Without
 that, once a sweep's distinct candidates pass 4096 reuse falls to zero in one
-step, and a log of near-unique tokens pays full price every pass. That sweep is
-near 80 % of the cap: the cliff is within reach of ordinary input, and
-re-insertion keeps the cap from being load-bearing.
+step, and a log of near-unique tokens pays full price every pass. A 1000-line
+prose sweep already carries about 3200 distinct candidates, near 80 % of the
+cap: the cliff is within reach of ordinary input, and re-insertion keeps the
+cap from being load-bearing.
 
 ## Bounds
 
@@ -145,10 +150,12 @@ re-insertion keeps the cap from being load-bearing.
   the 24th is not read.
 - `resolve-terminal-paths` reads bytes but returns none, at most 64 paths a call.
 - `resolveTerminalPaths` runs `resolveTerminalPathTarget` per path, async
-  through `fs.promises`, at most 8 in flight (at least 1), in the order asked;
-  it never holds the main process. On a network cwd (sshfs, NFS) a `stat` is
-  5-50 ms, so 64 paths cost about 8 round-trips, not a frozen process. No cwd
-  is treated as slow or skipped: there is no reliable local test for it.
+  through `fs.promises`, in the order asked; it never holds the main process.
+  Its concurrency is clamped to at least 1, not capped; this IPC call passes
+  none, so it takes the default of eight in flight per batch. On a network cwd
+  (sshfs, NFS) a `stat` is 5-50 ms, so 64 paths cost about 8 round-trips, not a
+  frozen process. No cwd is treated as slow or skipped: there is no reliable
+  local test for it.
 - `isSensitivePathAsync` walks the JS and the native realpath, as the sync guard
   does (`.ai/contexts/ipc-bridge.md`, "Sensitive-path candidates"), because they
   disagree on some paths; `fs.promises.realpath` is the native one alone.
