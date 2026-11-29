@@ -133,7 +133,7 @@ test('a PR number that only a Codex tool returned is searchable', { skip }, t =>
     { type: 'response_item', timestamp: '2026-11-20T10:00:04.000Z', payload: { type: 'custom_tool_call_output', call_id: 'c2', output: 'merged !777' } },
   ];
   fs.writeFileSync(file, lines.map(line => JSON.stringify(line)).join('\n') + '\n');
-  const row = require('../harnesses/codex').readSessionFile(file, 'codex/2026/11/20');
+  const row = require('../src/main/harnesses/codex').readSessionFile(file, 'codex/2026/11/20');
   assert.ok(row, 'the rollout parses');
   store.upsertSearchEntries([{ id: row.sessionId, type: 'session', folder: row.folder, title: row.summary, body: searchBody(row.textContent, row.refs) }]);
   for (const query of ['4242', 'o/r#4242', '!777']) assert.deepEqual(store.searchByType('session', query).map(r => r.id), [row.sessionId], query);

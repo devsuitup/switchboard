@@ -54,7 +54,7 @@ test('parser output requires a content version bump for Claude, bridge and Codex
   const canonicalFixture = path.join(root, path.basename(FIXTURE_PATH));
   fs.writeFileSync(canonicalFixture, fs.readFileSync(FIXTURE_PATH, 'utf8').replace(/\r\n/g, '\n'));
   const rows = [readSessionFile(canonicalFixture, 'folder', '/fixture'), ...merged.toUpsert,
-    require('../harnesses/codex').readSessionFile(codexFile, 'codex/2024/01/01')];
+    require('../src/main/harnesses/codex').readSessionFile(codexFile, 'codex/2024/01/01')];
   const normalize = value => {
     if (Array.isArray(value)) return value.map(normalize);
     if (!value || typeof value !== 'object') return value;

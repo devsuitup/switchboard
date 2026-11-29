@@ -43,8 +43,8 @@ for (const [name, isNew, exists, git, options, expected] of cases) {
       launchMode: null,
       isGitRepo: () => git, parseAddDirs: value => String(value || '').split(',').map(s => s.trim()).filter(Boolean),
       log: { info() {}, warn() {} },
-      getHarness: id => require('../harnesses').getHarness(id),
-      launchHarness: require('../harnesses').getHarness(), cachedRow: null, fs,
+      getHarness: id => require('../src/main/harnesses').getHarness(id),
+      launchHarness: require('../src/main/harnesses').getHarness(), cachedRow: null, fs,
     };
     vm.runInNewContext(source.slice(start, end) + '\nglobalThis.result = claudeArgs;', context, { filename });
     assert.deepEqual(Array.from(context.result), expected);
@@ -52,8 +52,8 @@ for (const [name, isNew, exists, git, options, expected] of cases) {
 }
 
 test('Claude pure argv builder exposes the characterized launch contract', () => {
-  assert.ok(fs.existsSync(path.join(__dirname, '../harnesses/claude.js')), 'Claude adapter must exist');
-  const { buildLaunchArgs } = require('../harnesses/claude');
+  assert.ok(fs.existsSync(path.join(__dirname, '../src/main/harnesses/claude.js')), 'Claude adapter must exist');
+  const { buildLaunchArgs } = require('../src/main/harnesses/claude');
   for (const [, isNew, exists, git, options, expected] of cases) {
     const startsFresh = isNew || (!options.forkFrom && !exists);
     const effective = { ...options, worktree: options.worktree && git };
@@ -61,7 +61,7 @@ test('Claude pure argv builder exposes the characterized launch contract', () =>
   }
 });
 
-const { buildLaunchArgs: claudeArgs } = require('../harnesses/claude');
+const { buildLaunchArgs: claudeArgs } = require('../src/main/harnesses/claude');
 const awkwardNames = ['smithy hardening', `it's "quoted"`, 'a\\', 'C:\\dir\\', '$HOME `id` $(id) %PATH% !x ^y', 'a&b|c>d<e (f)',
   '--dangerously-skip-permissions', 'cafe\u0301 \u{1F600}', '-n'];
 

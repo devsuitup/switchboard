@@ -175,7 +175,7 @@ for (const deleted of [false, true]) {
       }
     };
     h.write('claude-source');
-    const codex = require('../harnesses/codex');
+    const codex = require('../src/main/harnesses/codex');
     const folder = 'codex/2026/11/20';
     const dir = codex.folderPath(folder);
     fs.mkdirSync(dir, { recursive: true });
@@ -254,7 +254,7 @@ for (const fork of [false, true]) {
     const context = vm.createContext({ projectPath: h.repo, triggerPermit: null,
       sessionOptions: fork ? { forkFrom: 'source' } : {}, isNew: fork,
       sessionId: fork ? 'new-fork' : 'source', PROJECTS_DIR: h.projects,
-      getCachedSession: () => null, getHarness: require('../harnesses').getHarness,
+      getCachedSession: () => null, getHarness: require('../src/main/harnesses').getHarness,
       encodeProjectPath, resolveSessionRealCwd, fs });
     vm.runInContext(source.slice(start, end), context, { filename });
     assert.equal(vm.runInContext('spawnCwd', context), h.cwd);

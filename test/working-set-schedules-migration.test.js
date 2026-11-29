@@ -19,7 +19,7 @@ function writerStore(global) {
   const node = espree.parse(source, { ecmaVersion: 'latest', range: true }).body
     .find(entry => entry.type === 'FunctionDeclaration' && entry.id.name === 'targetUnits');
   const worker = vm.createContext({ db, commands: createWriterCommands(db), rawCommands: new Set(['setSetting']),
-    assertHarnessSettings: require('../harnesses').assertHarnessSettings });
+    assertHarnessSettings: require('../src/main/harnesses').assertHarnessSettings });
   vm.runInContext(source.slice(...node.range), worker, { filename: workerFile });
   const run = (name, args) => {
     worker.unitArgs = [name, args];

@@ -205,9 +205,8 @@ src/main/triggers/  The file-based trigger API and delivery context
 src/main/remote/   Remote inventory, mirror, watch, attach and stop
 src/main/integrations/mcp/  The IDE emulation MCP server
 src/main/app/      Window, menu, zoom, shutdown and changelog
-src/main/          Other contexts: bg-agents, browser, changes, cli, files,
+src/main/          Other contexts: bg-agents, browser, changes, cli, files, harnesses,
                    projects, session-index, shared, terminals, usage, viewer
-harnesses/         Claude and Codex CLI adapters
 remote-activity.js Remote activity state (still at root)
 e2e/               Playwright journeys
 resources/         Packaged runtime resources

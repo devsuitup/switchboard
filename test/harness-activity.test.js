@@ -7,8 +7,8 @@ const path = require('node:path');
 const { setupSidebarDom } = require('./dom-setup');
 const { loadAppFunctions } = require('./app-source');
 
-const codex = require('../harnesses/codex');
-const claude = require('../harnesses/claude');
+const codex = require('../src/main/harnesses/codex');
+const claude = require('../src/main/harnesses/claude');
 
 test('Codex titles: a spinner frame is busy, "Action Required" is attention, anything else is idle', () => {
   const table = [
@@ -39,7 +39,7 @@ test('OSC 9 notifications: Codex says approval or done, Claude keeps the rendere
   assert.equal(claude.classifyNotification('Claude Code wants to enter plan mode'), 'attention');
   assert.equal(claude.classifyNotification('Claude is waiting for your input'), 'idle');
   assert.equal(claude.classifyNotification('Task completed'), null);
-  const { assertHarness } = require('../harnesses/contract');
+  const { assertHarness } = require('../src/main/harnesses/contract');
   assert.throws(() => assertHarness({ ...claude, classifyNotification: undefined }), /classifyNotification/);
 });
 
@@ -77,7 +77,7 @@ test('a Codex title that asks for action raises attention once, through the noti
   const ptyProcess = { pid: 7, onData: fn => { handlers.data = fn; }, onExit: fn => { handlers.exit = fn; }, kill() {} };
   const session = { pty: ptyProcess, runtime: 'codex', exited: false, isPlainTerminal: false, outputBuffer: [], outputBufferSize: 0, projectPath: '/p' };
   const context = {
-    getHarness: require('../harnesses').getHarness, mainWindow: { isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } },
+    getHarness: require('../src/main/harnesses').getHarness, mainWindow: { isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } },
     log: { debug() {}, info() {}, warn() {}, error() {} }, LOG_DEBUG_ON: false, TRACE: { on: false }, trace() {}, codePoints: () => '',
     busyDecision: () => '', progressDecision: () => '', Date, setTimeout, clearTimeout, Buffer, activeSessions: new Map([['codex-tab', session]]),
     cliSessionState: { deliveryPtyStart: () => 'start' }, ptyGenerationCounter: 0, cancellationIn: () => false,

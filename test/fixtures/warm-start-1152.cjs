@@ -52,7 +52,7 @@ function scanFixture(t) {
   require('./isolated-codex-home.cjs')(t);
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'codex-scan-1152-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const folder = 'codex/2026/08/26', adapter = require('../../harnesses/codex');
+  const folder = 'codex/2026/08/26', adapter = require('../../src/main/harnesses/codex');
   const dir = adapter.folderPath(folder);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'rollout-example-' + ids[0] + '.jsonl');

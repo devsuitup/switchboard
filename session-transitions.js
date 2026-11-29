@@ -1135,7 +1135,7 @@ function resolvePendingLaunches(harness, candidatePaths) {
 }
 
 function sweepPendingLaunches() {
-  const { getHarness } = require('./harnesses');
+  const { getHarness } = require('./src/main/harnesses');
   const since = new Map();
   for (const [, session] of pendingLaunchSessions()) {
     const harness = getHarness(session.runtime);

@@ -300,7 +300,7 @@ The canonical name (`new.name.trim()`) travels `operation.name` → the broker's
 record → `permitView` (new mode only, frozen) → `open-terminal`, which reads it
 from the consumed permit alone and hands it to `buildLaunchArgs({ name })`.
 Renderer options, defaults and placeholder labels cannot supply it. Only
-`harnesses/claude.js` turns it into `--name <name>`, on a fresh launch; resume
+`src/main/harnesses/claude.js` turns it into `--name <name>`, on a fresh launch; resume
 and fork ignore it. The argv element is passed whole through the shell encoders
 (`quoteArgForShell`: POSIX single quotes, fish single quotes with doubled
 backslashes, nushell double-quoted strings with `\\` and `\"` escapes, PowerShell

@@ -8,8 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const codex = require('../harnesses/codex');
-const { getHarness } = require('../harnesses');
+const codex = require('../src/main/harnesses/codex');
+const { getHarness } = require('../src/main/harnesses');
 
 test('Codex selection leaves launch ownership and resume IDs intact',
   { skip: !require('./fixtures/conversation-store.cjs').supported && 'SQLite requires native binding or Node 22' }, async t => {

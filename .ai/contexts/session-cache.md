@@ -539,7 +539,7 @@ Issue #1255.
 | `src/main/session-index/session-refs.js` | ~95 | Search body refs (`collectRefs`, `mergeSearchBodyRefs`; see "Search" and ADR 0006). |
 | `session-continuations.js` | ~260 | Continuation ids, stamps and the continuation index (see "Continuation rows (#564)" and "Continuation index (#518B)"). |
 | `subagent-attribution.js` | ~45 | Which transcript path is a root, subagent or workflow agent (see [subagent-observability](subagent-observability.md)). |
-| `harnesses/` (`index.js`, `claude.js`, `codex.js`, `contract.js`) | | Per-CLI adapters: folder ownership, transcript paths and Codex rollout reading (see [cli-harnesses](cli-harnesses.md)). |
+| `src/main/harnesses/` (`index.js`, `claude.js`, `codex.js`, `contract.js`) | | Per-CLI adapters: folder ownership, transcript paths and Codex rollout reading (see [cli-harnesses](cli-harnesses.md)). |
 
 ## Public surface
 
@@ -4219,7 +4219,7 @@ disposable HOME/USERPROFILE with synthetic `.codex/sessions` rollouts and an
 unset CODEX_HOME, never the developer's history. No production default changes.
 
 A folder key with a harness prefix (`codex/2026/08/26`) belongs to a CLI whose
-store is not `~/.claude/projects`; `harnessForFolder` (`harnesses/index.js`)
+store is not `~/.claude/projects`; `harnessForFolder` (`src/main/harnesses/index.js`)
 picks the adapter. `refreshFolder` dispatches such a key to
 `refreshHarnessFolder(harness, folder)` before any continuation preparation:
 it resolves the directory with `harness.folderPath` (null for a malformed key,

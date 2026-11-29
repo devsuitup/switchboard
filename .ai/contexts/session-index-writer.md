@@ -289,7 +289,7 @@ session-index-writer-client.js follows the house Worker factory/event pattern.
 workers/session-index-writer.js opens the writable store inside its thread.
 The worker path uses path.join(__dirname,'workers',...). package.json `build.files`
 ships root *.js, `src/**/*` (the main-side `src/main/projects/*` writer modules),
-`harnesses/**` and workers/**/* and unpacks better-sqlite3 and node-pty through
+(the harness adapters under `src/main/harnesses/` included) and workers/**/* and unpacks better-sqlite3 and node-pty through
 the normal dependency packaging. No native rebuild is introduced.
 
 The optional `onSessionsChanged(ids, change)` observer runs after the write ACK

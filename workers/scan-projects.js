@@ -7,7 +7,7 @@ const { setRemappedProjectReader } = require('../encode-project-path');
 const { readSessionFile, enumerateSessionFiles, mergeBridgeGroups, subagentSessionId, isCanonicalWorkflowPath } = require('../read-session-file');
 const { classifyTranscriptPath } = require('../subagent-attribution');
 const { continuationMtime } = require('../session-continuations');
-const { prefixedHarnesses, readHarnessFolder, harnessFolderIndexMtimeMs } = require('../harnesses');
+const { prefixedHarnesses, readHarnessFolder, harnessFolderIndexMtimeMs } = require('../src/main/harnesses');
 const { enumerateReads, measureFolder } = require('../src/main/session-index/read-counters');
 const { fullIndexConfig, SESSION_CONTENT_INDEX_VERSION, observation, fullReadStamp, matchesFullRead, sourceRelativePath, safeRelativePath, deferStartupSources, readFailures, failureStamp, deterministicReadFailure } = require('../src/main/session-index/full-read-state');
 
