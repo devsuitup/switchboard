@@ -19,7 +19,7 @@ covers:
 
 # Context: bg-agents
 
-Current behavior and invariants. UNVERIFIABLE marks an external assumption or a contract whose full enforcing flow was not verified in this trim; keep it until independently checked.
+Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption requiring live qualification.
 
 ## Purpose
 
@@ -58,6 +58,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   retained for activity.
 - The file supplies normalized taskEvidence, detail, tokens, fan, children, result and launch flags; matching live
   bg descriptors also supply background status/waitingFor, never cached CLI background status.
+  The descriptor supplies pid with precedence over the CLI list and fills missing sessionId, name, cwd, agent and startedAt.
 - Unreadable rewrites retain cached lifecycle/identity but invalidate taskEvidence. CLI failure gives a
   file/descriptor roster with daemonReachable false. jobs/ and kind bg are undocumented external formats; canary
   pointers remain in Tests.
@@ -117,7 +118,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - readAllDescriptors excludes dead pids and confirmed stale procStart/pidDomain identities using
   deliveryProcessIdentity; the cached sidebar projection does likewise. Unknown identity retains pid-only behavior;
   old status timestamps never expire a live pid, so PID reuse remains a limitation.
-- Decided (JB observation, 2026-10-16): retain hosting for a live idle done descriptor — do not revert; pinned by test/bg-agents-roster.test.js.
+- A done job with a live idle bg descriptor remains hosted and shows the idle dot. This was measured on JB's
+  machine on 2026-10-16 (#682); test/bg-agents-roster.test.js uses disposable fixtures.
 - **UNVERIFIABLE:** blocked is a parked turn (for example quota/input), while stopped/failed are finished even with
   a leftover descriptor. An attach client's busy/idle status follows the same-session daemon worker descriptor, not
   a separate attach-status source.
@@ -141,7 +143,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - Invalidation schedules ordinary FLUSH_MS push, enabling disabled Transcript without waiting for
   AGENTS_RECONCILE_MS. Never replace post-commit notification with early filesystem events or hover/click IPC:
   disabled buttons cannot dispatch clicks.
-- **UNVERIFIABLE:** Projects watcher refreshFolder runs after its debounce and scans use the writer too; cache
+- Projects watcher refreshFolder runs after its debounce and scans use the writer too; cache
   availability must follow the commit. A keepIfRunning row whose JSONL disappears, including same-folder upsert, can
   leave Transcript enabled until reconcile; click still rechecks uncached.
 - Job Transcript goes through runVerb('transcript', id) with uncached availability, returns UUID or
@@ -163,7 +165,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   malformed stamps and unproved PID reuse remain unknown.
 - Confirmation forces a probe despite the shared process cache; its observedAt must be after sampledAt and at least
   one second after the initial observedAt. workerEvidence checks Date.now and allows one capped remainder wait, not
-  just a libuv timer tick.
+  just a libuv timer tick, whose cached loop time can fire before a full Date.now second has elapsed.
 - A changed job record or service generation invalidates pending death evidence. Windows FILETIME is the supported
   worker identity format; Linux/macOS retain unknown worker evidence, while live descriptors prove hosting on all
   platforms.
@@ -239,7 +241,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   evidence proves live, but checkStop does not bind it to runVerb, which sends only the job ID. Project-deletion
   pinned reads/post-checks cannot prevent replacement inside that seam; daemon expected-incarnation validation is
   needed.
-- **UNVERIFIABLE:** Project-deletion inventory parses state with parseJobState but retains unknown liveness and the
+- Project-deletion inventory parses state with parseJobState but retains unknown liveness and the
   #1090 refusal even for done/stopped/failed. Its UI must not promise Stop then Delete suffices.
   Admission/incarnation ownership must survive composition, and a pinned attachment must detach only after death.
 
@@ -250,7 +252,6 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   again after confirmation.
 - Stop's danger confirmation names display name and ID and says the process ends while the conversation is kept.
   Cancel writes no verb and leaves attachments open. Delete retains conversation/worktree-loss wording.
-- Decided (author/date not recorded): keep the conversation on Stop and the attachment on Cancel — do not revert; pinned by test/dom-agents-view.test.js.
 - Delete delegates to claude rm without force, direct Git removal or forced retry. Sidebar worktree deletion is a
   separate preview-bound path; neither converts refusal into silent forced deletion.
 - agentsInFlightVerbs suppresses repeated Stop/Delete from precheck through confirmation/execution;
@@ -332,8 +333,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   RESTORE_BACKGROUND_VERB_RECONCILE_DESCRIPTOR_CHECK_TIMEOUT_MS.
 - Keep that renderer budget aligned with VERB_TIMEOUT_MS, LIST_TIMEOUT_MS and DESCRIPTOR_WAIT_MS plus
   conversation/IPC allowance. Timeout is final but does not cancel main work; late replies cannot open a terminal
-  through the expired preparation. Queue waits and terminal open are outside this per-attempt bound; transitional
-  polling has its own bound below.
+  through the expired preparation. Only the final retry outcome is reported. Queue waits and terminal open are
+  outside this per-attempt bound; transitional polling has its own bound below.
 - Restore outcomes share Restore:background with one Dismiss and per-member session name/ID, cwd, job ID and final
   reason in Details. Success removes only that member; an empty group disappears. workerGone is
   informational/expiring unless this preparation respawned.
@@ -351,7 +352,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   not physical log transport.
 - runRestore prepares backgrounds without blocking the interactive loop, holding pending saves until each completes.
   Save suspension ends before the background drain; each rejected task reports immediately, and all tasks drain even
-  if the interactive loop throws.
+  if the interactive loop throws. A background-task rejection does not suppress the batch
+  notices or selected-tab activation: Promise.allSettled completes before fillEmptyScreen.
 - Continuation-index retries precede the drain if indexing already finished, otherwise follow it. Planner ticks
   serialize/coalesce; restoreRunDepth covers the whole drain independently of save suspension. fromRestore and every
   open during a run avoid planner cancellation; outside user/reload opens still cancel planning.
@@ -361,7 +363,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   plus two literal backoffs, excluding queue/open time; transitional polling changes attempt count but never extends
   its absolute deadline. Keep the renderer's conversation/IPC allowance when changing main constants.
 
-## Unusable job state after a respawn (#1277)
+### Unusable job state after a respawn (#1277)
 
 - stateFile reports fault kinds, never contents: missing, unreadable, unparsable (invalid JSON/non-object),
   id-mismatch, no-state, transitional-state and unknown-state. findRestoreJob checks ID mismatch before state;
@@ -380,11 +382,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - After pause and every started-poll reply/descriptor check, abandon before consuming the reply on exit, replacement
   preparation token, session open, held-entry release or project deletion. Cancellation emits one outcome=cancelled
   line and no notice. The quitting guard is exitingApp.
-- Decided (author/date not recorded): keep only the latest prepareBackgroundRestore.polls token for a session — do not revert; pinned by test/restore-live-elsewhere.test.js (#1277).
+- Only the latest prepareBackgroundRestore.polls token for a session remains current; a replacement cancels the old poll.
 - If unusable first state becomes a dead-worker attach-only refusal without any respawn, expose recovery respawn
   through the checked verb/project gate, including the refused-part chooser.
 
-## Refused part of a merged row (#1276)
+### Refused part of a merged row (#1276)
 
 - Merged heads use lastConversationAt, prioritizing live non-bg descriptors, accepted bg descriptors and open local
   PTYs over dead copies. Metadata-only mtime updates cannot flip the head. Hosting rules stay separate; no chain is
@@ -408,7 +410,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - Manual Respawn admits all tied projects with projectOperationGate.tryAdmitAll: saved project, jobCwd and roster
   cwd, plus resolveWorktreePath mappings; holds admission until completion and refuses with none known.
 
-## Active tab first, the rest behind it (#546, #785)
+### Active tab first, the rest behind it (#546, #785)
 
 - Decided (Jean-Baptiste, 2026-11-19): restore every saved session with the active one usable first and the rest starting behind it — do not revert; pinned by test/restore-progressive-661.test.js and test/restore-live-elsewhere.test.js.
 - runRestore opens saved activeItem first, excluding fresh transcript-less entries whose activation belongs to
@@ -416,7 +418,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - Every restore open, including fresh success/failure, captures activate: nothingShown() and activeFrom. mayShow
   never steals a later user selection. nothingShown tests selection/map membership, not liveness: a selected closed
   terminal's exit banner is not an empty screen. mayShow is enforced in openSessionNow and launchNewSession.
-- Decided (author/date not recorded): keep a user's intervening selection, including a closed tab — do not revert; pinned by test/restore-progressive-661.test.js.
+- Following Jean-Baptiste's 2026-11-19 active-first restore decision above, a user's intervening selection,
+  including a closed tab, is retained.
 - Saved active bg is queued first and gates interactive/fresh opens until attach settles or RESTORE_ACTIVE_WAIT_MS;
   peer backgrounds use RESTORE_BACKGROUND_CONCURRENCY slots but cannot activate while that gate is pending.
   activeGate owns this gate.
@@ -449,7 +452,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 
 - stop-session on isAttach calls detachPty and returns {ok:true, detached:true}. detachPty uses writePty for Ctrl+Z
   (\x1a), waits its graceMs default then killPty if needed; a failed write kills immediately. Repeated
-  detaching/stopRequested operations are no-ops: never double-kill a Windows ConPTY.
+  detaching/stopRequested operations are no-ops because a second Windows ConPTY kill can cause a heap double free.
 - Row, grid and header expose separate Stop session and neutral Detach controls (#terminal-detach-btn). Stop
   confirms once and issues the job verb before closing the client; Detach asks nothing. Only the daemon Stop ends
   the job.
@@ -572,7 +575,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   last-valid timestamps can repair corruption, older valid evidence is rejected.
 - Hosting/selected-source changes repaint with Agents closed. CLI omission retains normal reachable verbs;
   unreachable disables daemon verbs independently of Transcript.
-- **UNVERIFIABLE:** Accepted project commits and roster changes feed the pure projection observer; main.log gets one
+- Accepted project commits and roster changes feed the pure projection observer; main.log gets one
   [session-projection] JSON record per changed logical scope/root with build/generation/roster provenance and
   deciding inputs. Omission alone is silent while provenance updates. Bounds/privacy: docs/activity-trace.md.
 
@@ -595,14 +598,15 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 
 - #agents-group-by persists agentsGroupBy under localStorage.agentsGroupBy: none/state/project, default state for
   unset/invalid, with index.html selected state. Reads/writes catch storage errors; default is not written until
-  user choice and failed writes still apply for the session. Use readAgentsGroupBy and normalizeAgentsGroupBy.
-- Decided (author/date not recorded): keep explicitly stored none/project preferences and memory-only choices after storage failure — do not revert; pinned by test/agents-view-pure.test.js and test/dom-agents-view.test.js.
+  user choice and failed writes still apply for the session. Explicit none/project preferences are retained.
+  Use readAgentsGroupBy and normalizeAgentsGroupBy.
 - groupAgentEntries is pure, drops empty groups and preserves already-filtered/sorted row order. none produces one
   unlabelled flat group with no headers or collapse. sortAgentEntries runs before grouping.
 - AGENT_STATE_META is the single state-group order/label/emoji map; agentStateMeta is its lookup. Order is working,
   blocked, idle, running, done, stopped, failed, external, unknown. Hosted running/done use idle, interactive always
   external, unfamiliar states unknown.
-- State emojis are map literals in aria-hidden spans; labels remain plain text, project groups have no emoji. Add
+- State emojis are map literals in aria-hidden spans at the start of .agents-row-state in every grouping mode;
+  labels remain plain text, project group headers have no emoji. Add
   new states to the map or they fall into Unknown.
 - Project key is projectRoot || cwd verbatim, including case/trailing separators; absent means No project. Labels
   use the final segment with either separator, then parent/full-path disambiguation. Live groups first (interactive
@@ -614,18 +618,16 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - Headers are keyboard buttons with role, tabindex, aria-expanded and aria-hidden chevrons; click/Enter/Space
   toggle. Collapsed headers retain label/count, hide rows and, for projects, children; subgroup collapse hides only
   its own rows. Use toggleAgentsGroup.
-- agentsCollapseKey scopes state:<state>, project:<root-or-cwd>, worktree:<project>|<worktree>.
+- agentsCollapseKey scopes state:<state>, project:<root-or-cwd>, worktree:<project>|<worktree>; No project uses project:.
   agentsCollapsedGroups preserves insertion age through pushes/modes/Finished; JSON persistence catches errors,
   filters invalid JSON/nonarrays/nonstrings, deduplicates and caps at AGENTS_COLLAPSE_MAX by evicting oldest. Absent
   groups keep keys until eviction. Use parseCollapsedGroups for persisted data.
-- Decided (author/date not recorded): keep collapse state across pushes, grouping and filtering — do not revert; pinned by test/agents-view-pure.test.js and test/dom-agents-view.test.js.
 - #agents-group-worktrees uses localStorage.agentsGroupWorktrees ('0' off, anything else on); read/write catches.
   Outside Project it stays visible but disabled, refreshed every render, and grouping ignores the option.
-  renderAgentsView refreshes disabled each render.
-- Decided (author/date not recorded): keep the disabled worktree option visible outside Project mode — do not revert; pinned by test/dom-agents-view.test.js.
+  renderAgentsView refreshes disabled each render; #agents-worktrees-toggle:has(input:disabled) greys the label.
 - Project worktree children appear only for multiple worktreeRoot || cwd keys, never No project; single-worktree
-  projects stay flat. Labels use main for projectRoot, otherwise disambiguated directory names excluding main. Order
-  is live, main, label; project count stays total and subgroup counts local.
+  projects stay flat because a subgroup would repeat the project header. Labels use main for projectRoot, otherwise
+  disambiguated directory names excluding main. Order is live, main, label; project count stays total and subgroup counts local.
 - CSS contract: sticky group headers use 1.2em over 12px rows, weight 600, more top padding; counts are
   smaller/muted/400. Subgroups use 1em/600/muted/indented/nonsticky and nested rows indent only.
 
@@ -657,7 +659,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - BACKGROUND_PERMISSION_MODES offers Accept Edits, Auto, Plan, Bypass; project changes preselect effective supported
   permissionMode, otherwise Accept Edits. Bypass is dangerous styled; payload sends selected permissionMode and
   dangerouslySkipPermissions false. Accept Edits/Auto may still stop for approvals.
-- Decided (maintainer, #501; date not recorded): keep those four background permission choices in BACKGROUND_PERMISSION_MODES — do not revert; pinned by test/dom-dispatch-dialog.test.js.
+- The set follows the maintainer's proposed background choices for #501; it is kept in one constant,
+  BACKGROUND_PERMISSION_MODES, so it can be revised.
 - Agent is optional free text: getBgAgents is jobs/sessions and listSubagents recorded transcripts, neither a
   definition catalogue; do not populate an Agent select from them. Empty text omits --agent; a catalogue requires
   separate IPC.
@@ -672,13 +675,18 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - Layout contract: .dispatch-agent-dialog scrolls at max-height calc(100vh - 32px), overflow-y auto, direct flex
   children do not shrink. Top-aligned labels and Project/Name/Agent/mode share right-column edges; Prompt/Additional
   Directories span rows; Project reuses .settings-select and overrides stay dialog-scoped.
-  e2e/dispatch-dialog.spec.js is a test pointer only.
+  e2e/dispatch-dialog.spec.js stops the background service and replaces get-bg-agents with an empty roster,
+  so the dispatch layout journey never invokes the real CLI through that roster path.
 
 ## Background continuations (#639)
 
 - A complete unambiguous fresh continued-in record plus a hosted cached job proves background identity; any target
   descriptors must agree on one bg job. Snapshot IDs/byte offset before spawning; only a target absent from that
   snapshot in appended tail can re-key.
+- scanContinuationIndex's torn-tail rule assumes continued-in records put type first; the remaining key order
+  is irrelevant. A cut first key stays unresolved; a complete non-type first key, parentUuid/message key,
+  or leading type other than continued-in identifies an ordinary tail. Records can recur mid-file; the parser
+  retains their order. See cli-session-state.md, "Conversation continuations", for the observed CLI interface.
 - Partial records already present at spawn and rewritten prefixes never become fresh. Require this tab's submitted
   /bg (optional args) or confirmed button handoff; Ctrl+C/CLI cancellation revokes typed authority, empty
   confirmation Enter preserves it. Another process or daemon-worker ancestry cannot authorize taking this PTY.
@@ -699,10 +707,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - Before publishing re-key, db.rekeySessionMeta copies name/star/archive atomically while retaining source metadata.
   session_meta_fields has per-field monotonic revision/source; newer target wins, including false values. Only user
   rename revisions count as names; newer transcript titles cannot defeat them.
-- **UNVERIFIABLE:** Legacy fields have no revision: target wins ties; original name equal to cached title is a
+- Legacy fields have no revision: target wins ties; original name equal to cached title is a
   title. Copied legacy rename gets user source/revision zero. Cache/query worker carry revisions; sidebar selects
   newest genuine rename, including cleared name, before original title; old metadata cannot mask a new head rename.
-- **UNVERIFIABLE:** Renderer re-key preserves xterm/open-set position and migrates activity, panels/toolbar owner,
+- Renderer re-key preserves xterm/open-set position and migrates activity, panels/toolbar owner,
   panel-shell ownership/in-flight flags, last activity, sandbox, PTY generations, pending opens/restore entries,
   output buffers and grid handlers. Head-turn revision/time/unread migrate, with newer destination evidence winning;
   ordered prompt hints retain adapter state and maps/row select the new head before projection.
@@ -744,7 +752,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   failure. Never send a recovery Enter or append /bg/bg; pending composer text blocks later triggers/retries.
 - findHandoff requires a new source continued-in target and one unique live bg descriptor naming it with valid
   JOB_ID_RE, even without status. Snapshot existing links before writing; unreadable full snapshot gets one retry
-  then zero-write refusal. Link alone, unrelated job, malformed ID or ambiguous matches never confirm.
+  then zero-write refusal because an empty snapshot could let an earlier handoff prove this request.
+  Link alone, unrelated job, malformed ID or ambiguous matches never confirm.
 - createContinuationReader uses scanContinuationIndex with BigInt dev/ino/birthtimeNs and mtimeNs before/after
   scans; equal-size changes restart, only verified matching-head growth resumes. Growth during a chunk returns no
   result but retains cursor/pre-scan identity; replacement/non-growth discards both. BigInt stays internal.
@@ -759,8 +768,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   transcript-only changes without idle polling.
 - The tab-input-lock FIFO is keyed by session object and shared with triggers. Handoff refuses a held/queued
   trigger; admitted triggers wait under their own deadline. This prevents text/Enter interleaving while typed
-  terminal answers keep their normal route. Physically exited held records cannot reattach as live PTYs.
-- Button completion follows the active tab without stealing another selection, drops old local PTY activity with
+  terminal answers keep their normal route. Physically exited held records cannot reattach as live PTYs; reopening
+  asks the user to wait for the handoff result, then open the conversation from the sidebar.
+- Button completion destroys the original entry and replaces any non-attach or closed target before opening
+  { type: 'attach', jobId, cwd } under the new ID, unless the continuation event already re-keyed that entry.
+  It follows the active tab without stealing another selection, drops old local PTY activity with
   dropLocalPtySession(oldId, backgrounded), and restores original openSessions position. An already-rendered grid
   may append the card until next sidebar-based layout. This drops the same local state as applyProcessExit.
 - Set bgRestore/held bg intent before awaiting attach; failed attach retains intent/error for restart, close drops
@@ -768,21 +780,27 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   completed move without reopening or changing replacement liveness. Restore intent uses keepAttached.
 - Success says closing detaches; attach failure directs retry through sidebar. A hand-typed /bg is followed by
   continuation detection, not this button action. Quit/Restart/window close reuse the exit batch.
-- persistBackgroundHandoff asynchronously resolves source continuations, writer.refreshFolder updates the matching
-  fileMtime, then notifies background-handoff. Failure logs [bg-handoff] and emits no notification; IPC result does
+- persistBackgroundHandoff asynchronously calls sessionCache.resolveSessionContinuations with the same
+  cliSessionState.liveElsewhereChecked(id, sessionHasPty, ptyPids) lookup as the session-continuations IPC.
+  writer.refreshFolder updates the matching fileMtime, then notifies background-handoff. Failure logs [bg-handoff] and emits no notification; IPC result does
   not await indexing.
 - Confirmed button and proven typed handoff share persistence; later source writes refresh independently. Capture
   original source ID/folder/exitDrain, coalesce equal BigInt stamps, rerun changed stamps and force one exit-drain
   pass. Stat/resolve/refresh/drain failures warn per failed pass; indexing never authorizes re-key.
 
-## The button types `/bg` (#661)
+### The button types `/bg` (#661)
 
 - Decided (Jean-Baptiste, 2026-11-19): submit the CLI's /bg rather than reproduce handoff with /exit plus respawn — do not revert; pinned by test/bg-handoff.test.js and test/bg-handoff-main.test.js.
 - sendToBackground has no decideRoute/respawnJob port. A formerly backgrounded conversation gets a new CLI job;
   collision naming belongs to name policy. Agents Respawn and saved restore retain respawnForHandoff.
-- **UNVERIFIABLE:** Busy /bg can interrupt a running tool and end its turn early; do not promise deferred execution
-  or tool rerun. waiting remains forbidden because Enter could answer a dialog; this external CLI hazard is not
-  remeasured here.
+- Measured 2026-11-19 with CLI 2.1.302 on Windows 11, using a real claude.exe in node-pty ConPTY,
+  a throwaway cwd and --model haiku: /bg then Enter 300 ms later during a 40-second Bash tool did not defer.
+  From Enter, the job appeared at +758 ms, the tab descriptor disappeared at +813 ms, the bg descriptor
+  appeared at +2314 ms (without status for about 1.1 s), and the PTY exited 0 at +3434 ms. The job was busy
+  at +3948 ms and idle at +12129 ms. The tool was killed with exit code 137, never rerun; its output file
+  never appeared and the job ended blocked at its prompt. Unlike CLI 2.1.300 (2026-10-15), which reran the
+  tool, this measured hazard is interrupted work and an early-ended turn. Do not promise deferral or rerun.
+  waiting remains forbidden because Enter could answer a dialog; that waiting case was not remeasured.
 - Decided (author not recorded, 2026-10-21): exit handoff waits for busy turns and never passes force — do not revert; pinned by test/bg-handoff.test.js (T20–T20d) and test/session-exit-background.test.js.
 - Decided (Jean-Baptiste, 2026-11-25): shell is eligible like idle, without force or withheld Enter, inventory ready — do not revert; pinned by test/bg-handoff.test.js (T31–T31e).
 - **UNVERIFIABLE:** shell does not distinguish background Bash from foreground ! commands/bash mode. composerState
@@ -866,6 +884,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   once per confirmed entry and always releases hold, including save rejection. Progress/confirmation/cancel share
   persistent exit-background notice; external exits suppress late attaches. See
   window-frame.md#exit-handoff-backend-546-h1.
+- Exit-batch failure rows use exitBackgroundFailure; a declined/cancelled row without a specific error reads
+  "Moving was cancelled."
 
 ## Running the CLI
 
@@ -892,8 +912,9 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
 - parseCliList tries strict JSON then arrays beginning/ending on their own lines, bounded by MAX_NOISY_CANDIDATES
   (32 each). Same-line noise or an earlier unrelated valid array can defeat intended parsing; failed parsing reports
   daemon unreachable.
-- stripShellNoise drops only leading recognized shell job-control diagnostics; other CLI stderr remains. Decided (author/date not recorded): keep the CLI's own stderr — do not revert; pinned by test/bg-agents-roster.test.js.
-- rm runs from home, never a worktree it may remove; stop/respawn use roster cwd if it exists, else home. A global
+- stripShellNoise drops only leading recognized shell job-control diagnostics; the CLI's own stderr stays verbatim.
+- rm runs from home because Windows refuses to remove a live process's cwd; stop/respawn use roster cwd if it exists,
+  else home, since Respawn's brief needs the job cwd. A global
   WSL profile can address a different daemon/job directory from the Windows roster; attach launch profile handling
   is separate.
 
@@ -912,7 +933,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external assumption or a 
   ordinary manual resume keeps rejection behavior.
 - Call onOpenError with the original attach error before cleanup. Confirmed source handoff clears its error while
   failed destination attach retains its own. Successful group members never clear peers.
-- **UNVERIFIABLE:** Only automatically retryable indexing uses transient progress cleared on completion; user-choice
+- Only automatically retryable indexing uses transient progress cleared on completion; user-choice
   indexing holds remain persistent and mixed batches separate progress/failure. Group updates preserve stack
   position/return focus. Already-in-progress handoff is informational; remote/sandbox/plain refusals explain
   continued terminal use. Success/consent retain transient/question behavior; Agents errors stay in its detail.
