@@ -70,8 +70,9 @@
     "husky": "^9.1.7",
     "js-yaml": "^4.1.0",
     "jsdom": "^29.1.1",
-    "png2icons": "^2.0.1",
-    "mermaid": "12.1.0"
+    "knip": "6.45.1",
+    "mermaid": "12.1.0",
+    "png2icons": "^2.0.1"
   },
   "build": {
     "appId": "ai.doctly.switchboard",
