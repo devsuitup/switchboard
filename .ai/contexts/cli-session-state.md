@@ -1,3 +1,14 @@
+---
+covers:
+  - "bridge-session-id.js"
+  - "cli-session-state.js"
+  - "public/resume-guard.js"
+  - "src/main/cli/proc-start.js"
+  - "src/main/cli/session-state-v1.js"
+  - "src/main/terminals/windows-job-helper.js"
+  - "src/main/triggers/session-status.js"
+---
+
 # Context: cli-session-state
 
 The process-table timeout is an `execFile` child-kill budget, not a hard
@@ -211,7 +222,7 @@ including the `session-live-elsewhere` and `sessions-live-elsewhere` IPCs),
 Related code: `src/main/cli/session-state-v1.js` (V1 reader), `src/main/cli/proc-start.js`,
 `src/main/projects/project-delete-main.js` (deletion snapshot),
 `src/main/triggers/trigger-context.js` (trigger consumer; `src/main/triggers/session-status.js`
-builds the 2 s status deadline), `src/main/terminals/windows-job-helper.ps1` (`observe`).
+builds the 2 s status deadline), `src/main/terminals/windows-job-helper.js` (`observe`).
 Only Claude descriptors are read (`~/.claude/sessions`, `DEFAULT_DIR`); nothing in
 this module or `public/resume-guard.js` reads Codex state.
 

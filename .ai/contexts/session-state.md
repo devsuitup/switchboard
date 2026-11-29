@@ -1,3 +1,29 @@
+---
+covers:
+  - "public/index.html"
+  - "cli-session-state.js"
+  - "local-transcript-activity.js"
+  - "public/app.js"
+  - "public/cli-liveness.js"
+  - "public/jsonl-viewer.js"
+  - "public/local-transcript-adapter.js"
+  - "public/process-exit.js"
+  - "public/remote-activity-ui.js"
+  - "public/session-activity-dom.js"
+  - "public/session-activity.js"
+  - "public/session-state.js"
+  - "public/session-status-projection.js"
+  - "public/sidebar.js"
+  - "public/stop-session-ui.js"
+  - "public/style.css"
+  - "remote-activity.js"
+  - "session-continuations.js"
+  - "session-transitions.js"
+  - "src/main/remote/remote-stop.js"
+  - "src/main/terminals/no-cli-restart.js"
+  - "src/main/viewer/transcript-follower.js"
+---
+
 # Session state — one domain module, one icon slot
 
 **Purpose**: `public/session-state.js` owns activity and unread transitions for

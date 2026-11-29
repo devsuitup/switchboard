@@ -1,3 +1,19 @@
+---
+covers:
+  - "public/grid-view.js"
+  - "public/jsonl-viewer.js"
+  - "public/sidebar.js"
+  - "public/subagent-timing.js"
+  - "public/task-registry.js"
+  - "session-cache.js"
+  - "subagent-attribution.js"
+  - "task-records-client.js"
+  - "task-records.js"
+  - "task-transcript-reader.js"
+  - "workers/task-records.js"
+  - "session-transitions.js"
+---
+
 # Context: subagent-observability
 
 **Purpose**: Surface Claude's subagent runs (child tasks spawned via the `Agent` tool) in the Switchboard sidebar with parent→child grouping, live status badges, and a read-only transcript viewer. Avoid the original mistake of treating subagents as resumable sessions — they're ephemeral and re-resuming corrupts their context.

@@ -1,3 +1,12 @@
+---
+covers:
+  - "public/file-panel.js"
+  - "public/touched-files-view.js"
+  - "src/main/changes/remote-touched-files.js"
+  - "src/main/changes/session-touched-files.js"
+  - "src/main/changes/touched-transcript-cache.js"
+---
+
 # Context: touched-files
 
 Main-process modules for this context live in `src/main/changes/` (ADR 0005, step 6).

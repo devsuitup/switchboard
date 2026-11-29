@@ -1,3 +1,16 @@
+---
+covers:
+  - "cache-effects.js"
+  - "db.js"
+  - "folder-index-state.js"
+  - "session-index-commands.js"
+  - "session-index-store.js"
+  - "session-index-writer-client.js"
+  - "session-index-writer.js"
+  - "workers/session-index-writer.js"
+  - "src/main/projects/project-delete-writer.js"
+---
+
 # Session index writer — ADR 0004 slice 1b, step 1
 
 Scope: one writable WAL connection in a Node worker; one main-side readonly

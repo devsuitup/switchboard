@@ -63,6 +63,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install the YAML parser without lifecycle scripts
+        run: npm ci --ignore-scripts
+
       - name: Require documentation for app changes
         env:
           GH_TOKEN: ${{ github.token }}

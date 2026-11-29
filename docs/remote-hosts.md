@@ -1,3 +1,11 @@
+---
+covers:
+  - "public/remote-activity-ui.js"
+  - "public/remote-enrol-panel.js"
+  - "remote-activity.js"
+  - "src/main/remote/*.js"
+---
+
 # Remote Hosts
 
 Switchboard can observe the Claude sessions of other machines you reach over

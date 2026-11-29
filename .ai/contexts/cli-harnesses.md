@@ -1,3 +1,17 @@
+---
+covers:
+  - "main.js"
+  - "src/main/harnesses/claude.js"
+  - "src/main/harnesses/codex.js"
+  - "src/main/harnesses/contract.js"
+  - "src/main/harnesses/index.js"
+  - "jsonl-scan.js"
+  - "read-session-file.js"
+  - "scripts/launcher-env.js"
+  - "session-cache.js"
+  - "src/main/usage/codex-usage.js"
+---
+
 # CLI harness port
 
 ## Isolated developer launchers (#1314)

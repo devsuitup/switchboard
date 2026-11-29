@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/terminal-path-links.js"
+  - "src/main/terminals/terminal-path-target.js"
+---
+
 # Context: terminal-path-links
 
 **Purpose**: a filesystem path or bare filename printed in the terminal — by an

@@ -1,3 +1,12 @@
+---
+covers:
+  - "public/panel-terminal.js"
+  - "public/file-panel.js"
+  - "public/splitter.js"
+  - "public/terminal-manager.js"
+  - "src/main/terminals/panel-terminal-target.js"
+---
+
 # Context: panel-terminal
 
 **Purpose**: a shell inside the right-hand file panel, below whatever the panel

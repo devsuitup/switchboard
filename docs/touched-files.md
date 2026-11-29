@@ -1,3 +1,11 @@
+---
+covers:
+  - "public/touched-files-view.js"
+  - "src/main/changes/remote-touched-files.js"
+  - "src/main/changes/session-touched-files.js"
+  - "src/main/changes/touched-transcript-cache.js"
+---
+
 # Touched Files
 
 **Touched** lists the files a session's file tools touched: what it created or

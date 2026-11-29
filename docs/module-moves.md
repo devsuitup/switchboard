@@ -1,3 +1,11 @@
+---
+covers:
+  - "scripts/module-paths.js"
+  - "scripts/move-modules.js"
+  - "scripts/source-map.json"
+  - "src/main/viewer/file-lists-path.js"
+---
+
 # Moving main-process modules
 
 Follow [ADR 0005](decisions/0005-main-process-context-layout.md) and check open work before moving a context.

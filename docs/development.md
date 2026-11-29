@@ -1,3 +1,14 @@
+---
+covers:
+  - "Taskfile.yaml"
+  - "package.json"
+  - "public/codemirror-setup.js"
+  - "public/mermaid-setup.js"
+  - "scripts/check-doc-refs.js"
+  - "scripts/postinstall.js"
+  - "scripts/run-tests.js"
+---
+
 # Development
 
 ## Prerequisites

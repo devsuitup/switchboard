@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/activity-reporting-panel.js"
+  - "src/main/integrations/activitywatch/*.js"
+---
+
 # ActivityWatch
 
 Switchboard can report the time spent on Claude or Codex sessions to

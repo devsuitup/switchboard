@@ -1,3 +1,17 @@
+---
+covers:
+  - ".github/workflows/build.yml"
+  - ".github/workflows/pr-title.yml"
+  - ".github/workflows/release-provenance.yml"
+  - ".github/workflows/test.yml"
+  - "package.json"
+  - "scripts/check-release-provenance.js"
+  - "scripts/check-release-tag.js"
+  - "scripts/lint-pr-title.js"
+  - "scripts/platform-tests.js"
+  - "scripts/publish-release.sh"
+---
+
 # Build and release workflow
 
 ## Advisory PR title check
@@ -314,19 +328,26 @@ no dependency) and is blocking; its rules are in
 [changelog.md](../../docs/changelog.md#doc-references).
 
 The `docs` job invokes `scripts/check-docs.js` with the PR base/head SHAs and
-repository/PR number, full checkout history and `GH_TOKEN`. It reuses
-`check-changelog.js`'s app-path classification and label validation, reads a
-NUL-delimited `git diff --name-only --no-renames <base>...<head>`, and fetches
-current labels via `gh api`. App changes need a changed `docs/`, `.ai/contexts/`
-or `README.md` path, or the exact `no-docs` label; non-app changes pass.
-Errors reading inputs fail closed with exit 2; missing docs exits 1.
-`test/check-docs.test.js` loads the real script with plain require and a VM
-with a filename, substituting only command execution for the CLI checks.
-The rule and PR-body requirements are in [changelog.md](../../docs/changelog.md#documentation-in-the-same-pr).
-The gate does not assess relevance, require both doc categories, or parse the
-PR body. Adding the label requires a job rerun, as for `no-changelog`.
-Creating the label and making `docs` a required check are separate repository
-administration actions; this workflow does neither.
+repository/PR number, full checkout history and `GH_TOKEN`. Node 22 installs
+locked dependencies with lifecycle scripts disabled for the existing js-yaml
+parser. The gate reuses the changelog app-path classification, reads a
+NUL-delimited diff with renames disabled and fetches live labels and PR body.
+Covered non-hub app changes need a changed doc whose `covers` matches them.
+The explicit hub list in the checker accepts any eligible coverage doc with a
+non-whitespace body change. The gate reads docs from the PR head and compares
+bodies with the merge base, ignoring metadata and whitespace-only edits.
+Uncovered non-hub app files accept any changed eligible coverage doc; ADRs,
+product pages, `_issues.md` and READMEs do not count. Uncovered files are printed
+as an advisory inventory.
+The exact `no-docs` label requires a nonempty `no docs: <reason>` body line.
+Unknown metadata keys, malformed covers or globs without a tracked match fail
+even a docs-only PR. Metadata is validated here so the gate cannot rely on
+invalid declarations. Operational failures exit 2; missing docs or invalid
+coverage exit 1. Unit tests load the real script with plain require and a VM
+with a filename; only CLI command/filesystem boundaries are substituted.
+The rule is in [changelog.md](../../docs/changelog.md#documentation-in-the-same-pr).
+Review still assesses the prose. Adding the label or editing the reason needs
+a rerun. Required-check settings and label creation remain separate actions.
 
 Linux runs the full Node suite with coverage. Every non-Linux runner runs
 `node scripts/run-tests.js --platform-only` without c8; its matrix and job

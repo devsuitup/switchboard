@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/setting-defaults.js"
+  - "public/settings-panel.js"
+---
+
 # Settings Reference
 
 Switchboard has **Global Settings** (the gear in the sidebar's tab row) and

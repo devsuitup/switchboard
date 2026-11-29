@@ -1,3 +1,10 @@
+---
+covers:
+  - "e2e/fixtures.js"
+  - "scripts/launcher-env.js"
+  - "scripts/schedule-dataset.js"
+---
+
 # Live Testing with a Throwaway HOME
 
 An instance with its own `SWITCHBOARD_DATA_DIR` has its own database and its own

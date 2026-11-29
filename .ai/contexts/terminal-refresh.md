@@ -1,3 +1,14 @@
+---
+covers:
+  - "public/header-controls.js"
+  - "public/terminal-manager.js"
+  - "public/terminal-replay-queries.js"
+  - "src/main/app/power-log.js"
+  - "src/main/terminals/output-buffer.js"
+  - "src/main/terminals/pty-size.js"
+  - "src/main/terminals/terminal-resize.js"
+---
+
 # Terminal screen refresh
 
 Issue #446 adds **Refresh screen** as the first control of `#terminal-header-session`, before Send to background and Stop, and in
