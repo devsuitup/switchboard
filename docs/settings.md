@@ -284,7 +284,9 @@ includes its host alias; unarchiving it does not register a local schedule.
 **Delete Project** opens the same preview as **Delete** on the project header.
 Choose whether to discard session names, pins and app metadata (initially off)
 and project settings (initially on when available). Unselected session metadata
-is archived. Shared path-only settings cannot be deleted. Only confirmed,
+is archived. Worktree session metadata grouped under the project follows that
+choice too, whether or not you remove the worktree folder. Independently owned
+worktree history is kept in Switchboard. Shared path-only settings cannot be deleted. Only confirmed,
 available choices are remembered; Cancel changes nothing.
 
 The preview shows the full host and path, counts, and expandable complete

@@ -1238,7 +1238,7 @@ async function confirmAndDeleteProjectFolder(project, button, { onUnavailable, o
       message: [`${project.remoteAlias || 'Local'} — ${capabilities.plan.project.projectPath}`,
         'Choose which app data to discard. Retained session metadata is archived.',
         'Kept on disk: the project folder. Only individually selected linked worktree folders are removed, including their ignored files. All remote server files are kept.',
-        'Other transcripts, schedules, memory and .work-files stay on disk. Linked worktree history is kept in Switchboard.',
+        'Other transcripts, schedules, memory and .work-files stay on disk. Worktree session metadata grouped under this project is discarded or archived with it. Independently owned worktree history is kept in Switchboard.',
         'Kept schedules may reactivate when you add the project again. Retained transcripts may restore their titles.',
         ...(capabilities.plan.warnings || []).filter(row => row.code === 'WORKTREE_UNAVAILABLE').map(row => 'Worktree inventory unavailable: ' + row.error)],
       choices: [

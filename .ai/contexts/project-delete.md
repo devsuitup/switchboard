@@ -59,6 +59,37 @@ DIRECTORY_SCAN_MS. Numeric limits below are code bounds, not measured latency.
   grouped scope, foreign rejection, metadata/search deletion, changing ownership, producer fences,
   legacy receipts and remote identity. Physical folder/transcript removal is separate.
 
+## Deletion dialog and worktree history
+
+- `main.js` wires `createProjectDeleteMain`; `preload.js` sends `preview-project-delete`.
+  The IPC registration delegates to the guarded service, which returns the planner result and
+  a document-bound token after checking the writer scope. The renderer uses that plan for
+  capabilities, choices and expandable details; changing a checkbox requests a fresh plan.
+- `confirmAndDeleteProjectFolder` shows the same explanatory message whenever a capabilities
+  plan opens the dialog, including refused plans shown with Confirm disabled. There is no
+  message branch for discard/archive, Git worktree inventory, or physical folder selection.
+  A failure without a plan never opens this choice dialog.
+- The message says: "Worktree session metadata grouped under this project is discarded or
+  archived with it. Independently owned worktree history is kept in Switchboard." This is
+  conditional on ownership, so it also applies to empty projects and missing Git inventory.
+  Checking Discard erases selected session metadata; leaving it unchecked archives that
+  metadata. Both paths remove selected cache/search rows. Physical folder selection does
+  not change which metadata is selected.
+- Local inventory groups the recognised `.worktrees`, `.claude-worktrees`, `.claude/worktrees`
+  and `.work-files/worktrees` layouts when an ancestor repository exists, including nested
+  layouts with missing intermediate worktrees. Such groups enter the planner as selected,
+  even without Git worktree rows. Outside these layouts, independently owned histories stay
+  outside the project manifest; a verified group with a distinct owner and matching
+  `parentProjectPath` is labelled kept. Remote ownership remains exact host/path.
+- The other message sentences retain their scope: project/main folders and remote server
+  files stay; selected linked folders lose all contents; "Other transcripts, schedules,
+  memory and .work-files" excludes those contents. Kept schedules may reactivate and retained
+  transcripts may restore titles on re-add.
+- `test/dom-project-delete-history.test.js` checks visible prose outside JSON details against real
+  planner previews for both metadata choices and selected/unselected folders, with grouped,
+  independently owned and absent histories. Discovery ports and the IPC transport are fixtures;
+  this is not an Electron or filesystem-removal test.
+
 ## Superseded previews (#1106)
 
 - One pending preview per webContents/canonical host-project pair: replacement aborts
