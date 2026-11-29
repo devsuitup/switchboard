@@ -5,6 +5,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 
 const USAGE = 'usage: check-doc-refs.js [--root <dir>] [--allow <file>]';
@@ -241,8 +242,9 @@ function citedPath(content) {
 function settingKeys(root) {
   const file = path.join(root, 'public', 'setting-defaults.js');
   if (!fs.existsSync(file)) return new Set();
-  delete require.cache[require.resolve(file)];
-  return new Set(Object.keys(require(file).SETTING_DEFAULTS || {}));
+  const sandbox = { module: { exports: {} } };
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: file, timeout: 1000 });
+  return new Set(Object.keys(sandbox.module.exports.SETTING_DEFAULTS || {}));
 }
 
 function checkDoc(repo, doc, keys, anchorCache, add) {
