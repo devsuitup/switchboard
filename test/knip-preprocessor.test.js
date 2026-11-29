@@ -19,7 +19,7 @@ function reportOf(pairs, extra = {}) {
   return {
     report: { exports: true, files: true },
     issues: { exports, files },
-    counters: { exports: pairs.length, files: Object.keys(files).length, processed: 10, total: pairs.length + Object.keys(files).length },
+    counters: { exports: pairs.length, files: Object.keys(files).length, processed: 10, total: 10 + Object.keys(files).length },
   };
 }
 
@@ -46,7 +46,7 @@ test('GIVEN the allowed pairs and an unlisted export in the same file WHEN prepr
   assert.deepEqual(Object.keys(out.issues.exports), [file]);
   assert.deepEqual(Object.keys(out.issues.exports[file]), ['genuinelyUnused']);
   assert.equal(out.counters.exports, 1);
-  assert.equal(out.counters.total, 1);
+  assert.equal(out.counters.total, 10, 'total counts files, not findings');
   assert.equal(out.counters.processed, 10);
 });
 
@@ -54,7 +54,7 @@ test('GIVEN only the allowed pairs WHEN preprocessed THEN no export issue and no
   const out = await preprocess(reportOf(allPairs));
   assert.deepEqual(out.issues.exports, {});
   assert.equal(out.counters.exports, 0);
-  assert.equal(out.counters.total, 0);
+  assert.equal(out.counters.total, 10, 'total counts files, not findings');
 });
 
 test('GIVEN an allowed symbol in another file WHEN preprocessed THEN it is kept', async () => {
@@ -69,7 +69,7 @@ test('GIVEN other issue types WHEN preprocessed THEN they are left untouched', a
   const out = await preprocess(reportOf(allPairs, { files }));
   assert.deepEqual(Object.keys(out.issues.files), ['orphan.js']);
   assert.equal(out.counters.files, 1);
-  assert.equal(out.counters.total, 1);
+  assert.equal(out.counters.total, 11, 'total counts files, not findings');
 });
 
 test('GIVEN an allowed pair knip no longer reports WHEN preprocessed THEN it fails and names the stale pair', async () => {

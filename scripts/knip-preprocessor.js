@@ -75,7 +75,7 @@ function createPreprocessor(allowed) {
     return {
       ...data,
       issues: { ...data.issues, exports },
-      counters: { ...data.counters, exports: data.counters.exports - dropped, total: data.counters.total - dropped },
+      counters: { ...data.counters, exports: data.counters.exports - dropped },
     };
   };
 }
