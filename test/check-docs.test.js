@@ -63,7 +63,7 @@ function runCli(args, { files = ['main.js'], labels = '[]', body = '', documents
       if (command === failCommand) throw new Error(`${command} unavailable`);
       assert.ok(['git', 'gh'].includes(command), command);
       if (command === 'git' && argv[0] === 'merge-base') return 'merge-base-sha';
-      if (command === 'git' && argv[0] === 'diff' && argv.includes('--name-status')) return renames.map(([status, from, to]) => status + '\0' + from + '\0' + to + '\0').join('');
+      if (command === 'git' && argv[0] === 'diff' && argv.includes('--name-status')) return renames.map(entry => entry.join('\0') + '\0').join('');
       if (command === 'git' && argv[0] === 'ls-tree') return (argv.at(-1) === 'head-sha' ? trackedFiles : Object.keys(previousDocuments)).join('\0');
       if (command === 'git' && argv[0] === 'show') {
         const [ref, file] = argv[1].split(':');
@@ -591,4 +591,71 @@ test('GIVEN a stamp-only edit WHEN covered code changes THEN the DoD gate still 
   assert.match(result.output, /This PR changes the app without documentation/);
   assert.doesNotMatch(result.output, /front matter must/);
   assert.equal(runCli([...REFS, '--labels', '[]'], { ...options, documents: { [doc]: documents[doc] + '\nCorrected behavior.' } }).code, 0);
+});
+
+const ownerDoc = body => '---\ncovers: ["public/terminal.js"]\n---\n' + body;
+const movementCases = [
+  { name: 'reorder and repeat deleted lines', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc('Section B\nSection A\nSection A') }, ok: false },
+  { name: 'rewrap deleted words onto a new line', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc('Section A Section B') }, ok: true },
+  { name: 'split A+B into A and B', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/a.md': ownerDoc('Section A'), 'docs/b.md': ownerDoc('Section B') }, ok: false },
+  { name: 'merge A and B into A+B', before: { 'docs/a.md': ownerDoc('Section A'), 'docs/b.md': ownerDoc('Section B') },
+    after: { 'docs/new.md': ownerDoc('Section A\nSection B') }, ok: false },
+  { name: 'move with one new visible line', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc('Section A\nSection B\nNew behavior.') }, ok: true },
+  { name: 'brand-new doc without deletions', before: {}, after: { 'docs/new.md': ownerDoc('New behavior.') }, ok: true },
+  { name: 'split with blank-only lines', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc('Section A\n \t\n') }, ok: false },
+  { name: 'split with whitespace-only line differences', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc(' S e c t i o n\tA\u00a0\n') }, ok: false },
+  { name: 'split with control and format characters', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc('Section\0 A\u200b\u0007\n\u200b\0') }, ok: false },
+  { name: 'move with a line reused from a deleted non-owner',
+    before: { 'docs/old.md': ownerDoc('Section A'), 'docs/unrelated.md': '# Unrelated\nBorrowed behavior.' },
+    after: { 'docs/new.md': ownerDoc('Section A\nBorrowed behavior.') }, ok: false },
+  { name: 'new doc with only invisible body lines', before: {}, after: { 'docs/new.md': ownerDoc('\n \t\u200b\0\n') }, ok: false },
+  { name: 'move with metadata-only new lines', before: { 'docs/old.md': ownerDoc('Section A\nSection B') },
+    after: { 'docs/new.md': ownerDoc('Section A').replace('covers:', '# New metadata\ncovers:') }, ok: false },
+  { name: 'new line matching deleted front matter only', before: { 'docs/old.md': ownerDoc('Section A').replace('covers:', '# Metadata\ncovers:') },
+    after: { 'docs/new.md': ownerDoc('Section A\n# Metadata') }, ok: true },
+  { name: 'move with a line reused from a retained non-owner',
+    before: { 'docs/old.md': ownerDoc('Section A'), 'docs/unrelated.md': 'Borrowed behavior.' },
+    after: { 'docs/new.md': ownerDoc('Section A\nBorrowed behavior.'), 'docs/unrelated.md': 'Borrowed behavior.' }, ok: true },
+];
+
+for (const { name, before, after, ok } of movementCases) {
+  for (const boundary of ['checkDocs', 'CLI']) {
+    test('GIVEN unpaired docs WHEN ' + name + ' THEN ' + boundary + ' applies visible-line novelty', () => {
+      for (const app of ['public/terminal.js', 'main.js', 'new-service.js']) {
+        const files = [app, ...new Set([...Object.keys(before), ...Object.keys(after)])];
+        const trackedFiles = [...new Set([app, 'public/terminal.js', ...Object.keys(after)])];
+        if (boundary === 'checkDocs') {
+          const result = checkDocs({ files, labels: [], trackedFiles, documents: after, previousDocuments: before });
+          assert.equal(result.ok, ok, name + ': ' + app);
+        } else {
+          const renames = [
+            ...Object.keys(before).filter(doc => !Object.hasOwn(after, doc)).map(doc => ['D', doc]),
+            ...Object.keys(after).map(doc => [Object.hasOwn(before, doc) ? 'M' : 'A', doc]),
+          ];
+          const cli = runCli([...REFS, '--labels', '[]'], { files, trackedFiles, headDocuments: after, previousDocuments: before, renames });
+          assert.equal(cli.code, ok ? 0 : 1, name + ': CLI ' + app + '\n' + cli.output);
+        }
+      }
+    });
+  }
+}
+
+test('GIVEN an R-status doc WHEN removing or borrowing lines THEN the previous-body comparison is preserved', () => {
+  const before = ownerDoc('Section A\nSection B');
+  const options = { files: ['public/terminal.js', 'docs/old.md', 'docs/new.md', 'docs/unrelated.md'],
+    trackedFiles: ['public/terminal.js', 'docs/new.md'],
+    previousDocuments: { 'docs/old.md': before, 'docs/unrelated.md': 'Borrowed behavior.' },
+    renames: [['R090', 'docs/old.md', 'docs/new.md']] };
+  for (const [after, expected] of [[before, 1], [ownerDoc('Section A'), 0], [before + '\nBorrowed behavior.', 0]]) {
+    const result = runCli([...REFS, '--labels', '[]'], { ...options, headDocuments: { 'docs/new.md': after } });
+    assert.equal(result.code, expected, 'R status must compare with its previous body: ' + after);
+    assert.ok(result.calls.some(call => call.argv.join(' ') === 'show merge-base-sha:docs/old.md'));
+  }
 });
