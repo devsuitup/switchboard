@@ -49,12 +49,19 @@ VM stub keys/comparisons inferred from the source files the test loads. Only stu
 actually present in the test participate in ambiguity checks. Loaded source requires are resolved
 from their current location once rewritten, so repeated apply/check runs preserve the stubs.
 Shared stub keys must agree across loaded sources, including sources that keep their original location.
-Sources read only for `indexOf`/`slice`/`extract*` excerpts produce a `WARNING` and do not
-contribute their whole module's requires to stub ambiguity checks. The excerpt and its stubs
-still need manual review. A full source evaluation keeps participating even when the same text
-is also sliced. Unknown source uses remain conservative; separate VM contexts can still require
-manual ambiguity resolution.
+Source reads associated with static joins are followed through local variable declarations.
+Text consumed only by `indexOf` or partial slicing is an excerpt: it does not contribute its
+whole module's requires to stub ambiguity checks, and it produces a `WARNING` only when that
+source requires a moved module or a key stubbed by the test, resolving rewritten requires from
+the source's current location. The excerpt and its stubs then need manual review. A sole
+literal-zero argument to `slice` or `substring` preserves a full load, and so does an `extract*`
+helper whose result reaches `vm` or any other use: it is an excerpt only when its result is
+itself demonstrably excerpted at the call site. A full source evaluation keeps participating
+even when the same text is also sliced. Unknown source uses remain conservative; this is
+syntactic inference, not lexical scope or interprocedural analysis, and separate VM contexts can
+still require manual ambiguity resolution.
 Non-first path segments in `path.join` are never rewritten as standalone module filenames.
+A skipped segment that names a moved key or basename produces a `WARNING` with its file and line.
 Directory constants such as `PUBLIC_DIR`, and root/dirname joins resolving to an unmapped
 subdirectory module with a moved basename (for example `public/activity-trace.js`), remain
 unchanged and produce a `WARNING` when the consuming module stays in place. In a moved module,
@@ -67,8 +74,18 @@ Qualified documentation paths
 change; bare filenames remain valid. It does not evaluate code or computed path expressions.
 Review dynamic paths manually, especially interpolated worker paths and source strings inside tests.
 Source-text assertions such as `"} = require('./db');"` are not parsed as executable requires and
-remain unchanged; string literals containing quoted relative paths to moved modules produce a
-`WARNING` with the file, line and reference. Review and update them manually after a move. Helper loaders such as
+remain unchanged; string literals, regex patterns and cooked template elements containing quoted
+relative paths to moved modules produce a `WARNING` with the file, line and reference. A regex
+pattern is tokenised before matching. Every quote form — `'`, `"`, `\'`, `\"`, `\x27`, `\x22`,
+and a character class whose members are all such forms (`['"]`, `["']`, `[']`, `[\x22]`) —
+becomes one canonical quote, so mixed delimiters such as `/require\(['"]\.\/a\x22\)/` warn.
+Escaped non-word characters (`\.`, `\/`, `\-`) read as themselves. Any other character class
+(a range, a negation, or any member that is not a quote) and any other escape (`\s`, `\d`,
+`\\`, `'`) are opaque: they never contribute literal text, so `/^[\x27.\/a\x27]$/` does
+not warn. A reference is resolved
+from the test and from the root, never from the module whose text it inspects: a test asserting
+that a moved module requires a module that stays put gets no warning, though the relative path
+in that assertion changes with the move. Review and update them manually after a move. Helper loaders such as
 `loadShipped(filename)` with `path.join(__dirname, '..', filename)` do not associate a loaded source
 with its VM stubs. If no static loaded application source is detected and a stub-shaped literal matches a moved
 module or one of its relative dependencies, both apply and check print an explicit `WARNING` listing
