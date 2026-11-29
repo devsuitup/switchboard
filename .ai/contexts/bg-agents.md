@@ -1,3 +1,22 @@
+---
+covers:
+  - "claude-binary.js"
+  - "delete-session-guard.js"
+  - "public/resume-guard.js"
+  - "bridge-session-id.js"
+  - "project-root.js"
+  - "public/agents-view.js"
+  - "public/app.js"
+  - "sidebar-bg-sessions.js"
+  - "src/main/bg-agents/bg-agents-ipc.js"
+  - "src/main/bg-agents/bg-agents-roster.js"
+  - "src/main/bg-agents/bg-agents.js"
+  - "src/main/bg-agents/bg-handoff.js"
+  - "src/main/bg-agents/bg-worker-liveness.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/terminals/tab-input-lock.js"
+---
+
 # Context: bg-agents
 
 ## Scheduled background jobs (#611, CLI 2.1.302 Windows measurements)

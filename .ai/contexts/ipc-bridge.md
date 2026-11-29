@@ -1,3 +1,28 @@
+---
+covers:
+  - "claude-auth.js"
+  - "delete-session-target.js"
+  - "public/utils.js"
+  - "src/main/terminals/stop-process-tree.js"
+  - "public/session-projection-diagnostics.js"
+  - "src/main/projects/last-known-projects.js"
+  - "main.js"
+  - "preload.js"
+  - "public/archived-manager.js"
+  - "public/activity-trace.js"
+  - "src/main/app/main-error-handlers.js"
+  - "src/main/shared/diagnostic-files.js"
+  - "src/main/shared/activity-trace.js"
+  - "src/main/shared/ipc-path-validator.js"
+  - "src/main/shared/resolve-path-on-disk.js"
+  - "src/main/terminals/pre-launch-cmd-guard.js"
+  - "src/main/terminals/pty-ops.js"
+  - "src/main/triggers/trigger-renderer-bridge.js"
+  - "src/main/terminals/windows-job-helper.js"
+  - "src/main/shared/clean-env.js"
+  - "worktree-delete.js"
+---
+
 # Context: ipc-bridge
 
 ## UI notice log (#1196)

@@ -1,3 +1,13 @@
+---
+covers:
+  - "main.js"
+  - "preload.js"
+  - "public/window-strip.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/app/unsaved-guard.js"
+  - "src/main/app/window-frame.js"
+---
+
 # Context: window-frame
 
 **Purpose**: the window has no system title bar and no Electron menu bar. Its

@@ -1,3 +1,10 @@
+---
+covers:
+  - "public/stats-view.js"
+  - "session-index-store.js"
+  - "src/main/usage/*.js"
+---
+
 # Stats
 
 The **Stats** tab summarises the activity recorded in every indexed

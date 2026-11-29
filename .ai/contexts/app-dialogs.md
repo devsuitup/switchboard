@@ -1,3 +1,14 @@
+---
+covers:
+  - "public/choice-dialog.js"
+  - "public/resume-guard.js"
+  - "public/app-dialogs.js"
+  - "public/app-notices.js"
+  - "public/dialogs.js"
+  - "public/modal-stack.js"
+  - "src/main/app/ui-notice-log.js"
+---
+
 # Renderer modal stack and questions
 
 ## Runtime launch form (#1201)

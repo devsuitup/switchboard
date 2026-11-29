@@ -1,3 +1,13 @@
+---
+covers:
+  - "src/main/browser/discovery.js"
+  - "src/main/browser/linux-process.js"
+  - "src/main/browser/managed-browser.js"
+  - "src/main/browser/owner-lock.js"
+  - "src/main/browser/storage.js"
+  - "src/main/browser/transport.js"
+---
+
 # Managed browser lifecycle (#812)
 
 `src/main/browser/managed-browser.js` exports `createManager` and

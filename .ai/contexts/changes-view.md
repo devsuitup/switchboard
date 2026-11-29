@@ -1,3 +1,15 @@
+---
+covers:
+  - "public/file-panel.js"
+  - "src/main/changes/git-changes-file.js"
+  - "src/main/changes/git-changes-runner.js"
+  - "src/main/changes/git-changes-target.js"
+  - "src/main/changes/git-changes-watch.js"
+  - "src/main/changes/git-changes.js"
+  - "src/main/remote/remote-attach.js"
+  - "src/main/shared/run-to-exit.js"
+---
+
 # Context: changes-view
 
 ## Local file toolbar actions (#1203)

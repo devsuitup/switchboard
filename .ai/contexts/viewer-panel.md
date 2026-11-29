@@ -1,3 +1,20 @@
+---
+covers:
+  - "file-lists-worker-client.js"
+  - "file-lists.js"
+  - "public/codemirror-setup.js"
+  - "public/file-panel.js"
+  - "public/mermaid-setup.js"
+  - "public/message-search.js"
+  - "public/viewer-panel.js"
+  - "public/viewer-toolbar.js"
+  - "src/main/app/unsaved-guard.js"
+  - "src/main/files/panel-image.js"
+  - "viewer-file-watch.js"
+  - "viewer-save-guard.js"
+  - "workers/file-lists-query.js"
+---
+
 # Context: viewer-panel
 
 ## Message viewer search (#819)

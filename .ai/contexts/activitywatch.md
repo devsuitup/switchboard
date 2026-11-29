@@ -1,3 +1,10 @@
+---
+covers:
+  - "public/activity-reporting-panel.js"
+  - "src/main/integrations/activitywatch/activitywatch-client.js"
+  - "src/main/integrations/activitywatch/activitywatch-reporter.js"
+---
+
 # Context: activitywatch
 
 Switchboard reports session activity to a local [ActivityWatch](https://activitywatch.net)

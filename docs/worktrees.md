@@ -1,3 +1,11 @@
+---
+covers:
+  - "derive-project-path.js"
+  - "project-root.js"
+  - "public/worktree-nesting.js"
+  - "worktree-delete.js"
+---
+
 # Worktree Sessions
 
 A worktree session runs Claude in its own git worktree: a second working

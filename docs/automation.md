@@ -1,3 +1,10 @@
+---
+covers:
+  - "src/main/schedules/*.js"
+  - "src/main/terminals/composer-state.js"
+  - "src/main/triggers/*.js"
+---
+
 # Automation
 
 Schedules run recurring headless Claude tasks, or, if you opt in,

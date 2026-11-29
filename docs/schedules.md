@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/schedules-view.js"
+  - "src/main/schedules/*.js"
+---
+
 # Schedules tab
 
 The **Schedules** tab (clock icon, after Agent Files) is where you manage a

@@ -1,3 +1,11 @@
+---
+covers:
+  - "derive-project-path.js"
+  - "public/archived-manager.js"
+  - "src/main/projects/project-archive-workflow.js"
+  - "src/main/projects/project-delete*.js"
+---
+
 # Project deletion (#474 A4a–A4d, E)
 
 ## Repository session grouping (#1137)

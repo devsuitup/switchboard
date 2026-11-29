@@ -85,7 +85,8 @@ function tableStarts(header, delimiter) {
 }
 
 function parseDoc(text) {
-  const lines = text.split(/\r?\n/);
+  const body = /^\uFEFF?---[ \t]*\r?\n/.test(text) ? text.replace(/^\uFEFF?---[ \t]*\r?\n[\s\S]*?^---[ \t]*(?:\r?\n|$)/m, front => front.replace(/[^\r\n]/g, '')) : text;
+  const lines = body.split(/\r?\n/);
   const blocks = [];
   const headings = [];
   const ids = [];

@@ -1,3 +1,18 @@
+---
+covers:
+  - "src/main/shared/normalize-project-path.js"
+  - "public/schedules-view.js"
+  - "src/main/schedules/run-schedule-now-target.js"
+  - "src/main/schedules/schedule-background.js"
+  - "src/main/schedules/schedule-delete-file.js"
+  - "src/main/schedules/schedule-history-import.js"
+  - "src/main/schedules/schedule-ipc.js"
+  - "src/main/schedules/schedule-list.js"
+  - "src/main/schedules/schedule-run-results.js"
+  - "src/main/schedules/schedule-runner.js"
+  - "src/main/schedules/schedules-tab-migration.js"
+---
+
 # Context: schedule-runner
 
 ## Opt-in background runs (#611)

@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/style.css"
+  - "public/tool-bar.js"
+---
+
 # Session tool bar
 
 Issue #506, including the shell order fix from #503.

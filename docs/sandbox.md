@@ -1,3 +1,8 @@
+---
+covers:
+  - "scripts/claude-sandbox.sh"
+---
+
 # Sandbox (Linux)
 
 With **Sandbox** on, Switchboard runs `claude` inside a

@@ -1,3 +1,13 @@
+---
+covers:
+  - "public/app-notices.js"
+  - "public/session-activity-dom.js"
+  - "public/session-state.js"
+  - "public/session-status-projection.js"
+  - "src/main/app/main-error-handlers.js"
+  - "src/main/app/ui-notice-log.js"
+---
+
 # Status Indicators
 
 Every session row in the sidebar has one status icon, left of its name, so the

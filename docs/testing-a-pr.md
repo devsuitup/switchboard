@@ -1,3 +1,9 @@
+---
+covers:
+  - "scripts/launcher-env.js"
+  - "scripts/test-pr.js"
+---
+
 # Testing a PR Live
 
 `task test-pr PR=<number>` runs a pull request's code from source, in its own

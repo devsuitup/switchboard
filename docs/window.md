@@ -1,3 +1,13 @@
+---
+covers:
+  - "public/header-controls.js"
+  - "public/window-strip.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/app/unsaved-guard.js"
+  - "src/main/app/window-frame.js"
+  - "src/main/app/window-theme.js"
+---
+
 # Window
 
 ## The strip
