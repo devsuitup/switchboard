@@ -29,15 +29,19 @@ so they go to separate buckets:
 |---|---|---|
 | Bucket | `aw-watcher-switchboard_<hostname>` | `aw-watcher-switchboard-running_<hostname>` |
 | Type | `app.editor.activity` | `app.session.running` |
-| Holds | the session whose terminal is on screen | every Claude or Codex session, from start to exit |
+| Holds | the session whose terminal is on screen | every Claude or Codex session open in a Switchboard terminal, and every scheduled run |
 | Shown in | ActivityWatch's **Editor** view, by project and by session | queries and custom views; sessions overlap there, as they did |
 
 **Attention** counts a session while its terminal is on screen, the window has
 focus, and there has been input in the last 3 minutes. It stops while Settings,
 Agent Files, Stats, the Agents view or a transcript viewer replaces the terminals.
 
-**What ran** counts every Claude or Codex session launched by Switchboard, scheduled runs
-included (named `Scheduled: <schedule name>`), whether or not you looked at it.
+**What ran** counts every Claude or Codex session Switchboard opens in a
+terminal on this machine, while that terminal runs, and every scheduled run
+(named `Scheduled: <schedule name>`), whether or not you looked at it.
+A background scheduled run is counted from its launch until Switchboard has
+finished following and cleaning up its job, so it can last longer than the job.
+Other background jobs are counted only while open in a terminal.
 Each running session is written when it starts, every minute, and when it ends,
 so a crash loses at most its last minute. Plain terminals and panel shells are
 not counted, nor are sessions on remote hosts.
