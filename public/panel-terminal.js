@@ -3,7 +3,7 @@
 // see .ai/contexts/panel-terminal.md
 
 const panelTerminals = new Map(); // ownerSessionId → { panelSessionId, error }
-const panelSpawnsInFlight = new Set(); // ownerSessionIds whose openTerminal has not resolved
+const panelSpawnsInFlight = new Map(); // ownerSessionId → state of its spawn whose openTerminal has not settled
 const panelReopenAfterSpawn = new Set(); // owners whose Shell was clicked again mid-close
 
 const PANEL_TERMINAL_ID_PREFIX = 'panel:';
@@ -33,7 +33,12 @@ function rekeyPanelTerminalState(oldId, newId) {
     panelTerminals.delete(oldId);
     panelTerminals.set(newId, state);
   }
-  if (panelSpawnsInFlight.delete(oldId)) panelSpawnsInFlight.add(newId);
+  const spawning = panelSpawnsInFlight.get(oldId);
+  if (spawning) {
+    spawning.ownerSessionId = newId;
+    panelSpawnsInFlight.delete(oldId);
+    panelSpawnsInFlight.set(newId, spawning);
+  }
   if (panelReopenAfterSpawn.delete(oldId)) panelReopenAfterSpawn.add(newId);
   if (panelTerminalOwnerId === oldId) panelTerminalOwnerId = newId;
 }
@@ -265,7 +270,7 @@ async function openPanelTerminal(ownerSessionId) {
   const entry = createTerminalEntry(session, { mount: panelTerminalRegionEl, panel: true });
   mountPanelTerminal(ownerSessionId);
 
-  panelSpawnsInFlight.add(ownerSessionId);
+  panelSpawnsInFlight.set(ownerSessionId, state);
   let result;
   try {
     result = await window.api.openTerminal(
