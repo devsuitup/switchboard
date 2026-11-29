@@ -84,7 +84,7 @@ function checkDocs({ files, labels, body = '', documents = {}, previousDocuments
   const uncovered = [...new Set([...trackedFiles, ...files])].filter(isAppPath).filter(file => covering(file).length === 0);
   const report = ['Uncovered app files (' + uncovered.length + '), advisory:', ...uncovered.map(file => '  ' + file)];
   const changedBody = doc => Object.hasOwn(documents, doc)
-    && docBody(documents[doc]).replace(/\s/g, '') !== docBody(previousDocuments[doc]).replace(/\s/g, '');
+    && docBody(documents[doc]).replace(/[\s\p{Cc}\p{Cf}]/gu, '') !== docBody(previousDocuments[doc]).replace(/[\s\p{Cc}\p{Cf}]/gu, '');
   const hasChangedCoverageDoc = files.some(file => isCoverageDoc(file) && trackedFiles.includes(file) && changedBody(file));
   const reason = body.split(/\r?\n/).some(line => {
     const match = line.match(/^[ \t]*(?:[-*+][ \t]+)?no docs:[ \t]*(\S.*)$/i);
@@ -150,8 +150,14 @@ if (require.main === module) {
         ? execFileSync('gh', ['api', `repos/${opts.repo}/pulls/${opts.pr}`, '--jq', '.body // ""'], { encoding: 'utf8' }) : '';
       const base = execFileSync('git', ['merge-base', opts.base, opts.head], { cwd: root, encoding: 'utf8' }).trim();
       const baseFiles = new Set(execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', base], { cwd: root, encoding: 'utf8' }).split('\0'));
-      const previousDocuments = Object.fromEntries(files.filter(file => isCoverageDoc(file) && baseFiles.has(file))
-        .map(file => [file, execFileSync('git', ['show', base + ':' + file], { cwd: root, encoding: 'utf8' })]));
+      const status = execFileSync('git', ['diff', '--name-status', '-M', '-C', '--find-copies-harder', '-z', `${opts.base}...${opts.head}`], { encoding: 'utf8' }).split(' ');
+      const sources = new Map();
+      for (let i = 0; i < status.length - 1;) {
+        if (/^[RC]/.test(status[i])) { sources.set(status[i + 2], status[i + 1]); i += 3; } else i += 2;
+      }
+      const source = file => sources.get(file) || file;
+      const previousDocuments = Object.fromEntries(files.filter(file => isCoverageDoc(file) && baseFiles.has(source(file)))
+        .map(file => [file, execFileSync('git', ['show', base + ':' + source(file)], { cwd: root, encoding: 'utf8' })]));
       result = checkDocs({ files, labels, body, documents, previousDocuments, trackedFiles });
     }
     console.log(result.message);
