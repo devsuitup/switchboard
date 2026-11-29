@@ -23,51 +23,10 @@ This is the **#1 fork-specific feature** (upstream PR #47 still pending). It per
 |---|---|
 | `session-transitions.js` | Detects spawn/completion of local subagents (settle tick, stability ladder, late re-announce) and emits `subagent-spawned` / `subagent-completed` to the renderer. See "Not resurrecting finished subagents" and "The liveness signal needs a clock of its own". |
 
-### Fork tab identity (CLI 2.1.302, #1350)
+### Fork tab identity
 
-A row's Fork action starts a temporary PTY with `forkFrom` set to the
-source id. CLI 2.1.302 copies the conversation into a new transcript, rewrites
-its `sessionId` fields to the new id, and need not write `forkedFrom`.
-A `custom-title` entry may precede the first turn.
-
-`readNewSessionSignals` retains the first substantive user/assistant turn.
-While the PTY still awaits its fork id, `detectSessionTransitions` compares
-that turn with the source transcript in the same project folder: a nonempty
-UUID, the turn type, and the complete message must agree. Identical prompt text
-with a different UUID is insufficient. The candidate must also be absent from
-the pre-spawn file snapshot and differ from the source and temporary ids. The
-existing 512 KiB header limit and size/mtime cache still apply; metadata-only
-writes remain eligible for a later watcher event. Existing `forkedFrom`,
-original-session-id and snapshot-owner signals retain their behavior.
-
-Creation time alone cannot distinguish a concurrent unrelated session, and
-copied message timestamps predate the spawn. Searching for the source's last
-UUID would require reading beyond the bounded header and can race a source
-that keeps growing. The leading UUID and message establish copied history
-without either dependency. They do not distinguish two simultaneous forks
-with the same copied history; process ownership for that ambiguity is a
-separate concern.
-
-A match uses the existing `rekeySession` path and sends
-`session-forked(tempId, newId, 'fork')` to the renderer. Once resolved,
-this new copied-turn signal is disabled for that PTY. This change does not
-rename or mark the copied title.
-
-The launch snapshot in `main.js` enumerates all direct `*.jsonl` entries
-under `PROJECTS_DIR / encodeProjectPath(spawnCwd)`; nested subagents are
-intentionally excluded. The populated-folder regression executes the shipped
-launch handler and verifies all 25 root transcripts before detecting the new
-fork. No one-file truncation was reproduced. A reported `knownFiles=1`
-must be compared with that exact root and cwd-derived folder, not a grouped
-sidebar project or another configuration root.
-
-Absence of a `[detect]` line is not proof the detector was not called:
-directory-read failure returns before logging, and zero new files skips the
-candidate loop. Folder mismatch uses `[fork-detect]` instead. Before this
-fix a complete 2.1.302 candidate was rejected and then added to known files,
-so subsequent calls with no other new files were silent. Whether the
-installed report also involved a different root/folder or missing watcher
-events has not been established; no live user session files were inspected.
+See [cli-session-state.md](cli-session-state.md#fork-tab-identity) for launch
+identity, bounded transcript matching and re-key invariants.
 
 ### IPC bridge (main ↔ renderer)
 

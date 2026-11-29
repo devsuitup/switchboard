@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const { StringDecoder } = require('node:string_decoder');
 const { isDeepStrictEqual } = require('node:util');
 const { readSubagentMeta, classifyUserText, workflowRunDirectories } = require('./read-session-file');
 const { classifyTranscriptPath } = require('./subagent-attribution');
@@ -472,18 +473,17 @@ function detectSubagentTransitions(sessionId, session, folderPath) {
 
 // --- Fork detection ---
 
-/** Read first few lines of a new .jsonl to extract signals.
- *  Skips file-history-snapshot lines which can be very large (tens of KB)
- *  and reads up to 512KB to find the first user/assistant entry. */
+// see .ai/contexts/cli-session-state.md ("Fork tab identity")
 const signalsCache = new Map();
 const SIGNALS_CACHE_MAX = 256;
+const SIGNAL_READ_BYTES = 8 * 1024 * 1024;
 
 function readNewSessionSignals(filePath) {
   let stat;
   try { stat = fs.statSync(filePath); } catch { stat = null; }
   const cached = stat && signalsCache.get(filePath);
   if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached.signals;
-  const signals = readSignalsFromDisk(filePath, stat ? Math.min(stat.size, 524288) : 524288);
+  const signals = readSignalsFromDisk(filePath, stat ? Math.min(stat.size, SIGNAL_READ_BYTES) : SIGNAL_READ_BYTES);
   if (stat) {
     if (signalsCache.size >= SIGNALS_CACHE_MAX) signalsCache.clear();
     signalsCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, signals });
@@ -491,46 +491,78 @@ function readNewSessionSignals(filePath) {
   return signals;
 }
 
-function readSignalsFromDisk(filePath, length) {
+function* readSignalEntries(filePath, length, position = 0) {
+  const fd = fs.openSync(filePath, 'r');
   try {
-    const fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.alloc(length);
-    const bytesRead = fs.readSync(fd, buf, 0, length, 0);
-    fs.closeSync(fd);
-    const head = buf.toString('utf8', 0, bytesRead);
-    const lines = head.split('\n').filter(Boolean);
-    let forkedFrom = null;
-    let slug = null;
-    let parentSessionId = null;
-    let hasSnapshots = false;
-    let cleared = false;
-    let hasTurn = false;
-    let firstTurn = null;
-    for (const line of lines) {
-      const entry = JSON.parse(line);
-      // Skip snapshot lines — they carry no fork/session signals
+    const buf = Buffer.alloc(64 * 1024);
+    const decoder = new StringDecoder('utf8');
+    let pending = '';
+    let skipPartial = position > 0 && fs.readSync(fd, buf, 0, 1, position - 1) > 0 && buf[0] !== 10;
+    while (length > 0) {
+      const bytesRead = fs.readSync(fd, buf, 0, Math.min(length, buf.length), position);
+      if (!bytesRead) break;
+      length -= bytesRead;
+      position += bytesRead;
+      const lines = (pending + decoder.write(buf.subarray(0, bytesRead))).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (skipPartial) { skipPartial = false; continue; }
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (entry && typeof entry === 'object') yield entry;
+      }
+      if (skipPartial) pending = '';
+    }
+    if (!skipPartial && pending) {
+      let entry;
+      try { entry = JSON.parse(pending + decoder.end()); } catch {}
+      if (entry && typeof entry === 'object') yield entry;
+    }
+  } finally { fs.closeSync(fd); }
+}
+
+function readSignalsFromDisk(filePath, length) {
+  let forkedFrom = null;
+  let slug = null;
+  let parentSessionId = null;
+  let hasSnapshots = false;
+  let cleared = false;
+  let hasTurn = false;
+  let firstTurn = null;
+  try {
+    for (const entry of readSignalEntries(filePath, length)) {
       if (entry.type === 'file-history-snapshot') { hasSnapshots = true; continue; }
+      if (entry.type?.startsWith('api-request')) continue;
       if (entry.forkedFrom) forkedFrom = entry.forkedFrom.sessionId;
       if (entry.slug && !slug) slug = entry.slug;
       if (entry.sessionId && !parentSessionId) parentSessionId = entry.sessionId;
       if (entry.type === 'user') {
         const text = typeof entry.message?.content === 'string' ? entry.message.content : '';
         const kind = classifyUserText(text);
-        // see .ai/contexts/cli-session-state.md ("Owner of a /clear transcript")
         if (kind.kind === 'skip') continue;
         cleared = kind.kind === 'command' && isClearCommand(kind.text);
       }
-      // Stop after finding a user or assistant message
       if (entry.type === 'user' || entry.type === 'assistant') {
         hasTurn = true;
         firstTurn = { uuid: entry.uuid, type: entry.type, message: entry.message };
         break;
       }
     }
-    return { forkedFrom, slug, parentSessionId, hasSnapshots, cleared, hasTurn, firstTurn };
-  } catch {
-    return { forkedFrom: null, slug: null, parentSessionId: null, hasSnapshots: false, cleared: false, hasTurn: false, firstTurn: null };
-  }
+  } catch {}
+  return { forkedFrom, slug, parentSessionId, hasSnapshots, cleared, hasTurn, firstTurn };
+}
+
+function sourceContainsTurn(filePath, turn) {
+  const matches = entry => entry?.uuid === turn.uuid && entry.type === turn.type
+    && isDeepStrictEqual(entry.message, turn.message);
+  if (matches(readNewSessionSignals(filePath).firstTurn)) return true;
+  try {
+    const size = fs.statSync(filePath).size;
+    for (const entry of readSignalEntries(filePath, Math.min(size, SIGNAL_READ_BYTES), Math.max(0, size - SIGNAL_READ_BYTES))) {
+      if (matches(entry)) return true;
+    }
+  } catch {}
+  return false;
 }
 
 const CLEAR_OWNER_WAIT_MS = 60000;
@@ -625,6 +657,10 @@ function rekeySession(sessionId, newId, session, currentFiles, kind, background)
 async function drainMetadataWrites() { await Promise.all([...metadataWrites]); }
 
 function publishRekey(sessionId, newId, session, currentFiles, kind, background) {
+  if (kind === 'fork' && activeSessions.has(newId)) {
+    session.knownJsonlFiles?.delete(newId + '.jsonl');
+    return;
+  }
   rekeyGeneration++;
   log.info(`[session-transition] ${sessionId} → ${newId} (${kind})`);
   session.knownJsonlFiles = new Set(currentFiles);
@@ -779,6 +815,12 @@ function detectSessionTransitions(folder) {
       continue;
     }
 
+    if (session.forkFrom && !session.realSessionId && currentFiles.includes(sessionId + '.jsonl')) {
+      session.realSessionId = sessionId;
+      session.knownJsonlFiles.add(sessionId + '.jsonl');
+      continue;
+    }
+
     const newFiles = currentFiles.filter(f => !session.knownJsonlFiles.has(f));
 
     if (newFiles.length > 0) log.debug(`[detect] session=${sessionId} forkFrom=${session.forkFrom||'none'} folder=${folder} newFiles=${newFiles.length} knownCount=${session.knownJsonlFiles.size} currentCount=${currentFiles.length}`);
@@ -791,6 +833,10 @@ function detectSessionTransitions(folder) {
     for (const newFile of newFiles) {
       const newFilePath = path.join(folderPath, newFile);
       const newId = path.basename(newFile, '.jsonl');
+      if (activeSessions.has(newId)) {
+        if (newId !== sessionId) emptyFiles.add(newFile);
+        continue;
+      }
       const signals = readNewSessionSignals(newFilePath);
 
       // File exists but has no parseable content yet — skip and retry next cycle
@@ -830,9 +876,7 @@ function detectSessionTransitions(folder) {
       const awaitingFork = Boolean(session.forkFrom && !session.realSessionId);
       if (!matched && awaitingFork && newId !== session.forkFrom && newId !== sessionId
         && typeof signals.firstTurn?.uuid === 'string' && signals.firstTurn.uuid && signals.firstTurn.message) {
-        const source = readNewSessionSignals(path.join(folderPath, session.forkFrom + '.jsonl')).firstTurn;
-        matched = !!source && source.uuid === signals.firstTurn.uuid && source.type === signals.firstTurn.type
-          && isDeepStrictEqual(source.message, signals.firstTurn.message);
+        matched = sourceContainsTurn(path.join(folderPath, session.forkFrom + '.jsonl'), signals.firstTurn);
       }
       let pendingOwner = false;
       // see .ai/contexts/cli-session-state.md ("Owner of a /clear transcript")

@@ -181,6 +181,9 @@ including the existing fork precedence. Git detection, actual cwd selection,
 attach, sandbox wrapping, pre-launch shell prefix, shell quoting and MCP/IDE
 startup stay in main. Characterization tests run the shipped argv block with
 the same golden arrays before and after extraction.
+Claude forks include `--session-id <tabId>` alongside `--resume <sourceId>`
+and `--fork-session`. Transcript identity and fallback invariants live in
+[cli-session-state.md](cli-session-state.md#fork-tab-identity).
 The sandbox bind list delegates to the adapter's shared `parseAddDirs()` so
 the two consumers keep identical comma-splitting and whitespace handling.
 

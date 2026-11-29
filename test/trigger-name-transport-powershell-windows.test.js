@@ -128,7 +128,7 @@ const EXISTING = [
   ['a resume', { isNew: false, transcript: true, options: { addDirs: 'C:\\space dir\\', appendSystemPrompt: 'two  spaces & ^ %PATH% |<> $env:PATH `x` ;' } },
     ['--resume', ID, '--add-dir', 'C:\\space dir\\', '--append-system-prompt', 'two  spaces & ^ %PATH% |<> $env:PATH `x` ;']],
   ['a fork', { isNew: true, options: { forkFrom: 'src id', permissionMode: 'plan', appendSystemPrompt: 'say "hi" a" b\\' } },
-    ['--resume', 'src id', '--fork-session', '--permission-mode', 'plan', '--append-system-prompt', 'say "hi" a" b\\']],
+    ['--resume', 'src id', '--fork-session', '--session-id', ID, '--permission-mode', 'plan', '--append-system-prompt', 'say "hi" a" b\\']],
   ['a launch with IDE emulation', { isNew: true, options: { mcpEmulation: true } }, ['--session-id', ID, '--ide']],
 ];
 const DIRECT = ['--x', '', 'a b', 'a" b', 'a\\', 'say "hi"', '\\"', "it's", '$env:PATH', '%PATH%', 'a;b&c', ' "a" "b" ', 'a b\\\\'];

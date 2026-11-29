@@ -178,11 +178,12 @@ Additional Directories is passed only with Workspace write or Full access.
 ## Fork
 
 **Fork session** on a Claude row starts a new session with
-`claude --resume <id> --fork-session`, using the project's effective settings —
+`claude --resume <id> --fork-session --session-id <new-id>`, using the project's effective settings —
 including Worktree, which adds `--worktree [name]`: the fork then runs in a new
-worktree (see [Worktree sessions](worktrees.md)). The CLI copies the conversation into a new session id; the original is left
-as it was. The new row appears at once and takes the new id when the CLI
-writes the forked transcript.
+worktree (see [Worktree sessions](worktrees.md)). The CLI copies the conversation into the new session; the original is left
+as it was. The new row appears at once with its allocated id. If the CLI
+writes a different id, Switchboard links the tab when it identifies the
+forked transcript, including forks beginning at a compact summary.
 
 For Codex, see [Codex sessions](#codex-sessions). For a first session on an SSH
 host, use **New session…** on a saved, enabled host in

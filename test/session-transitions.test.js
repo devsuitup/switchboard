@@ -1541,3 +1541,100 @@ test('fork detection: a CLI 2.1.302 title-only write remains eligible when copie
     assertFork302(h);
   } finally { cleanup(tmp); }
 });
+
+
+test('fork fallback: skips large metadata and matches a compact summary in the bounded source tail', t => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const { source, fork, head } = require('./fixtures/compacted-fork.cjs').writeCompactedFork(h.dir);
+    assert.equal(fork.split('\n')[299].includes('isCompactSummary'), true);
+    assert.equal(fork.indexOf('{"type":"user"'), 1817552);
+    assert.equal(Buffer.byteLength(head), 1067278);
+    assert.throws(() => JSON.parse(head.slice(0, 512 * 1024).split('\n').at(-1)), SyntaxError);
+    assert.throws(() => JSON.parse(fork.slice(0, 512 * 1024).split('\n').at(-1)), SyntaxError);
+    const sourceFds = new Set();
+    const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
+    let sourceBytes = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (file === source) sourceFds.add(fd);
+      return fd;
+    });
+    t.mock.method(fs, 'readSync', (fd, ...args) => {
+      const bytes = read(fd, ...args);
+      if (sourceFds.has(fd)) sourceBytes += bytes;
+      return bytes;
+    });
+    t.mock.method(fs, 'closeSync', fd => { sourceFds.delete(fd); return close(fd); });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('fork-302'), h.session, 'compacted fork must match the source tail past the snapshot prelude');
+    assert.ok(sourceBytes <= 16 * 1024 * 1024 + 1, 'source reads must stay within the head plus tail budgets');
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+test('fork fallback: an incomplete last line preserves earlier legacy signals', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'),
+      JSON.stringify({ type: 'mode', forkedFrom: { sessionId: 'source-id' } }) + '\n{"type":"api-request-blob","data":"partial');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('fork-302'), h.session, 'truncated tail must not erase a complete forkedFrom signal');
+  } finally { cleanup(tmp); }
+});
+
+for (const signal of ['copied-turn', 'forkedFrom', 'parentSessionId']) {
+  test('fork fallback: simultaneous forks keep distinct files with ' + signal, () => {
+    const tmp = mkTmp();
+    try {
+      const h = fork302Fixture(tmp);
+      const second = makePtySession(h.folder, { forkFrom: 'source-id', knownJsonlFiles: new Set(['source-id.jsonl']) });
+      h.activeSessions.set('temp-two', second);
+      for (const id of ['a-fork', 'b-fork']) {
+        const content = signal === 'copied-turn' ? fork302.replaceAll('fork-302', id)
+          : JSON.stringify({ type: 'user', ...(signal === 'forkedFrom'
+            ? { forkedFrom: { sessionId: 'source-id' } } : { sessionId: 'source-id' }) }) + '\n';
+        fs.writeFileSync(path.join(h.dir, id + '.jsonl'), content);
+      }
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assert.equal(h.activeSessions.size, 2, 'simultaneous forks must not overwrite the first assigned tab');
+      assert.deepEqual(new Set(h.activeSessions.keys()), new Set(['a-fork', 'b-fork']));
+      assert.deepEqual(new Set(h.activeSessions.values()), new Set([h.session, second]));
+      assert.equal(second.knownJsonlFiles.has('a-fork.jsonl'), false, 'occupied candidates stay eligible for other tabs');
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork fallback: even an exited keyed candidate cannot be overwritten and remains eligible', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const occupied = makePtySession(h.folder, { exited: true });
+    h.activeSessions.set('fork-302', occupied);
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('fork-302'), occupied, 'a keyed candidate must not be overwritten even when exited');
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false);
+    h.activeSessions.delete('fork-302');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+test('fork launch: its own transcript settles identity before a matching sibling is considered', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    fs.writeFileSync(path.join(h.dir, 'a-sibling.jsonl'), fork302.replaceAll('fork-302', 'a-sibling'));
+    fs.writeFileSync(path.join(h.dir, 'temp-id.jsonl'), '');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('temp-id'), h.session, 'the requested transcript id must win over a sibling fork');
+    assert.equal(h.session.realSessionId, 'temp-id', 'own transcript must end pending fork detection');
+    assert.equal(h.events.filter(e => e.channel === 'session-forked').length, 0);
+    fs.writeFileSync(path.join(h.dir, 'later.jsonl'), fork302.replaceAll('fork-302', 'later'));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('temp-id'), h.session);
+  } finally { cleanup(tmp); }
+});

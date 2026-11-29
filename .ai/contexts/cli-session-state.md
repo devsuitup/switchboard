@@ -830,9 +830,8 @@ for its fork's transcript, which holds only snapshots until the first prompt.
 Such a file is taken as the fork only when `clearOwner` (it answers for any
 session id, not only a `/clear`) says the CLI under this PTY writes it. A
 `pending` owner is rechecked like a `/clear`; `other` or `unknown` leave the
-file eligible, and its first turn decides through `forkedFrom` or
-`parentSessionId`, as for any fork. Before, any snapshot-only file in the
-folder was taken, including another session's `/clear` or new session.
+file eligible, and its first turn decides through the lineage signals or
+copied-turn matching described in [Fork tab identity](#fork-tab-identity).
 
 `readNewSessionSignals()` recognises the file by its first user record that is
 not local-command bookkeeping, through `classifyUserText()` — the caveat record
@@ -1132,3 +1131,48 @@ This snapshot grants no process-tree stop authority. Deletion discovery keeps
 headless runs visible as uncontrolled external execution until a later guarded
 stop adapter supplies matching ownership and death evidence. No scheduler claim,
 launch or status-evidence behavior is changed.
+
+## Fork tab identity
+
+A Claude fork requests the tab's allocated UUID at launch:
+`--resume <sourceId> --fork-session --session-id <tabId>`. The shared Claude
+builder supplies these arguments to local PTYs, shell wrappers, WSL and the
+Linux sandbox. The remote tmux launcher creates fresh conversations and has
+no fork argument path. Codex uses its own adapter and fork arguments.
+
+The launch snapshot contains every direct `*.jsonl` entry under
+`PROJECTS_DIR / encodeProjectPath(spawnCwd)`, excluding nested subagents.
+When the tab's own transcript appears, even before it contains a turn,
+`detectSessionTransitions` records that id as resolved and ends that scan for
+the tab without emitting a re-key event.
+
+If Claude writes a different id, detection considers files absent from the
+launch snapshot. Header reads use 64 KiB blocks up to an 8 MiB budget and stop
+at the first substantive user/assistant turn. Snapshot records and
+`api-request*` records do not supply identity signals. JSON is parsed per
+line; an incomplete trailing line cannot erase earlier signals. Metadata-only
+files remain eligible for later writes under the existing freshness rules.
+Header signals are cached by file size and mtime.
+
+While a tab awaits its fork id, the candidate's first substantive turn must
+have a nonempty UUID, the same type and the same complete message as a source
+turn. Detection checks the source's first turn, then at most the last 8 MiB
+of the source, discarding an incomplete leading line in that tail window.
+This admits a fork beginning at a compact summary. A matching turn outside
+both source windows supplies no copied-turn match; the detector does not
+scan the entire source. Matching text alone is insufficient. The source and
+temporary ids are excluded from copied-turn candidates. Existing
+`forkedFrom`, original-session-id and snapshot-owner signals also apply.
+
+A candidate already keyed in `activeSessions`, including an exited entry,
+is skipped without adding it to that tab's known-file set. Publishing a fork
+re-key also refuses an occupied target. Two forks therefore cannot overwrite
+the same tab entry. If Claude ignores the requested ids, identical copied
+history still cannot prove which of two unclaimed files belongs to each PTY;
+the fallback assigns distinct files in directory order.
+
+A fallback match uses `rekeySession` and emits
+`session-forked(tempId, newId, 'fork')`. Resolution disables the copied-turn
+and snapshot-owner launch fallback. It does not forbid every subsequent
+re-key: the existing explicit lineage, /clear and continuation paths remain
+available. Copied titles are not renamed by detection.
