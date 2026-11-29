@@ -40,9 +40,9 @@ terminal area and, in grid mode, its card. Every button and shortcut goes
 through it; with no owner every button is disabled and unpressed. The bar
 re-syncs from `switchPanel`, session destruction, grid layout and card removal,
 and a MutationObserver on the terminal area's style (Agents, Stats, Settings,
-transcripts, file viewers). Detection and forking re-key the file panel state
-and activate the new id before registering the terminal, then sync after
-registration, so Changes stays open across a fork.
+transcripts, file viewers). Detection and forking re-key the file panel state,
+then activate the new id if the old session was active, then register the
+terminal, then sync, so Changes stays open across a fork.
 
 One visible enabled button is the Tab stop. Up/Down wrap; Home/End select the
 edges. If the focused Diff disappears, focus goes to the first enabled button
@@ -85,7 +85,7 @@ Ending:
   another answer; process exit only for an existing file panel state, never
   allocating one.
 - MCP off over a shown unanswered diff marks it resolved (`tab.cliStopped`):
-  Accept and Reject go and Save is off, since the bridge answered it at
+  Accept and Reject go and Save is off, since the bridge resolved it at
   shutdown. It stays readable, reattached when the session is shown again,
   until a tool switch (which destroys it rather than parking it, so an exited
   CLI gains no waiting badge) or close.
@@ -96,9 +96,11 @@ A deferred file open belongs to `tab.pendingTouchedOpen`, survives parking and
 replays only when that tab ends in the slot; another diff ending neither
 replays nor clears it, and closing its parked tab drops only that tab's.
 
-The bridge answers each openDiff when its pending entry resolves, not in a
-later continuation, so `shutdownMcpServer` answers every pending diff before
-closing the WebSocket.
+The bridge sends each openDiff answer when its pending entry resolves, not in
+a later continuation, so `shutdownMcpServer` resolves every pending diff before
+it closes the WebSocket, while an answer can still go out. `sendResult` sends
+only on an open WebSocket: a proposal still pending after the CLI disconnected
+is resolved at shutdown with nothing sent.
 
 Shell keeps its own lifecycle. Only Diff sets the generic
 `#tool-bar [data-badge]` hook (a Shell badge is #505).
