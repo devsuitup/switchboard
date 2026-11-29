@@ -182,7 +182,7 @@ class ViewerPanel {
     return buffer !== this._agreedBase && buffer !== seenDisk;
   }
 
-  // see .ai/contexts/viewer-panel.md ("An open aimed at a file tab")
+  // see .ai/contexts/viewer-panel.md ("A document not yet in the editor")
   _hasDocument() {
     return this._pendingContent !== null || !!this.editorView;
   }
@@ -502,7 +502,7 @@ class ViewerPanel {
     }
   }
 
-  // see .ai/contexts/viewer-panel.md ("One viewer, several file tabs")
+  // see .ai/contexts/viewer-panel.md ("Snapshots and save tokens")
   _recordDetachedSave(token, content, result) {
     if (result && result.ok !== false) this._detachedSaves.set(token, { written: asEditorText(content) });
     else this._detachedSaves.set(token, { error: (result && result.error) || 'unknown error' });
@@ -610,7 +610,7 @@ class ViewerPanel {
     if (window.cmResetHistory) window.cmResetHistory(this.editorView);
   }
 
-  // see .ai/contexts/viewer-panel.md ("An open aimed at a file tab")
+  // see .ai/contexts/viewer-panel.md ("A document not yet in the editor")
   hasUnsavedEdits() {
     return this._isDirty();
   }
@@ -628,7 +628,7 @@ class ViewerPanel {
     this._reloadFromDisk();
   }
 
-  // see .ai/contexts/viewer-panel.md ("One viewer, several file tabs")
+  // see .ai/contexts/viewer-panel.md ("Snapshots and save tokens")
   snapshot() {
     if (!this._hasDocument() || !this.filePath) return null;
     return { filePath: this.filePath, content: this._buffer(), agreedBase: this._agreedBase, lastSeenDisk: this._lastSeenDisk, token: this._token };
