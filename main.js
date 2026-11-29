@@ -38,6 +38,13 @@ log.transports.console.level = app.isPackaged ? 'info' : 'debug';
 const LOG_DEBUG_ON = log.transports.file.level === 'debug' || log.transports.console.level === 'debug';
 const { createPowerLog } = require('./src/main/app/power-log');
 let powerLog;
+const { createHeartbeatBuffer, createActivityRecorder, startMainHangWatchdog } = require('./src/main/app/main-hang-watchdog');
+const { instrumentIpcMain } = require('./src/main/app/ipc-activity');
+const { registerClipboardIpc } = require('./src/main/app/clipboard-ipc');
+const mainHeartbeat = createHeartbeatBuffer();
+const mainActivity = createActivityRecorder(mainHeartbeat);
+instrumentIpcMain(ipcMain, mainActivity);
+let mainHangWatchdog;
 
 // Opt-in activity trace — see docs/activity-trace.md.
 const activityTrace = require('./src/main/shared/activity-trace');
@@ -1327,16 +1334,16 @@ ipcMain.handle('show-item-in-folder', (_event, filePath) => {
   }
 });
 
-// --- IPC: read clipboard (terminal right-click paste; see clipboard-write-text) ---
-ipcMain.handle('read-clipboard', () => clipboard.readText());
-
-// --- IPC: clipboard write ---
+// --- IPC: clipboard read (terminal right-click paste), write, has-image ---
 // The renderer's navigator.clipboard.writeText is gated on focus/user-activation and
 // is flaky-to-dead on Linux/Wayland (Ozone). The main-process clipboard has no such
 // strings attached, so all terminal copies go through here.
-ipcMain.handle('clipboard-write-text', (_event, text) => {
-  if (typeof text === 'string') clipboard.writeText(text);
-});
+// A terminal is a text stream, so an image can't ride a text paste. When one is on
+// the clipboard the renderer forwards Ctrl+V (0x16) to the PTY instead of doing a
+// text paste, so the child — e.g. Claude Code — runs its own native clipboard paste
+// and reads the image straight off the system clipboard (the same thing a regular
+// terminal does). clipboard-has-image just reports whether to take that path.
+registerClipboardIpc({ ipcMain, clipboard, activity: mainActivity, trace, traceOn: () => TRACE.on });
 
 ipcMain.handle('popup-app-menu', (_event, position) => {
   const menu = Menu.getApplicationMenu();
@@ -1351,14 +1358,6 @@ ipcMain.handle('toggle-full-screen', () => {
   mainWindow.setFullScreen(!mainWindow.isFullScreen());
   return mainWindow.isFullScreen();
 });
-
-// --- IPC: does the clipboard hold an image? ---
-// A terminal is a text stream, so an image can't ride a text paste. When one is on
-// the clipboard the renderer forwards Ctrl+V (0x16) to the PTY instead of doing a
-// text paste, so the child — e.g. Claude Code — runs its own native clipboard paste
-// and reads the image straight off the system clipboard (the same thing a regular
-// terminal does). This just reports whether to take that path.
-ipcMain.handle('clipboard-has-image', () => !clipboard.readImage().isEmpty());
 
 // --- IPC: MCP bridge ---
 ipcMain.on('mcp-diff-response', (_event, sessionId, diffId, action, editedContent) => {
@@ -4613,6 +4612,7 @@ if (!app.isPackaged) {
   });
 
   app.whenReady().then(async () => {
+    mainHangWatchdog = startMainHangWatchdog({ buffer: mainHeartbeat, recorder: mainActivity, logFile: hangLogFile(), Worker, log });
     if (process.platform === 'win32') void configureWindowsJobHelper(message => log.warn(message), readWindowsDaemonPids).start();
     await legacySearchCleanup;
     // Content Security Policy — restrict what the renderer can load or execute.
@@ -4893,13 +4893,17 @@ function exitOnce() {
   exitRequested = true;
   app.exit();
 }
+function hangLogFile() {
+  try { return path.join(path.dirname(log.transports.file.getFile().path), 'main-hang.log'); }
+  catch { return path.join(app.getPath('logs'), 'main-hang.log'); }
+}
 let nonDatabaseResourcesStopped = false;
 let taskRecordsStopped;
 function stopNonDatabaseResources(closeTrace = false) {
   if (nonDatabaseResourcesStopped) return;
   nonDatabaseResourcesStopped = true;
   const cleanup = [
-    () => stopScheduler?.(), () => mainLoopMonitor.stop(), () => shutdownAllMcp(),
+    () => stopScheduler?.(), () => mainLoopMonitor.stop(), () => mainHangWatchdog?.stop(), () => shutdownAllMcp(),
     () => localTranscriptTracker.dispose(), () => unsubscribeTaskJobs(),
     () => { taskRecordsStopped = Promise.resolve().then(() => taskRecords.dispose()); return taskRecordsStopped; },
     () => { if (projectsWatcher) { projectsWatcher.close(); projectsWatcher = null; } },
