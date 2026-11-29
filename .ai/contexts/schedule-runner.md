@@ -62,8 +62,8 @@ covers:
   hint.
 - Run now uses `Manual run <name>` in logs, ActivityWatch and live tracking/resume questions; exit IPC keeps the plain name plus `manual`.
   `memory-workfiles-view.js` subscribes once at script load, independently of the tab. Persistent B8 notices use `ScheduleRun:<sessionId>` for
-  manual runs and `ScheduleRun:<projectPath>:<name>` for cron; cron failures replace the prior notice and accumulate since renderer load,
-  unaffected by dismissal or success.
+  manual runs and `ScheduleRun:<projectPath>:<name>` for cron; cron failures replace the prior notice and accumulate a failure count since
+  renderer load, unaffected by dismissal or success.
 - Exit-notice IDs differ from launch refusals’ `RunSchedule:<filePath>`: a fast exit or retry cannot clear them. No modal or exit-success
   toast. Fallback uses `ScheduleBackground:<projectPath>:<name>`; persistence failure uses `ScheduleResult:<projectPath>:<name>`. Tests:
   `test/run-schedule-now-result.test.js` (real extracted launcher/IPC, disposable files, fake child events; module-specific loader checks
@@ -74,13 +74,15 @@ covers:
 
 - `scheduleRegistry(getSetting, setSetting, seed)` rereads `scheduleProjects` for `list`, `add` and `remove`; main’s writer-backed methods are
   asynchronous. Only absent/non-array data seeds; an empty array stays empty. Main awaits seeding before scheduler/trigger startup, including
-  deletion-hold wait failure/timeout. Claude launch and `add-project` register projects; `remove-project` removes them. Transcript cwd never
+  deletion-hold wait failure/timeout. Seeding before any session can run prevents a sandboxed session from planting a project into that seed.
+  Claude launch and `add-project` register projects; `remove-project` removes them. Transcript cwd never
   continually enrolls projects. Main uses `scheduleProjects()` → `writer.scheduleRegistry(seed)` in `session-index-writer.js`; seed calls
   `listSettingKeys('project:')`.
 - `initialScheduleProjects(listProjectSettingKeys)` seeds existing absolute local directories from `project:<path>` keys, plus transcript
   folders whose `verifiedTranscriptCwd` resolves/encodes back to the folder and whose project has a schedule and a `.git` file/directory.
   Setting keys have no host alias: a remote setting whose path also exists locally can seed that local directory. Other projects register on
-  their first app launch.
+  their first app launch. Keep the transcript-folder seed source: v0.0.85 ran schedules from every transcript folder, so dropping it would
+  silently stop upgrading users’ schedules.
 - Accepted residual (maintainer decision 2026-10-02): a pre-upgrade planted folder with both `.git` and a schedule can enter the one-time seed
   and inherits its enclosing project’s sandbox setting. The `.git` check only excludes non-repositories; it does not establish trusted origin.
   See [session-cache.md](session-cache.md), “Transcript cwd trust”, and [sandbox.md](../../docs/sandbox.md), “Schedules”, for sandbox write
@@ -88,7 +90,8 @@ covers:
 - Registry, Archive checks and unarchive reset share `normalizeProjectPath`: `fs.realpathSync.native`, then slash normalization; only
   unresolved Windows paths are lowercased. Resolved Windows paths keep disk spelling, preserving case-sensitive directories; Linux/macOS keep
   case. Realpath aliases collapse on every platform. `add` keeps the existing spelling; `remove` removes all equivalents; reads collapse
-  persisted/seed duplicates and invalid entries, keeping the first spelling. Writes occur on seed or cleanup.
+  persisted/seed duplicates and invalid entries, keeping the first spelling. Writes occur on seed or cleanup. Read-time de-duplication repairs
+  registries created before #607; preventing new duplicates alone would still allow those registries to launch two runs per tick.
 - Preserve the surviving spelling: transcript folders and catch-up keys depend on it. Removed aliases’ records stay unused; no
   transcript/state migration occurs. Tests: `test/schedule-registry-paths.test.js` (disposable settings, platform seams, missing paths,
   aliases and resolved Windows case), `test/project-settings-archive.test.js` (legacy Hide with differing case yields one run).
@@ -101,7 +104,8 @@ covers:
   for exactly spelled `catch-up` and `run-as-background`.
 - Cron has five fields (minute/hour/day/month/weekday), local `Date` semantics, day-of-month AND weekday, `*`, comma lists, ranges and steps;
   no `@daily`/`@hourly`, DST compensation or sub-minute precision. `buildScheduleCommand` returns `{ claudeArgs }`: `--resume <sid> -p "Run
-  the scheduled task"`, permission mode, allowed tools, then optional model/budget/system prompt/add-dirs; callers quote for their shell.
+  the scheduled task"`, then `--permission-mode`, optional `--model`, optional `--max-budget-usd`, `--allowedTools`, optional
+  `--append-system-prompt`, and one `--add-dir` per directory, in that order; callers quote for their shell.
 - Absent/blank permission mode uses `DEFAULT_SCHEDULE_PERMISSION_MODE` (`auto`, duplicated with `SETTING_DEFAULTS.permissionMode`); an
   explicit mode is passed after trimming. Default tools are `Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch`. CLI keys are
   `permission-mode`, `allowed-tools`, `model`, `max-budget-usd`, `append-system-prompt`, `add-dirs`. Budget must be a non-negative decimal;
@@ -111,6 +115,19 @@ covers:
 - External CLI assumptions: headless `--resume` needs an existing transcript; modes that request tool permission can block an unattended `-p`
   run. Keep pre-seeding and an unattended-compatible permission mode; code constructs that launch but cannot prove every installed CLI
   version’s behavior.
+
+Minimal LF front matter with an indented `cli:` block:
+
+```markdown
+---
+name: Morning audit
+cron: 0 9 * * 1-5
+cli:
+  permission-mode: auto
+  allowed-tools: Read,Glob,Grep
+---
+Review the project and summarize outstanding work.
+```
 
 ## Disabling a schedule file
 
@@ -130,6 +147,9 @@ covers:
   including archived projects. Main injects cache/liveness/archive/known-project/settings/directories and catch-up policy; listing never
   derives policy from env. `listScheduleFiles` shares scanner parser, `scheduleFields` and case-sensitive `isRunnerScheduleFileName`, but
   retains disabled/malformed files and marks links.
+- Shared `scheduleLaunchRefusal` uses the [Launch invariants](#launch-invariants): off-Linux sandbox refused, Linux sandbox add-dirs judged by
+  `scheduleBindRefusals`, unsandboxed add-dirs not judged, launcher error/recovery text unchanged. `test/schedule-list.test.js` covers real
+  main IPC registration and preload exposure with disposable files and plain Node boundaries.
 - Problems include unread front matter (CRLF → save LF), missing cron/prompt, impossible cron/calendar, sandbox refusal and every other
   same-project effective slug. `cronCanMatch` enumerates matcher values and month lengths including leap February, not a one-year search.
   `nextCronMatch(expr, afterMs, horizonMs)` searches strictly later epoch minutes, default `366 * 24 * 60 * MINUTE_MS`; failing days jump to
@@ -156,6 +176,9 @@ covers:
   `dispatchArgs` (different agent/add-dir/leading-dash rules). The create form disables background opt-in for remote/sandbox projects; backend
   rejects sandbox opt-in creation; existing files still fall back. Project wrapper lookup follows `dispatchSettings`’ resolved-cwd rule.
 - External CLI assumption: `--max-budget-usd` is print-only; the application therefore refuses background mode when the cap is present.
+- CLI 2.1.302 measurements in #611 establish that flagless resume continues an existing job (options fork it), not that it resumes a newly
+  pre-seeded transcript without a job directory. Keep the provisional seed and provenance transfer: `--bg --resume <seed>` is not a validated
+  simplification.
 - Keep the provisional seed until job state supplies the full UUID with the launcher stdout’s eight-hex prefix. Append `schedule-provenance`
   to that UUID’s `linkScanPath` transcript when its basename matches, otherwise beside the seed, then remove the provisional file. Provenance
   has schedule metadata/prompt but no user message, `parentUuid` or `uuid`, so it adds no conversation root. Full/header readers accept
@@ -163,11 +186,13 @@ covers:
 - Launch call and identity wait each use `LAUNCH_TIMEOUT_MS` (30 s); the identity wait is also capped by the run deadline. Run budget is
   `BACKGROUND_RUN_LIMIT_MS` (one hour); polling is `withDefaults().pollMs` (500 ms). Parse job ID through `parseDispatchOutput`, diagnostics
   through `stripShellNoise`. Destructive cleanup requires an ID printed by the launcher: never infer ownership from name, cwd or creation
-  time. No printed ID produces `unresolved launch: no job id in the output of claude --bg; no job was stopped or removed`.
+  time: another schedule or the user can start a same-name job there during launch, and a bounded scan can hide a second match. No printed ID
+  produces `unresolved launch: no job id in the output of claude --bg; no job was stopped or removed`.
 - Launcher acknowledgement does not complete a background run. Synthetic lifetime exits after supervision/cleanup settles; `trackScheduleRun`
   stores `kind: bg` and `jobId`, allowing attach before descriptor publication, with no PID for the delete guard. The cron key remains held
   until `onDone`; Agents discovers ordinary daemon job files. Project admission precedes claims/seeding; Run now holds admission until launch
-  acknowledgement.
+  acknowledgement. Admission uses `projectOperationGate`, shared with terminal, background and remote launches; see
+  [project-operation-gate.md](project-operation-gate.md).
 - `watchJob` accepts done/failed only when `lastTerminalAt` (fallback `updatedAt`) is strictly later than `startedAtMs`, yielding exited 0/1;
   stale terminal state and `firstTerminalAt` alone do not count. Stopped with fresh or absent timestamp yields `stopped` and rm without
   another stop. Two consecutive missing state files yield `job-missing` with no cleanup; deadline yields `timed-out`. Every settled outcome,
@@ -175,7 +200,8 @@ covers:
 - Cleanup uses `VERB_TIMEOUT_MS` (15 s) for stop/rm; stop uses cwd if present, otherwise home; rm always uses home. Failed stop prevents rm.
   Active own attach PTYs or other live non-bg descriptors yield `left running, joined`. Recheck attachments and saved `actualId` before stop
   AND after stop before rm: missing state means done; changed identity means unresolved with nothing further removed; unreadable identity
-  defers. These checks are not atomic with daemon verbs.
+  defers. Re-reading after stop prevents removing a short-ID slot reassigned to another session during the stop; only a conditional daemon
+  operation could close the remaining race, since these reads are not atomic with daemon verbs.
 - Once identity is known, monitor record `<data>/schedule-state/background/<jobId>.json` contains job/session identity, cwd/name,
   filePath/slug, manual/dueMs, startedAtMs/deadline and phase; catch-up filename parsing ignores this subdirectory. `running` watches and
   saves outcome/cleanup mode; `cleanup` never recomputes the outcome; `result` only publishes. Persistence failure is logged, so recovery
@@ -183,7 +209,8 @@ covers:
 - Failed/deferred cleanup keeps `cleanupAttempts`: `CLEANUP_ATTEMPTS_PER_START` (3) attempts per process, separated by `retryMs` (default
   `RETRY_MS`, 30 s), resumed next start, with `MAX_CLEANUP_ATTEMPTS` (9) overall before abandonment text is recorded. Successful stop changes
   mode to `rm`, preventing a repeated stop. Joined users end cleanup. Cleanup still pending means no history result yet. Without confirmed
-  session identity, launch failure gets only bounded in-process cleanup retries.
+  session identity, launch failure gets only bounded in-process cleanup retries: a saved monitor without full identity could not be confirmed
+  on the next start.
 - Main’s `writeResult` returns the durable publisher acknowledgement. Only success deletes the monitor record; otherwise phase `result`
   persists for next startup without cleaning again. Settled details carry `resultPending`/`persistenceError`, exit reports include the latter
   even for code zero, and warnings are deduplicated per job/error. Headless `recordResult` likewise returns the persistence error for the exit
@@ -196,7 +223,8 @@ covers:
   Attempts share the job-ID claim set: duplicate claim returns false even when an old stalled scan completes. Any completed bounded scan
   releases the hold. ENOENT directory is empty; ENOENT record race is skipped. Other read errors retain the hold while readable runs are still
   claimed/supervised; retries use the same backoff. Rejection logging deduplicates messages; stall logs once until rejection/resolution. Run
-  now is not held.
+  now is not held. Releasing the hold on the wait bound, or treating a read error as an empty store, previously launched a second run beside
+  a still-working run whose record had not yet been claimed.
 - Resume stubs without a `discovered` promise do not gate. Claims count per encoded-folder/slug key, so multiple recovered runs hold that key
   until the last release. Manual runs are outside this cron overlap guard.
 - Visible suspension: `stop.getHealth()` returns `{ suspended: false }` or `{ suspended: true, reason, path, code, message, since, retryMs }`.
@@ -207,11 +235,12 @@ covers:
 - Renderer rejects older health revisions; list/startup replies cannot erase a newer push. Applied health drives banners and paused rows, not
   stale reply data. `ScheduleSuspended` and `ScheduleResultFailure` error notices exist even with the tab disabled and replace only changed
   text. Tab banners repeat them; runnable next-run rows say `Paused: automatic launches are suspended (next run due …)`. See
-  [ipc-bridge.md](ipc-bridge.md), “Schedules”.
+  [ipc-bridge.md](ipc-bridge.md), “Schedules”. These notices remain independent of the tab because an unreadable store otherwise stops all
+  automatic schedules with only log lines to explain it.
 - Before claim, validate `v: 1`, eight-hex job ID matching filename, UUID `actualId` with that prefix, nonempty cwd/name/filePath/slug, start
   at/after `EARLIEST_RUN_MS` and no more than `MAX_RUN_SPAN_MS` ahead, deadline strictly after start and within `MAX_RUN_SPAN_MS`, recognized
   phase/optional cleanup mode, nonnegative integer optional attempts, and saved result outside running. Missing phase defaults to running.
-  Malformed records are renamed `.corrupt-<ms>`; read errors remain in place and hold scheduling.
+  Malformed records are renamed `.corrupt-<ms>` so they leave the bounded batch permanently; read errors remain in place and hold scheduling.
 - Recovered identity mismatch yields `job-missing` with no stop/rm; deadlines never authorize cleaning a different session. An overdue active
   run reaches timeout on its next watch without waiting. Recovered runs emit no ActivityWatch span. Tests: `test/schedule-background.test.js`
   (extracted main + real module, disposable jobs, injected CLI), `test/schedule-background-recovery.test.js` (missing launch ID, discovery
@@ -243,7 +272,8 @@ covers:
   unresolved Windows paths compare lowercased. Use `isProjectSettingsArchived` at both admission paths.
 - Unarchive skips missed catch-up minutes via `skipMissedRuns` using registry spellings for the root and nested worktrees (keys hash listed
   file paths). Only a legacy Hide without `hiddenProjectKinds`, still an existing folder, re-registers; Archive preserves registry and Delete
-  never re-registers. Folder Archive is separate and may disable files/offer re-enable.
+  never re-registers. Folder Archive is separate and may disable files/offer re-enable. See [Schedules tab](#schedules-tab-792-slice-a2) for
+  the shared claim rule: prior-minute baseline, or current due minute only if already evaluated, so unarchive cannot replay an archived run.
 - `scanSchedules` runs fresh on each evaluated startup/resume/tick check; no definition cache. Edits take effect at the next check, subject to
   event-loop/project selection delays and the background discovery hold.
 - One automatic run per encoded-folder/slug key: `runningTasks` and recovered reservations skip overlap with an info log, no queue/retry.
@@ -276,7 +306,8 @@ covers:
 - Symlinked schedules can run. New readers must resolve links, not rely on `dirent.isFile()`. `resolveRunNowTarget` validates the listed
   `.claude/commands` shape and resolves/allowlists file and cwd independently: projA’s link to projB’s schedule runs B’s bytes in A’s cwd.
   Both filenames must match the resolver’s schedule regex; sensitive targets are refused. Run now bypasses cron and does not touch catch-up
-  state.
+  state. Reading B’s bytes in A’s cwd is the intended semantic, not an oversight; `test/run-schedule-now-target.test.js` pins it so it is not
+  “corrected” in either direction.
 - The project clock’s `launchScheduleCreator` opens interactive Claude with the installed `SCHEDULE_CREATOR_TEMPLATE` as appended system
   prompt and a seeded welcome; Claude writes the schedule with Write. The runner consumes the resulting file.
 
@@ -284,7 +315,7 @@ covers:
 
 - Headless cron/Run now track the resume session ID, `kind: schedule`, child PID, cwd, start time and run name. Exit/error release only that
   binding; refused launch leaves no live entry. No CLI descriptor or new polling is written. Live-elsewhere queries consult it independently
-  of CLI files/own-process ancestry filtering.
+  of CLI files/own-process ancestry filtering, which would otherwise exclude a scheduled child on Linux.
 - Manual open asks Resume anyway/Cancel, naming the schedule and warning of concurrent transcript writers; automatic reload and working-set
   restore skip without prompting. After exit, ordinary resume reads the full transcript. Headless runs have neither daemon job ID nor attach
   PTY. After app restart only CLI descriptors can detect survivors, within their existing limits. `test/schedule-live-resume.test.js` uses
@@ -303,18 +334,21 @@ covers:
 - `SHIM_INVOCATION` accepts one complete invocation line, not a node.exe existence probe: optional stock npm `endLocal & goto #_undefined_#
   2>NUL || title %COMSPEC% &` trailer (including stock `set PATHEXT=... &` addition), stock option-free Node or no interpreter for exe, quoted
   `%dp0%`/`%~dp0` target, `%*`, nothing else. Extra interpreter options/commands make it opaque. Recognized/native targets avoid shell
-  serialization, preserving multiline/long prompts, quotes, trailing backslashes, `&`, `%PATH%` and empty args.
+  serialization, preserving multiline/long prompts, quotes, trailing backslashes, `&`, `%PATH%` and empty args. PowerShell re-serialization
+  previously lost quote/argument boundaries (a trailing backslash could absorb the next option); cmd does not parse libuv’s `/C` quoting.
 - A missing Claude in `cleanPtyEnv` PATH or multiline opaque-shim argument yields an error plan, spawn-error result, failure reply and
   completion callback without starting the shell. Resolver honors PATHEXT; `claude.ps1` alone is insufficient and PowerShell profiles adding
   PATH are not consulted. `Running:` logs the planned executable/argv. Tests: `test/headless-claude-launch.test.js` (injected probes),
   `test/schedule-launch-windows.test.js` (Windows argv-recording exe/opaque cmd/npm layouts under cmd/PowerShell/pwsh when present, exact
-  quotes/backslashes/empty args).
+  quotes/backslashes/empty args). The latter is Windows-only (`windows-2022` CI leg) and uses the real `child_process.spawn` with the extracted
+  launcher, not a mocked spawn.
 
 ## Catch-up
 
-- `catch-up: true` runs once for the latest missed match. `<stateDir>/<key>-<minuteMs>.json` uses first 16 SHA-256 hex chars of the LISTED
-  `filePath`, never symlink target. Only filename is read; `{ file, name }` content is human-readable. Latest handled minute includes run,
-  overlap skip or baseline; prune older claims after a run. Non-catch-up schedules write no claims.
+- Catch-up is opt-in because some tasks are useless late. `catch-up: true` runs once for the latest missed match.
+  `<stateDir>/<key>-<minuteMs>.json` uses first 16 SHA-256 hex chars of the LISTED `filePath`, never symlink target. Only filename is read;
+  `{ file, name }` content is human-readable. Latest handled minute includes run, overlap skip or baseline; prune older claims after a run.
+  Non-catch-up schedules write no claims.
 - Startup/resume/tick searches `(max(handled, nowMinute - CATCH_UP_WINDOW_MS), nowMinute]` backwards, at most `CATCH_UP_WINDOW_MS / MINUTE_MS`
   matcher calls; `CATCH_UP_WINDOW_MS = 7 * 24 * 60 * MINUTE_MS`. Claim latest due before launch; only earlier-than-current due is labelled
   catch-up. Plain schedules run only on matching ticks. Exclusive `wx` makes one claimant win; EEXIST logs already-triggered and skips,
@@ -322,9 +356,12 @@ covers:
 - **Isolated instances**: truthy `SWITCHBOARD_DATA_DIR` disables catch-up in scheduler and listing, logs once, reads/writes no automatic
   claims and runs opted-in files on ordinary ticks. Absent/empty keeps catch-up active. Main sets a dev default for unpackaged launches. Main
   always injects `<dirname(DB_PATH)>/schedule-state`; installed default is `~/.switchboard/schedule-state`.
+  A shared record lets a test instance win a claim and run with the wrong sandbox/shell profile while the installed app skips it. A per-instance
+  record lets each test-instance relaunch replay runs the installed app already made, potentially from days of missed minutes.
 - First sight seeds the prior-minute baseline: no old catch-up, but a file seen in its due minute can run. Rename/move creates a new key,
   leaving the old unused record. A future handled minute is dropped with an ahead-of-clock warning and reseeded. Claim precedes spawn:
-  asynchronous failure or app exit does not replay that minute.
+  asynchronous failure or app exit does not replay that minute. Without resetting a future record after a clock correction, the catch-up window
+  stays empty until the clock passes it; an opted-in schedule on this path never falls back to ordinary `cronMatches` ticks.
 - Catch-up read/write failure warns and falls back to matching ticks; missing stateDir follows this rule. Disabled files are omitted from
   scan. Tab/Archive/Undo re-enable skips missed minutes first (see “Schedules tab”); manual Run now never updates claims.
   `test/schedule-catch-up.test.js` uses fake Date/timers and an isolated home.
@@ -374,22 +411,26 @@ covers:
   scheduler/IPC/results/re-enable skips. `_applySchedulesTab` always writes hidden/disabled/tabindex because HTML ships hidden; off blocks
   programmatic routes and returns an active tab to Sessions. Only effective change refreshes open Agent Files/sidebar and cancels schedule
   refreshes. Startup applies after sidebar width/shortcuts restore. `window.schedulesTabEnabled` starts at the default even though the HTML
-  tab starts hidden.
+  tab starts hidden. Apply after width/shortcuts restoration so a Schedules-tab failure cannot interrupt those restores.
+- A stored false from before #1239 is not an opt-out: every global Save since #792 wrote the checkbox state.
 - Main starts `migrateSchedulesTabDefault` in the writer after `INSTALL_PREDATES_LAUNCH`, before windows. `migrateSchedulesTabWithinBound`
   waits at most `STARTUP_WAIT_MS`; writer command execution timeout is separate and begins only after started acknowledgement, with no queue
   admission deadline. On timeout startup warns/continues; late `turned-on` sends `schedules-tab-migrated`. Renderer subscribes before its
   first get-setting, rereads global and applies it; `marked`/`none` send nothing. The listener is preload `onSchedulesTabMigrated`.
   `STARTUP_WAIT_MS` is 2000 ms. The independent writer execution budget is `createWriterWorkerClient`’s `timeoutMs` default (30000 ms), armed
-  on the started message; it is not the startup bound and does not bound queue admission.
+  on the started message; it is not the startup bound and does not bound queue admission. Keep the separate startup bound: otherwise a
+  stalled writer could hold the first window for 30 seconds or longer.
 - `_syncUntouchedGlobalToggle` updates checkbox and baseline only if untouched since open/save; any change event, even back to original, marks
   edited. Global Save sends `schedulesTab` only if edited, rereads global when omitted, and reconciles only controls not edited during the
   request. Per-control generations prevent an acknowledgement clearing a newer edit; other global fields remain always sent. Ordered replies
-  apply the earlier read first; an event lost before page load is covered by the first committed-settings read.
+  apply the earlier read first; an event lost before page load is covered by the first committed-settings read. Sending only an edited
+  Schedules checkbox prevents an untouched Save queued before migration from writing the stale off value back.
 - Without `schedulesTabDefaultMigrated`, migration removes stored false and writes marker in the same global write; missing global receives
   marker, non-object global stays untouched. Marker present → no-op. Renderer Save and working-set-only `openWorkingSet` writes use
   `merge-global-settings`/writer `mergeGlobal`, preserving marker and post-update opt-out. Failed write leaves global unchanged, logs and
   retries next start. Only main writes the marker; Settings Save never does. Keep setting and Agent Files fallback until their deferred
-  removal.
+  removal. A missing global gets the marker so a later opt-out survives the next launch; main alone writes it so a failed migration followed
+  by a stale Save is still migrated on retry.
 - Global Save’s separate sidebar refresh is for visible-count, age or remote-host changes (SDK visibility still reloads projects).
   `file-lists.js` always marks runner names in project commands with `schedule`; Agent Files hides only these when tab on, restores icon/Run
   now/editor when off. Matching names elsewhere stay ordinary files. Search index retains schedules, so toggling needs no reindex.
@@ -421,7 +462,8 @@ covers:
   `skipMissedRunsOf`, then atomic rewrite; failure blocks enable, missing stateDir gives `MissingScheduleStateDir`. Scheduler’s last evaluated
   minute is monotonic, recorded after project selection and before scanning on startup/resume/tick, even for disabled files. Claim current due
   minute only if equal to last evaluated minute; before a delayed/fractional tick it remains due, after it is consumed, including at :00.000.
-  Prior-minute checks cannot consume a new minute.
+  Prior-minute checks cannot consume a new minute. Keep `Math.max`: an older asynchronous project selection resolving after a newer check
+  must not move the evaluated minute backward and make re-enable replay a minute.
 - Tab, unarchive, Archive offers and Undo share that getter/stateDir/rule, also in isolated instances; already enabled startup catch-up stays
   normal. Archive parsing uses `scheduleFields`; writer keeps file effects outside SQL. With tab on, Archive retains defaults/file lists but
   uses counts/Schedules reference, Undo a count, offers Show in Schedules; failures name affected schedules.
@@ -431,7 +473,8 @@ covers:
 - Delete awaits danger `appConfirm` naming file and preserving past Sessions runs; disabled throughout question/IPC and refreshes. Failures
   persist as `DeleteSchedule:<filePath>` with reason/retry. Linked files refuse; disabled/malformed/unknown-project/unreadable unlinked files
   can be deleted. Native actions stay visible, never hover-hidden: Tab reaches Delete, Enter/Space activates; shared confirmation focuses
-  Cancel and owns Escape/Tab loop. Removed focused row hands same control to next row, else previous, else tabindex -1 list.
+  Cancel and owns Escape/Tab loop. `opacity: 0` would leave a blank band under every row; `display: none` would remove actions from the Tab
+  order. Removed focused row hands same control to next row, else previous, else tabindex -1 list.
 - Main injects instance state/runs directories. `deleteListedScheduleFile` rereads registry and exact-listed-path match; reusable
   `deleteScheduleFile(filePath, { projectRoot, stateDir, runsDir })` has no IPC/window/registry. Recheck unlinked, read-only claims lookup,
   unlink own claims, unlink schedule, prune own results with keep=0. Non-ENOENT claim unlink failure leaves definition/results for retry;
@@ -455,7 +498,8 @@ covers:
   `{ ok: false, error: { path, code, message, at, detail? } }`; `writeScheduleRunResult` is boolean. Write/fsync unique same-directory `wx`
   temp, `fs.linkSync` without overwrite, finally unlink temp. EEXIST acknowledges only valid destination; invalid destination is never
   moved/renamed/deleted and returns `EBADRESULT` with remove-or-fix hint. Never add publication locks, automatic repair or exclusive-create
-  fallback.
+  fallback. A stealable lock or repair that moves an invalid destination can delete or replace a result another writer already acknowledged;
+  exclusive-create fallback likewise let a second writer acknowledge bytes that the first later removed after its fsync failed.
 - `LINK_UNSUPPORTED` = ENOTSUP/EISDIR/EXDEV/EINVAL/ENOSYS: no destination, original code/detail, move-data-to-NTFS/ext4 hint. `LINK_DENIED` =
   EPERM/EACCES/EBUSY: permissions/other-program/retry hint, not drive limitation; original text stays in `error.detail`. Other failures
   propagate as publication errors. Background `result` records remain pending for recovery.
@@ -494,11 +538,20 @@ covers:
 ## Imported history (#1252)
 
 - **Imported history** starts lazily once from `list-schedules` via `scheduleHistory().ensureStarted()`, never blocks listing or starts at app
-  startup. Wait for `isInitialScanComplete()` before judging projects; a pass with no pending projects does nothing/notifies nothing. List
-  schedules first with `onScanError`; unreadable commands folder/file fails the project, never an empty inventory. Importer factory is
+  startup. Wait for `isInitialScanComplete()` before judging projects so a half-built index cannot make a project final; a pass with no pending
+  projects does nothing/notifies nothing. List schedules first with `onScanError`; unreadable commands folder/file fails the project, never an
+  empty inventory. Importer factory is
   `createScheduleHistoryImport`; seed validator is `seedAttribution`.
 
 ### What each version left on disk
+
+- v0.0.25 (`546586b3`): line 1 is exactly `{ type: "user", parentUuid: null, uuid, sessionId, cwd, slug, timestamp,
+  message: { role: "user", content: "Scheduled Task: " + prompt } }`; this eight-key seed is importable.
+- v0.0.87 (`14957f88`): the same shape adds the catch-up heading `Scheduled Task (catch-up: due <ISO>, started <timestamp>): `; import
+  retains `dueMs`.
+- v0.0.90 (`d8ee5d1a`): seeds add `scheduleSlug`, so they are already listed by provenance; earlier runs remain separate Sessions rows.
+- v0.0.104 (`a65ad493`): marked runs also have per-instance result records; 0.1.0 (`c0a424ab`) background runs transfer the seed metadata
+  into `schedule-provenance`. The earlier `f1332a9c` bare-prompt/file-history-snapshot shape was replaced before v0.0.25 and never shipped.
 
 - Supported legacy seeds are exactly eight keys: cwd/message/parentUuid/sessionId/slug/timestamp/type/uuid; user type, null parent, UUID
   uuid/sessionId matching filename, nonempty slug, round-tripping ISO timestamp, message exactly role user + string content. Content starts
@@ -515,7 +568,8 @@ covers:
 
 - Current history remains limited to 20 newest listed runs, current schedule slugs and registered projects; Show in Sessions reaches wider
   history. Catch-up state records only handled minute, not per-run exit. Transcript content cannot recover exit code: import preserves
-  unknown/no-result outcomes and does not manufacture results for legacy runs.
+  unknown/no-result outcomes and does not manufacture results for legacy runs. `[schedule] Triggering:` log lines are unstructured and
+  rotated, so they are not a per-run history source.
 
 ### Design
 
@@ -526,7 +580,8 @@ covers:
 - Query `getCachedByFolder` per candidate folder; open only non-parent, unmarked UUID rows whose slug is current or firstPrompt/summary
   matches Scheduled Task lookalike. `readSeedLine` reads `SEED_FIRST_BYTES` (8 KiB), then `SEED_MAX_BYTES - SEED_FIRST_BYTES`, total at most
   `SEED_MAX_BYTES` (64 KiB), line 1 only or null. One read at a time; `pause()`/setImmediate each `BATCH` (32) candidate reads and after each
-  project. Candidate rejection explicitly checks `parentSessionId`.
+  project. Candidate rejection explicitly checks `parentSessionId`; opening only candidates keeps read cost proportional to likely schedule
+  runs rather than the whole transcript history.
 - Store `<dataDir>/schedule-history/imported.json`: `{ v: 2, projects: { <registry path>: { runs: { <sessionId>: { slug, folder, created,
   dueMs } }, unattributed, final } }, seeds: { <sessionId>: <proof> | 0 } }`. Publish changed project/proofs by temp + `renameWithRetry`;
   update in-memory store only after write succeeds. Changed entry calls `onProgress` → `schedule-history-imported`/preload
@@ -545,7 +600,7 @@ covers:
   store reruns idempotently. Per-project non-ENOENT transcript error, unreadable schedules or failed publication does not stop other projects:
   keep successes, finish failed with first error, call `onSettled`, retry no sooner than importer `RETRY_MS`. Own reload cannot loop; visible
   minute refresh or next launch listing retries. Importer `RETRY_MS` is five minutes, distinct from background cleanup’s constant of the same
-  name.
+  name. The old global marker made unreachable or late projects empty forever; keep progress and finality per project instead.
 - With a store present, state stays done during wait/reread (quiet note); pending/waiting/running is first-import progress. Listing combines
   marked own folders plus imported worktree folders, matching ID + folder + registry owner, adds imported/dueMs and `history: { state,
   unattributed, error? }` summed only over currently listed projects. Results still lookup by session ID. `scheduleHistoryNote` appears for
