@@ -188,9 +188,11 @@ Requiring an adapter starts no watchers, processes or database connections.
 changing global state. Filesystem methods read only when called. Job and
 live-state readers retain their existing module initialization requirements.
 
-`main.js` calls the pure `buildLaunchArgs({sessionId, isNew, options})` after
+`main.js` calls the pure `buildLaunchArgs({sessionId, isNew, options, name})` after
 resolving whether a transcript exists and filtering worktree requests for a
-non-git spawn directory. `isNew` here is the resolved `startsFresh` decision,
+non-git spawn directory. On resume, `name` comes from `session_meta.name`;
+the Claude adapter validates it before emitting `--name`, and the Codex adapter
+does not emit `--name`. `isNew` here is the resolved `startsFresh` decision,
 including the existing fork precedence. Git detection, actual cwd selection,
 attach, sandbox wrapping, pre-launch shell prefix, shell quoting and MCP/IDE
 startup stay in main. Characterization tests run the shipped argv block with

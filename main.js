@@ -248,7 +248,7 @@ app.on('before-quit', holdBootstrapQuit);
 await writer.ready;
 const {
   isCachePopulated, getAllCached, getCachedByParent, getCachedByFolder, getCachedFolder, getCachedSession,
-  getAllFolderMeta, getAllMeta, getSearchFileIds,
+  getAllFolderMeta, getAllMeta, getMeta, getSearchFileIds,
   searchByType, isSearchIndexPopulated, searchFtsRecreated,
   getSetting, listSettingKeys, isInitialScanComplete,
   getDailyMetrics, getDailyModelTokens, getModelUsage, getTotalCounts,
@@ -3559,8 +3559,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
           log.warn(`[open-terminal] ${spawnCwd} is not a git repository — launching without --worktree`);
           launchOptions = { ...sessionOptions, worktree: false };
         }
+        const storedName = !startsFresh && !sessionOptions?.forkFrom && launchHarness.id === 'claude'
+          ? getMeta(sessionId)?.name : null;
         claudeArgs.push(...launchHarness.buildLaunchArgs({ sessionId, isNew: startsFresh, options: launchOptions,
-          name: triggerPermit?.name }));
+          name: startsFresh ? triggerPermit?.name : storedName }));
       }
       const launchSandbox = !isAttach && !!sessionOptions?.sandbox && launchHarness.capabilities.sandbox;
 
