@@ -473,6 +473,8 @@ content. Failure returns `note step not finished` with `delivery` diagnostics
 and leaves the session running. A newly started turn after the note refuses
 `session busy` instead of terminating it.
 
+#### Stop final check
+
 A stop request may include `"finalCheck":{"notePath":"/absolute/path/to/note.md"}`.
 The field is valid only on stop and contains only `notePath`. The path must be
 absolute, at most 4096 characters, and free of control characters. Switchboard

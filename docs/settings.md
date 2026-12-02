@@ -251,6 +251,10 @@ explicit action. See [Activity trace](activity-trace.md#deleting-older-log-files
   **Dangerous Skip** applies to one launch.
 - `remoteTriggers` (default off): lets a trigger reach a session of an enabled
   remote host — see [Automation](automation.md#remote-trigger-targets).
+- `stopCheckCommand` (default none): the argv array of the command a stop
+  trigger with `finalCheck` runs to confirm the session's note and last turn
+  before stopping it; no settings field sets it — see
+  [Automation](automation.md#stop-final-check).
 - `lastSeenVersion` (default none): the last version whose **What's new** was
   shown — see [Changelog](changelog.md#whats-new-in-the-app).
 
