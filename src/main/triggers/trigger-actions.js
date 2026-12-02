@@ -2,6 +2,8 @@
 
 const nativeFs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
+const { validateStopCheckCommand } = require('../../../public/setting-defaults');
 const { extractVerifiedCwdFromJsonl, resolveWorktreePath } = require('../../../derive-project-path');
 const { normalizeProjectPath } = require('../shared/normalize-project-path');
 const { projectHiddenMatcher } = require('../../../public/worktree-nesting');
@@ -10,8 +12,48 @@ const naming = require('./trigger-name');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILENAME_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNAVAILABLE = 'session action not implemented in this build';
+const STOP_CHECK_REAP_GRACE_MS = 500;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (value, key) => object(value) && Object.hasOwn(value, key);
+
+function runStopCheck(command, args, deadline, now, launch = spawn) {
+  return new Promise(resolve => {
+    const remaining = deadline - now();
+    if (remaining <= 0) return resolve({ timedOut: true });
+    let child;
+    try { child = launch(command[0], [...command.slice(1), ...args], { shell: false, windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' }); }
+    catch (error) { return resolve({ unavailable: true, error: error.message }); }
+    let stdout = '', stderr = '', timedOut = false, overflow = false, settled = false, aborting = false;
+    let timer, reapTimer;
+    const finish = result => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); clearTimeout(reapTimer);
+      resolve({ stdout, stderr, timedOut, overflow, ...result });
+    };
+    const abort = () => {
+      if (settled || aborting) return;
+      aborting = true; clearTimeout(timer);
+      if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      } else child.kill('SIGKILL');
+      child.stdout?.destroy?.(); child.stderr?.destroy?.();
+      reapTimer = setTimeout(() => finish({ code: null, signal: 'SIGKILL' }), STOP_CHECK_REAP_GRACE_MS);
+    };
+    const append = (key, chunk) => {
+      if (settled || aborting) return;
+      const current = key === 'stdout' ? stdout : stderr;
+      const next = current + chunk.toString('utf8');
+      if (key === 'stdout') stdout = next.slice(0, 4096); else stderr = next.slice(0, 4096);
+      if (Buffer.byteLength(next) > 4096) { overflow = true; abort(); }
+    };
+    child.stdout?.on('data', chunk => append('stdout', chunk));
+    child.stderr?.on('data', chunk => append('stderr', chunk));
+    timer = setTimeout(() => { timedOut = true; abort(); }, remaining);
+    child.on('error', error => { if (!aborting) finish({ unavailable: true, error: error.message }); });
+    child.on('close', (code, signal) => finish({ code, signal }));
+  });
+}
 
 function isVersioned(trigger) {
   return own(trigger, 'version') || own(trigger, 'action');
@@ -29,13 +71,19 @@ function validateTrigger(trigger, stem, evidence = {}) {
   const newMode = trigger.action === 'open' && hasNew;
   const allowed = newMode ? ['version', 'action', 'new', 'prompt', 'timeout_ms']
     : trigger.action === 'open' ? ['version', 'action', 'sessionId', 'prompt', 'timeout_ms', 'expectedCwd']
-      : ['version', 'action', 'sessionId', 'before', 'timeout_ms', 'expectedCwd'];
+      : ['version', 'action', 'sessionId', 'before', 'timeout_ms', 'expectedCwd', 'finalCheck'];
   const unsupported = Object.keys(trigger).filter(key => !allowed.includes(key));
   if (newMode && object(trigger.new)) {
     unsupported.push(...Object.keys(trigger.new).filter(key => !['project', 'name'].includes(key)).map(key => 'new.' + key));
   }
   if (unsupported.length) return 'unsupported field: ' + unsupported.sort()[0];
   if (hasId && (typeof trigger.sessionId !== 'string' || !UUID.test(trigger.sessionId))) return 'sessionId must be a UUID';
+  if (own(trigger, 'finalCheck')) {
+    const finalCheck = trigger.finalCheck;
+    if (!object(finalCheck) || Object.keys(finalCheck).length !== 1 || !own(finalCheck, 'notePath')) return 'finalCheck must contain only notePath';
+    if (typeof finalCheck.notePath !== 'string' || !finalCheck.notePath || !path.isAbsolute(finalCheck.notePath)
+      || finalCheck.notePath.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(finalCheck.notePath)) return 'finalCheck.notePath must be an absolute path without controls (max 4096 characters)';
+  }
   if (newMode) {
     if (!object(trigger.new)) return 'new must be an object';
     const { project, name } = trigger.new;
@@ -549,6 +597,34 @@ async function executeStop(trigger, execution) {
       const final = sample(effects.delivery?.final_turn);
       if (final.remaining > 0) continue;
       check(before ? 'note step not finished' : 'session input not quiet');
+      if (own(trigger, 'finalCheck')) {
+        let command;
+        try { command = ctx.getStopCheckCommand?.(); }
+        catch (error) { reject('stop check unavailable', { detail: String(error.message || error).slice(0, 256) }); }
+        if (!validateStopCheckCommand(command).ok || command === null || command === undefined) reject('stop check unavailable');
+        const common = ['--session-id', id, '--note', trigger.finalCheck.notePath];
+        const launch = deps.spawnStopCheck || spawn;
+        const runCheck = async args => {
+          const result = await runStopCheck(command, args, deadline, now, launch);
+          if (result.timedOut) reject('stop check timed out');
+          if (result.unavailable) reject('stop check unavailable', { detail: String(result.error || '').slice(0, 256) });
+          if (result.overflow) reject('stop check failed', { detail: 'validator output exceeded limit' });
+          if (result.code === 1) reject('stop check refused', { detail: (result.stdout || '').split(/\r?\n/, 1)[0].slice(0, 256) });
+          if (result.code !== 0 || result.signal) reject('stop check failed', { detail: (result.stderr || result.stdout || result.signal || 'validator failed').split(/\r?\n/, 1)[0].slice(0, 256) });
+          return result.stdout;
+        };
+        const sampled = await runCheck(['--sample-final', ...common]);
+        let tokens;
+        try { tokens = JSON.parse(sampled.trim()); } catch {}
+        if (!object(tokens) || Object.keys(tokens).length !== 2 || !/^[0-9a-f]{40}$/.test(tokens.noteCommit)
+          || !/^[0-9a-f]{64}$/.test(tokens.transcriptTurn)) reject('stop check failed', { detail: 'invalid final check sample' });
+        await runCheck(['--check-final', ...common, '--expected-note-commit', tokens.noteCommit,
+          '--expected-transcript-turn', tokens.transcriptTurn]);
+        check('stop check timed out');
+        const verified = sample(effects.delivery?.final_turn);
+        if (verified.remaining > 0) reject('session input not quiet');
+        check('stop check timed out');
+      }
       let stopped;
       try { stopped = deps.stop(session, tabKey); }
       catch (error) { reject('session stop failed', { error: error.message }); }

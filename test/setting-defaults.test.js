@@ -98,6 +98,42 @@ function setupPanel(stored = {}, onSave = async () => ({ ok: true })) {
 // test in this file.
 const EFFECTIVE_WITH_NOTHING_STORED = { ...SETTING_DEFAULTS };
 
+test('final check setting', async () => {
+  const { validateStopCheckCommand } = require('../public/setting-defaults');
+  assert.equal(SETTING_DEFAULTS.stopCheckCommand, null);
+  const valid = [process.execPath, '-B', path.resolve('validator.py')];
+  assert.equal(validateStopCheckCommand(valid).ok, true);
+  assert.equal(validateStopCheckCommand([process.execPath, '']).ok, true);
+  for (const invalid of [[], ['relative'], ['--help'],
+    [process.execPath, 'bad\narg'], [process.execPath, 'x'.repeat(4097)],
+    Array(33).fill(process.execPath), 'command', {}]) {
+    assert.equal(validateStopCheckCommand(invalid).ok, false, JSON.stringify(invalid).slice(0, 100));
+  }
+  if (process.platform !== 'win32') assert.equal(validateStopCheckCommand(['C:\\validator.exe']).ok, false);
+  const source = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+  assert.match(source, /getStopCheckCommand: \(\) => \(getSetting\('global'\)/);
+  const { createTriggerContext } = require('../src/main/triggers/trigger-context');
+  const context = createTriggerContext({ activeSessions: new Map(), log: {}, getStopCheckCommand: () => valid });
+  assert.deepEqual(context.getStopCheckCommand(), valid);
+  const begin = source.indexOf("ipcMain.handle('set-setting'");
+  const end = source.indexOf("// see .ai/contexts/cli-harnesses.md", begin);
+  const handlers = new Map(); let stored = {};
+  vm.runInNewContext(source.slice(begin, end), {
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    validateStopCheckCommand,
+    writeGlobalSettings: async fn => fn(),
+    setSetting: async (_key, value) => { stored = value; },
+    writer: { mergeGlobal: async patch => { stored = { ...stored, ...patch }; } },
+  });
+  await handlers.get('set-setting')(null, 'global', { stopCheckCommand: valid });
+  assert.deepEqual(stored.stopCheckCommand, valid);
+  await assert.rejects(handlers.get('set-setting')(null, 'global', { stopCheckCommand: [] }));
+  await assert.rejects(handlers.get('merge-global-settings')(null, { stopCheckCommand: [] }, []));
+  assert.deepEqual(stored.stopCheckCommand, valid);
+  await handlers.get('merge-global-settings')(null, { stopCheckCommand: null }, []);
+  assert.equal(stored.stopCheckCommand, null);
+});
+
 test('Browser defaults are shared and the legacy Chrome default is retired', () => {
   assert.equal(SETTING_DEFAULTS.browserMode, 'off');
   assert.equal(Object.hasOwn(SETTING_DEFAULTS, 'chrome'), false);

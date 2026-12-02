@@ -1,11 +1,34 @@
 'use strict';
 
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const { createTriggerActions } = require('../../src/main/triggers/trigger-actions');
 const { createTriggerContext } = require('../../src/main/triggers/trigger-context');
 const { deliverSingle } = require('../../src/main/triggers/trigger-watcher');
 const { createComposerState, noteUserInput } = require('../../src/main/terminals/composer-state');
 const ID = '01234567-89ab-cdef-0123-456789abcdef';
 const STEM = '21234567-89ab-cdef-0123-456789abcdef';
+
+function checkFixture(f, reply = () => ({ code: 0 })) {
+  const calls = [];
+  f.ctx.getStopCheckCommand = () => [process.execPath, path.resolve('lifecycle_stop.py')];
+  f.lifecycle.spawnStopCheck = (file, argv, options) => {
+    calls.push({ file, argv, options });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.kill = () => { queueMicrotask(() => child.emit('close', null, 'SIGTERM')); return true; };
+    queueMicrotask(() => {
+      const response = reply(calls.length, child, f) || {};
+      if (response.hang) return;
+      if (response.error) { child.emit('error', response.error); return; }
+      if (response.stdout) child.stdout.emit('data', Buffer.from(response.stdout));
+      if (response.stderr) child.stderr.emit('data', Buffer.from(response.stderr));
+      child.emit('close', response.code ?? 0, response.signal ?? null);
+    });
+    return child;
+  };
+  return calls;
+}
 
 function fixture(t, options = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
@@ -71,4 +94,4 @@ function fixture(t, options = {}) {
     observed: () => observed, close: () => { allowed = false; }, writer: value => { identity = value; }, proof: value => { proven = value; } };
 }
 
-module.exports = { fixture, ID, STEM };
+module.exports = { fixture, checkFixture, ID, STEM };

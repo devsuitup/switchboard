@@ -14,6 +14,23 @@ const newBase = { version: 1, action: 'open', new: { project: path.resolve('proj
 const stop = { version: 1, action: 'stop', sessionId: id };
 const log = { info() {}, warn() {}, error() {} };
 
+test('final check schema', async t => {
+  const valid = { notePath: path.resolve('note.md') };
+  const accepted = await runTrigger(t, { ...stop, finalCheck: valid });
+  assert.equal(accepted.result.reason, 'session action not implemented in this build');
+  for (const finalCheck of [null, {}, { notePath: '' }, { notePath: 'relative.md' },
+    { notePath: 'a'.repeat(4097) }, { notePath: path.resolve('note') + '\n' },
+    { ...valid, verifyArgv: ['--help'] }, { ...valid, '--help': true }]) {
+    const { result, effects } = await runTrigger(t, { ...stop, finalCheck });
+    assert.match(result.reason, /^finalCheck/);
+    assert.equal(effects, 0);
+  }
+  const { validateTrigger } = require('../src/main/triggers/trigger-actions');
+  const open = await runTrigger(t, { ...base, finalCheck: valid });
+  assert.equal(open.result.reason, 'unsupported field: finalCheck'); assert.equal(open.effects, 0);
+  assert.equal(validateTrigger({ ...stop, finalCheck: valid, verifyArgv: ['--help'] }, request), 'unsupported field: verifyArgv');
+});
+
 async function runTrigger(t, payload, name = request) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-v1-schema-')));
   const previous = process.env.SWITCHBOARD_TRIGGERS_DIR;

@@ -36,6 +36,7 @@ const SETTING_DEFAULTS = {
   activityReporting: false, // see .ai/contexts/activitywatch.md
   logRetentionDays: 14,
   remoteTriggers: false,
+  stopCheckCommand: null,
   remoteHosts: [],
   remoteRefreshMs: 300000,
   schedulesTab: true,
@@ -93,8 +94,18 @@ function validateCustomArgs(value) {
   return { ok: true };
 }
 
+function validateStopCheckCommand(value) {
+  if (value === null) return { ok: true };
+  if (!Array.isArray(value) || value.length < 1 || value.length > 32) return { ok: false, error: 'stopCheckCommand must be a nonempty argv array (max 32 elements)' };
+  if (typeof value[0] !== 'string' || !(typeof module !== 'undefined' && module.require ? module.require('path').isAbsolute(value[0])
+    : /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(value[0]))) return { ok: false, error: 'stopCheckCommand executable must be an absolute path' };
+  if (value.some(arg => typeof arg !== 'string' || arg.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(arg))
+    || value.reduce((length, arg) => length + arg.length, 0) > 8192) return { ok: false, error: 'stopCheckCommand arguments must be bounded strings without controls' };
+  return { ok: true };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { SETTING_DEFAULTS, THEME_CHOICES, CODEX_CHOICES, BROWSER_MODES, normalizeBrowserSettings, validateCustomArgs,
+  module.exports = { SETTING_DEFAULTS, THEME_CHOICES, CODEX_CHOICES, BROWSER_MODES, normalizeBrowserSettings, validateCustomArgs, validateStopCheckCommand,
     PROJECT_DELETE_PREVIEW_TIMEOUT_MS, PROJECT_DELETE_DIALOG_TIMEOUT_MS, PROJECT_DELETE_FOLLOWUP_TIMEOUT_MS,
     PROJECT_DELETE_WORKTREE_INSPECTION_TIMEOUT_MS, PROJECT_DELETE_WORKTREE_REMOVE_TIMEOUT_MS, DIRECTORY_SCAN_MS };
 }

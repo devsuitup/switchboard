@@ -93,7 +93,7 @@ const { buildScheduleList } = require('./src/main/schedules/schedule-list');
 const { migrateSchedulesTabWithinBound } = require('./src/main/schedules/schedules-tab-migration');
 const { archivePlanForGroups, validArchiveGroups } = require('./archived-projects');
 const { encodeProjectPath } = require('./encode-project-path');
-const { SETTING_DEFAULTS, normalizeBrowserSettings,
+const { SETTING_DEFAULTS, normalizeBrowserSettings, validateStopCheckCommand,
   PROJECT_DELETE_WORKTREE_INSPECTION_TIMEOUT_MS, PROJECT_DELETE_WORKTREE_REMOVE_TIMEOUT_MS } = require('./public/setting-defaults');
 const { isSensitivePath, isSensitivePathAsync, isAllowedMemoryPath: _isAllowedMemoryPath, resolveAllowedMemoryPath: _resolveAllowedMemoryPath, isKnownProjectRoot: _isKnownProjectRoot } = require('./src/main/shared/ipc-path-validator');
 const { validatePreLaunchCmd } = require('./src/main/terminals/pre-launch-cmd-guard');
@@ -2014,13 +2014,23 @@ async function writeGlobalSettings(write) {
 }
 
 ipcMain.handle('set-setting', async (_event, key, value) => {
-  if (key === 'global') await writeGlobalSettings(async () => { await setSetting(key, value); return value; });
+  if (key === 'global') {
+    if (value && Object.hasOwn(value, 'stopCheckCommand')) {
+      const checked = validateStopCheckCommand(value.stopCheckCommand);
+      if (!checked.ok) throw new TypeError(checked.error);
+    }
+    await writeGlobalSettings(async () => { await setSetting(key, value); return value; });
+  }
   else await setSetting(key, value);
   return { ok: true };
 });
 
 ipcMain.handle('merge-global-settings', async (_event, patch, remove) => {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TypeError('Invalid global settings patch');
+  if (Object.hasOwn(patch, 'stopCheckCommand')) {
+    const checked = validateStopCheckCommand(patch.stopCheckCommand);
+    if (!checked.ok) throw new TypeError(checked.error);
+  }
   const keys = Array.isArray(remove) ? remove.filter(key => typeof key === 'string') : [];
   await writeGlobalSettings(() => writer.mergeGlobal(patch, keys));
   return { ok: true };
@@ -4811,6 +4821,7 @@ if (!app.isPackaged) {
       try {
         require('./src/main/triggers/trigger-watcher').start(createTriggerContext({
           activeSessions, log, getCliStatus: (id) => cliSessionState.getStatus(id), projectsDir: PROJECTS_DIR,
+          getStopCheckCommand: () => (getSetting('global') || {}).stopCheckCommand ?? SETTING_DEFAULTS.stopCheckCommand,
           lifecycle: triggerLifecycleDeps(),
           sessionRequests: writer,
           statusSources: {

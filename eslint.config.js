@@ -861,7 +861,7 @@ module.exports = [
 
   // Tests: node:test, Node globals
   {
-    files: ['test/**/*.js', 'test/**/*.test.js', 'test/fixtures/trigger-*.cjs', 'test/get-projects-handler.cjs'],
+    files: ['test/**/*.js', 'test/**/*.test.js', 'test/fixtures/trigger-*.cjs', 'test/fixtures/assert-named-test-blocked.cjs', 'test/fixtures/assert-named-test-overflow.cjs', 'test/get-projects-handler.cjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'commonjs',
