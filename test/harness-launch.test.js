@@ -63,7 +63,7 @@ test('Claude pure argv builder exposes the characterized launch contract', () =>
 
 const { buildLaunchArgs: claudeArgs } = require('../harnesses/claude');
 const awkwardNames = ['smithy hardening', `it's "quoted"`, 'a\\', 'C:\\dir\\', '$HOME `id` $(id) %PATH% !x ^y', 'a&b|c>d<e (f)',
-  '--dangerously-skip-permissions', 'cafe\u0301 \u{1F600}', '-n'];
+  '--dangerously-skip-permissions', 'cafe\u0301 \u{1F600}', '-n', ' "a" "b" '];
 
 for (const name of awkwardNames) {
   test(`fresh launch passes ${JSON.stringify(name)} as one --name value`, () => {
@@ -77,6 +77,9 @@ test('launch name coexists with the other fresh-launch options', () => {
 });
 test('a name inside the session options never becomes the launch name', () => {
   assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: true, options: { name: 'sneaky' } }), ['--session-id', 'session']);
+});
+test('resume omits a stored name that is not canonical, which a fresh launch would still pass', () => {
+  assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: false, options: {}, name: ' "a" "b" ' }), ['--resume', 'session']);
 });
 test('resume passes the launch name and fork ignores it', () => {
   assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: false, options: {}, name: 'Task' }), ['--resume', 'session', '--name', 'Task']);
