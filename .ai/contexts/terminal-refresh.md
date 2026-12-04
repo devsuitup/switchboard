@@ -136,7 +136,7 @@ thread. User-facing format: `docs/activity-trace.md`, "Main-process stalls".
   keeps an activity stack: `enter`/`exit`/`run` write the joined path
   (`ipc clipboard-write-text > clipboard.writeText`). When the stack empties,
   the most recent path entered becomes `last`.
-- **IPC.** `instrumentIpcMain` runs on line 2 of `main.js`, before
+- **IPC.** `instrumentIpcMain` runs at the top of `main.js`, before
   electron-log is required, so its `__ELECTRON_LOG__` handler and listener
   are covered too. It replaces two things on the `ipcMain` instance:
   - `handle` and `handleOnce` wrap the handler. Electron calls invoke

@@ -120,7 +120,9 @@ Independently of the trace, which needs the main process to run, a watchdog
 thread writes `main-hang.log` next to `main.log` whenever the main process
 stops answering for more than 2 seconds. It is on by default; start
 Switchboard with `SWITCHBOARD_MAIN_HANG_WATCHDOG=0` to turn it off. Each line
-starts with the ISO time it was written:
+starts with an ISO time: the time it was written, except a `stall-end` written
+as the watchdog pauses, which carries the time of its last check. After a pause,
+`since` can be the time the watchdog resumed rather than main's last heartbeat.
 
 - `stall-start stalledMs=… since=… activity="…" last="…" lastEndedMsAgo=…`:
   `since` is main's last heartbeat; `activity` is the IPC channel

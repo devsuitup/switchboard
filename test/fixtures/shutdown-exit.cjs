@@ -81,7 +81,7 @@ async function run() {
     } }, Promise, setTimeout, clearTimeout, app, writer,
     log: { error: (...args) => console.log(...args), warn: (...args) => console.log(...args) },
     appQuitting: false, TRACE: { on: false }, trace() {},
-    stopScheduler() {}, mainLoopMonitor: { stop() {} }, shutdownAllMcp() {},
+    stopScheduler() {}, mainLoopMonitor: { stop() {} }, mainHangWatchdog: { stop() {} }, shutdownAllMcp() {},
     localTranscriptTracker: { dispose() {} }, unsubscribeTaskJobs() {}, taskRecords: { dispose() {} },
     projectsWatcher: null, cliSessionState: { stop() {} }, bgAgents: { stop() {} },
     projectDeleteMain: { dispose() {} },
