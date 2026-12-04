@@ -48,444 +48,304 @@ covers:
 
 # Context: session-cache
 
-**Purpose**: index every Claude session JSONL on disk, and every Codex rollout under `$CODEX_HOME/sessions` (folders `codex/...`, rows with `runtime: 'codex'`; see [cli-harnesses](cli-harnesses.md)), into a queryable SQLite cache so the sidebar renders without re-scanning `~/.claude/projects/` and so search is full-text. Watches the projects directory for changes and refreshes incrementally.
+**Purpose**: index Claude project JSONLs and Codex rollouts under `$CODEX_HOME/sessions` into SQLite for the
+sidebar, full-text search and metrics. Codex folders use `codex/...` and rows use `runtime: 'codex'`;
+filesystem watchers refresh incrementally. See [cli-harnesses](cli-harnesses.md).
 
 ## Column-reconcile CI coverage gap (#869)
 
-CI does not exercise the column reconcile (including `runtime` and
-`sessionFile`) against `better-sqlite3`: dependency installation builds the
-native module for Electron's ABI, so the real-store cases in
-`hide-sdk-sessions.test.js` and `harness-schema.test.js` skip on Node 20 and
-use the `conversation-store.cjs` fixture's `node:sqlite` fallback on Node 22.
-Those runs cover the reconcile SQL through the fallback, but do not verify the
-`better-sqlite3` driver path. CI workflows are unchanged.
+- The Node CI lane installs native modules for Electron’s ABI. With that ABI mismatch, real-store cases in
+  `test/hide-sdk-sessions.test.js` and `test/harness-schema.test.js` skip on Node 20 and use
+  `test/fixtures/conversation-store.cjs`’s `node:sqlite` fallback on Node 22. This covers column-reconcile
+  SQL, including `runtime` and `sessionFile`, without covering the `better-sqlite3` driver path. Real-store
+  tests must guard with `skip: !openStore.supported`.
 
 ## Pin storage and diagnostics (#1207)
 
-Pins live in `session_meta.starred`, keyed by the full session UUID, independently
-of the rebuildable `session_cache`. `session_meta_fields` keeps the latest
-revision and source for each `(sessionId, field)`, including `starred`. Every
-writable open checks for nullable `updatedAt` (Unix epoch milliseconds) and adds
-it if absent, independently of `db_version`. The migration version remains 9;
-databases already at a higher version keep that version.
-Existing field rows retain null; new field revisions record wall-clock time.
-No-op `setStarred` writes also refresh the revision and timestamp: `updatedAt`
-means last write, not last value change. The `[pin]` log line records real changes.
-Rekey copies the winning revision and its timestamp, including a legacy null.
-Transcript-baseline repairs that retain a name revision retain its timestamp.
-This table is latest-state provenance, not a history of earlier unpins.
-
-The pin icon's `set-star` IPC resolves conversation part UUIDs and sends them to
-the writer's `setStarred`. A background job has a short job ID used for attach
-and a full `sessionId` identifying its current transcript. Continuation groups
-connect that current UUID to the original conversation and earlier parts;
-`conversationMeta` displays a pin if any part is pinned. The job ID itself is
-not a metadata key. With an empty cache, a descriptor-only row reads metadata
-at the descriptor's full session UUID. Without cached continuation evidence it
-cannot infer an older conversation UUID. Background identity transitions call
-`rekeySessionMeta(fromId, toId)` through the writer, copying metadata according
-to revision precedence while retaining the source row.
-
-Every actual star transition from `setStarred`/`toggleStar`, metadata rekey, or
-project deletion's `eraseMetadata` goes through `recordPinChange` in the store.
-It stages one line in a connection-local temporary table within the same
-transaction. Rollback, BUSY retry and deferred savepoint units discard their
-staged lines. `transact` uses cached SELECT and DELETE statements, skips the
-DELETE when no lines were selected, drains them within the transaction and publishes them
-only after commit. The worker sends `{pinChange}`; `session-index-writer-client`
-writes it with the main process's injected `electron-log` logger to `main.log`:
-`[pin] ids=11111111,22222222 0→1 source=icon`.
-Only eight-character prefixes appear, never names or paths. Multi-part icon
-writes list only changed IDs in one line; rekey lists source and target IDs and
-the target's old/new value. Delete reports `1→0`. No-op values produce no line.
-The log is diagnostic, not a durable audit journal: a process crash between
-commit and log delivery can lose a line. No writable main connection is added.
-
-`pin-display-1207.test.js` exercises the real sidebar projection and jsdom pin
-icon for an empty cache, job-session-only metadata and conversation-only
-metadata. All three pass without a renderer change. It rebuilds the projection;
-it does not launch or relaunch Electron.
+- Pins live in `session_meta.starred`, keyed by full session UUID independently of rebuildable
+  `session_cache`; `session_meta_fields` stores latest revision/source per `(sessionId, field)`, not unpin
+  history.
+- Every writable open adds nullable epoch-millisecond `updatedAt` when absent, independently of `db_version`;
+  migration version stays 9 and higher versions survive. Existing revisions retain null; new writes use
+  wall-clock time.
+- No-op `setStarred` still advances revision and timestamp: `updatedAt` is last write, not last value change.
+  Only actual changes emit `[pin]`.
+- Rekey preserves the winning revision’s timestamp, including legacy null; transcript-baseline repairs
+  retaining a name revision retain its timestamp.
+- The pin icon’s `set-star` IPC resolves conversation part UUIDs and calls writer `setStarred`;
+  `conversationMeta` displays a pin if any part is pinned.
+- A background job’s short attach ID is never a metadata key. Its full `sessionId` identifies the current
+  transcript; continuation evidence links earlier parts. An empty-cache descriptor-only row reads its full
+  UUID’s metadata and cannot infer an older UUID.
+- Background identity transitions call writer `rekeySessionMeta(fromId, toId)`, copy metadata by revision
+  precedence and retain the source row.
+- Actual transitions from `setStarred`/`toggleStar`, rekey and project deletion’s `eraseMetadata` stage
+  `recordPinChange` lines in a connection-local temporary table within the transaction. Rollback, BUSY retry
+  and deferred savepoint units discard staged lines.
+- `transact` drains lines with cached SELECT/DELETE statements, skips DELETE when empty and publishes only
+  after commit. The worker sends `{pinChange}`; `session-index-writer-client` uses main’s injected
+  `electron-log` logger for `main.log`, without a writable main connection.
+- Pin diagnostics use `[pin] ids=11111111,22222222 0→1 source=icon`: only eight-character ID prefixes, never
+  names/paths. Multi-part icon writes combine changed IDs; rekey names source/target and the target
+  transition; deletion reports `1→0`; no-op values emit nothing.
+- Pin logging is diagnostic, not a durable audit journal: a crash between commit and delivery can lose a line.
+- Tests: `test/pin-metadata-1207.test.js`; `test/pin-display-1207.test.js` rebuilds the production sidebar
+  projection and checks the jsdom pin icon for empty cache, job-session-only metadata and conversation-only
+  metadata; it does not relaunch Electron.
 
 ## Full-content observations (#1144 A1)
 
-`fullReadStamp` is a nullable
-JSON filesystem observation, not `fileMtime`, `fileSize`, directory mtime or a
-completion timestamp. Format 1 records runtime, the relative transcript path,
-decimal BigInt dev/ino/birthtimeNs/mtimeNs/ctimeNs/size, and dependencies. Claude
-subagents include the sidecar observation or confirmed absence; Codex includes
-the effective external title. Readers check the source before and after all
-eager content/auxiliary reads and require bytes through the observed EOF. A
-raced read proposes null; partial trailing JSON keeps existing parser semantics.
-Claude certificates reuse the initial and final BigInt stats used by the
-incremental indexes. Subagent metadata is read only after validating the agent
-identity and before the final observation.
-
-The shared Claude full reader covers new watcher rows, pinned-mtime size changes,
-message-count recovery, filtered bridge rereads, scan-worker full/subset reads
-and deletion-driven bridge promotion, including nested, legacy and workflow
-subagents. Codex's full parser covers both harness scans and refreshes. The
-unused main-side folder reader is not a publication path. Header/count/size,
-touch, continuation and title/entrypoint backfills never advance the stamp.
-Header refreshes clear it, including a project-path correction at an unchanged
-source stamp and the no-summary merge, because the header replaces the full
-read's display timestamp.
-Message-count recovery's display-mtime override explicitly clears its candidate.
-
-The writer facade separates candidates from durable certificates. It nulls
-affected certificates before replacement and finalizes them only after cache,
-metrics and staged search publication ACK. Finalization compares the folder
-token and materialized row witness, protecting concurrent header overwrites.
-Projects reconciliation effects use the same boundary. See
-[session-index-writer.md](session-index-writer.md) for pending/seal semantics.
-
-`SESSION_CONTENT_INDEX_VERSION` in `src/main/session-index/full-read-state.js`
-versions parser, merge, metrics and search semantics independently of schema
-migrations. The golden test parses the checked-in Claude golden fixture plus
-bridge and Codex fixtures, canonicalizes filesystem witnesses and paths, and
-compares SHA-256 with `CONTENT_GOLDEN_DIGESTS[version]`. Keep published ledger
-entries immutable: covered output changes need a new version and digest. Extend
-the corpus when parser changes introduce new semantics; a finite corpus cannot
-detect every possible semantic change.
-The golden digest parses a disposable LF-normalized copy of the Claude fixture,
-preserving the basename. This makes its byte-sensitive output independent of an
-existing CRLF working copy; `.gitattributes` alone does not rewrite that copy.
-The golden test also pins every recorded ledger entry independently of the
-current version lookup. Normalization is confined to the test fixture; production
-certificates continue to observe actual source bytes.
-
-`folder-indexed` diagnostics are emitted once after the folder writer response,
-including its seal when applicable, with runtime/mode/reason, enumerated/read/
-skipped/deleted/failed counts, read operations, actual body and auxiliary bytes,
-scan/write durations and `ok`. Bridge rereads count again in operations/bytes,
-but once in distinct files. Auxiliary cwd, sidecar and title bytes are separate.
-No transcript text or absolute source paths are logged. Warm startup completion
-says "Indexed session changes" for both CLIs; full population reports totals.
+- `fullReadStamp` is nullable JSON filesystem evidence, not `fileMtime`, `fileSize`, directory mtime or
+  completion time. Format 1 contains runtime, relative transcript path, decimal BigInt
+  dev/ino/birthtimeNs/mtimeNs/ctimeNs/size and dependencies.
+- Claude subagents include sidecar observation or confirmed absence; Codex includes the effective external
+  title. Certification requires stable before/after source and dependency observations around eager reads and
+  bytes through observed EOF; a race yields null. Partial trailing JSON retains parser semantics.
+- Claude certificates reuse incremental indexes’ initial/final BigInt stats. Validate subagent identity before
+  reading metadata, and read metadata before the final observation.
+- The shared Claude full reader serves new watcher rows, pinned-mtime size changes, message-count recovery,
+  filtered bridge rereads, full/subset scans and deletion-driven promotion, including nested/legacy/workflow
+  subagents. Codex’s full parser serves harness scans and refreshes; main’s unused folder reader is not a
+  publication path.
+- Header/count/size, touch, continuation and title/entrypoint backfills never advance the body stamp. Header
+  merges clear it, including unchanged-source project-path correction and no-summary merges, because headers
+  replace the full read’s display timestamp; message-count recovery’s display-mtime override also clears its
+  candidate.
+- The writer nulls affected certificates before replacement and certifies candidates only after cache, metrics
+  and staged-search ACK. Folder token plus materialized `rowWitness` fence concurrent header overwrites;
+  Projects effects use the same boundary. See [session-index-writer](session-index-writer.md).
+- `SESSION_CONTENT_INDEX_VERSION` in `src/main/session-index/full-read-state.js` versions
+  parser/merge/metrics/search independently of schema. Keep published `CONTENT_GOLDEN_DIGESTS` immutable;
+  covered output changes require a new version/digest, and new semantics require extending the finite corpus, which cannot detect every possible semantic change.
+- `test/read-session-file-golden.test.js` hashes Claude, bridge and Codex outputs after canonicalizing
+  witnesses/paths, and pins every ledger entry independently of the current lookup. It parses a disposable
+  LF-normalized Claude fixture with the same basename; `.gitattributes` cannot normalize an existing CRLF
+  copy. Production certificates still observe actual bytes.
+- `folder-indexed` records once per attempt: runtime/mode/reason, enumerated/read/skipped/deleted/failed
+  counts, operations, actual body/auxiliary bytes, scan/write durations and `ok` after each publication
+  attempt (after the writer response/seal when reached). Bridge rereads count again in operations and
+  bytes but once in distinct files; cwd/sidecar/title bytes stay auxiliary. No transcript text or absolute source paths are
+  logged.
+- Warm completion says "Indexed session changes" for both CLIs; full population reports totals.
 
 ## Streaming full reads and stable failures (#1180, #1181)
 
-The full Claude reader decodes each record once and passes the parsed entry to
-`accumulateDailyMetrics` (#1192). It materializes metric buckets only after the
-scan. Previously each line was parsed again by `extractDailyMetrics`, which
-also copied all accumulated buckets for every line: O(lines × buckets), reaching
-quadratic work when each line introduced a bucket. The exported raw-line metrics
-helper retains its contract and shares the same accumulator. Cutoff, UUID and
-signature filtering and the content-version golden output are unchanged.
-`test/read-session-file-work-budget-1192.test.js` counts decodes and bucket
-visits over disposable transcripts, including an incomplete tail, rather than
-asserting wall-clock throughput. The large-history startup incident is not
-fully attributed by this bounded parser correction.
-
-Claude full reads use `jsonl-scan.scanLines` with 256 KiB chunks through the
-observed EOF. Daily metrics accumulate as lines arrive. The reader captures
-64-byte head/tail witnesses and the unterminated tail for both existing indexes.
-Startup, refreshFolder and bridge rereads use the same parser. Lazy bridge
-signature evidence also streams, bounded to the original read's byte length.
-An unreadable or truncated source yields unknown (`null`) signature evidence,
-never an empty list, so deleting or locking a bridge source between reading and
-merging cannot fail its folder and cannot certify an over-count (#1189, see
-"Bridge history divergence"). Neither
-path materializes a whole-file UTF-8 string or an array of every line. For
-ordinary-sized records, output semantics and the version-1 golden ledger stay
-unchanged. The shared scanner caps each line at 64 MiB before
-UTF-8 conversion, discards oversized records through the next newline, and
-marks an oversized unterminated continuation as skipped. Claude, Codex, bridge
-signatures and refresh message recounts share this rule. The cap shipped without
-a content-version bump: a transcript with a line over 64 MiB that was indexed
-before #1184 keeps its old count until its file changes or a forced rebuild
-(accepted, negligible exposure, #1189). Metric buckets and
-bridge identity evidence still depend on transcript content. The regression
-injects a lower line cap. The whole-string regression uses 2 MiB locally with
-an injected readFileSync limit; CI or SWITCHBOARD_TEST_LARGE_TRANSCRIPT runs
-the real 600 MiB fixture and measures peak RSS, metrics, the tentative final
-message and the complete-read stamp. Temporary files follow TMP/TEMP.
-
-A deterministic transcript read/derivation exception (ERR_STRING_TOO_LONG,
-RangeError, TypeError or SyntaxError) produces a separate negative
-witness in `cache_meta.readFailures`, keyed by relative source path. It contains
-the filesystem/dependency observation and an error code/type, never transcript
-text. It is not a successful `session_cache.fullReadStamp`. Prior rows survive
-with null content stamps; new failed transcripts do not create display rows.
-Matching witnesses suppress startup retries across reopen; changed or removed
-sources, forced rebuilds, content-version changes and configuration changes
-invalidate them. `refreshFolder` (Claude and harness folders) retries a
-witnessed source only when the refresh is targeted at it (`opts.files` names
-it) or when the witness stamp no longer matches the file (`matchesFullRead`,
-with the Codex title snapshot as dependency); it removes the witness after a
-successful read. An untargeted refresh (folder-level watcher event, reconcile,
-project add/unarchive) leaves an unchanged witnessed source unread: without a
-cached row it is skipped, with one it takes the ordinary unchanged/header path.
-That path never does a full read of it either: the size-pinned full read
-(a growth under a preserved mtime) and the full read requested by a filtered
-message recount are both skipped while the witness matches.
-(#1189; before, every untargeted refresh fully reread every witnessed file).
-Claude sidecars and Codex
-effective titles remain dependencies. Transient I/O errors (including EBUSY,
-EACCES, EPERM, EMFILE, ENFILE, EIO, EAGAIN), short reads and raced failures have
-no durable negative witness. Only deferrals with read error codes enter the
-in-run retry queue; changed-during-read, publication races and bridge-sibling
-deferrals do not arm that queue. They remain eligible for filesystem reconcile
-and the next startup. Legacy transient witnesses are ignored. A folder with only deterministic witnesses
-retains its actual index mtime; only outstanding deferrals zero it. Publication
-excludes a deterministic failure's bridge siblings too. A withheld sibling stays
-deferred only when its source is gone or its file mtime/size differs from the
-inventory row's `fileMtime`/`fileSize`, using the same `continuationMtime` conversion
-and nullable-size rule as `refreshFolder`. Do not compare derived row fields or
-full-read stamps: header refreshes set `modified` to the file mtime and clear the
-stamp, while an unreadable predecessor can change merge attribution, message
-counts and continuation indexes without changing the sibling file. Unchanged
-siblings leave `filesDeferred` at zero, preserve the real folder mtime, and let
-bridge repair complete so the next startup does not invalidate the full index.
-A sibling withheld by a persistent failure witness is still fully reread at
-every startup while its full-read stamp stays null, at the same cost as before
-this change. The unchanged-sibling metadata check runs only for groups containing
-a failed source; any stat error keeps the sibling deferred without failing the folder.
-Changed or deleted siblings keep the mtime at zero until reconcile publishes or
-removes them; later startups then converge on the updated file metadata. Groups
-with transient failures or read races remain deferred, including their siblings.
-Publication checks contain one stamp per source.
-Directory and title-snapshot failures
-still fail or replan the scope.
-
-The scan worker sends one diagnostic per failed or deferred source in a folder
-attempt, including transient I/O, short reads and missing full-read stamps,
-separately from durable negative witnesses. Main adds publication races and logs
-each source once after replan checks, even if the writer subsequently fails, at warn as
-`[index] read failed folder=<key> file=<basename> size=<bytes> error=<code|type>`.
-Missing stamps use `changed-during-read`; main-side races use
-`raced-before-publication`. Sources withheld only by bridge-group expansion use
-`bridge-sibling`, at either stage, without claiming that their files changed.
-Members of a group whose bridge signature evidence could not be re-read use
-`bridge-evidence-unknown`; it is a read error, so it arms the in-run retry queue.
-Subagent names include their parent session ID:
-`file=<parentSessionId>/agent-<id>.jsonl`. The size is the pre-read observation
-(or the checked stamp for a publication race, zero if unavailable); no absolute source
-path, transcript content or exception message is included. Diagnostics are
-emitted even when subsequent publication fails. Intermediate stale attempts do
-not duplicate warnings; if the second replan is also stale, its read errors are
-logged before the folder fails at the replan limit. Unchanged negative witnesses
-do not log again because their bodies are not retried. Read/failed counters remain
-truthful even when the folder publishes successfully; `filesDeferred` separately
-counts deferred sources after main-side validation. All startup publications
-can seal their folder version/configuration; deferred or failed existing rows
-remain uncertified. A failed writer ACK still leaves conservative pending state.
+- `readSessionFile` decodes each record once, feeds `accumulateDailyMetrics` and materializes buckets after
+  scanning. Exported `extractDailyMetrics` keeps its raw-line contract with the shared accumulator; cutoff,
+  UUID and signature filtering remain.
+- `test/read-session-file-work-budget-1192.test.js` counts decodes/bucket visits on disposable transcripts,
+  including incomplete tails; it does not assert wall-clock throughput.
+- Claude startup, `refreshFolder` and bridge rereads share `jsonl-scan.scanLines` through observed EOF:
+  `CHUNK_BYTES` (256 KiB), 64-byte head/tail witnesses and the unterminated tail seed both indexes. Lazy
+  bridge signatures stream only the original read’s byte length; neither path builds a whole-file UTF-8 string
+  or all-lines array.
+- Unreadable/truncated bridge signature evidence is unknown (`null`), never an empty list. Preserve/defer the
+  group instead of certifying an over-count or failing the folder; see "Bridge history divergence". Metric
+  buckets and bridge identity evidence still scale with content.
+- `MAX_LINE_BYTES` (64 MiB) caps records before UTF-8 conversion for Claude, Codex, bridge signatures and
+  refresh recounts. Oversized records are discarded through newline; an oversized unterminated continuation is
+  marked skipped.
+- Current golden output uses `CONTENT_GOLDEN_DIGESTS[SESSION_CONTENT_INDEX_VERSION]`. A
+  content-version mismatch forces full validation, including unchanged oversized transcripts; file changes and
+  forced rebuilds also revalidate.
+- Streaming regressions inject a smaller line cap. `test/read-session-file-streaming-1180.test.js` uses a
+  local 2 MiB fixture with an injected `readFileSync` limit; CI or `SWITCHBOARD_TEST_LARGE_TRANSCRIPT` runs
+  600 MiB and checks peak RSS, metrics, tentative final message and complete-read stamp. Temporary files
+  follow TMP/TEMP.
+- Stable `ERR_STRING_TOO_LONG`, RangeError, TypeError or SyntaxError read/derivation failures persist negative
+  witnesses in `cache_meta.readFailures`, keyed by relative source path, with filesystem/dependency
+  observation and error code/type only. They are not successful `session_cache.fullReadStamp` certificates.
+- Failed existing rows survive with null content stamps; new failures create no display row. Matching
+  witnesses suppress startup body retries across reopen; changed/removed sources, force, content-version and
+  configuration changes invalidate them.
+- For Claude and harness folders, `refreshFolder` retries a negative witness only when `opts.files` names it
+  or `matchesFullRead` no longer matches (including Claude sidecar/Codex title dependencies); a successful
+  read removes it.
+- Untargeted watcher/reconcile/add/unarchive refreshes skip unchanged witnessed sources. Claude cached rows
+  may take unchanged/header paths but skip both pinned-size full reads and filtered-recount full reads while
+  the witness matches.
+- Transient I/O (EBUSY, EACCES, EPERM, EMFILE, ENFILE, EIO, EAGAIN), short reads and raced failures have no
+  durable negative witness; legacy transient witnesses are ignored. Directory/title-snapshot failures still
+  fail or replan the scope.
+- Only deferred read-error codes arm in-run retries. `changed-during-read`, `raced-before-publication` and
+  `bridge-sibling` remain eligible for reconcile/next startup without a timer; `bridge-evidence-unknown` is a
+  retryable read error.
+- A folder with only deterministic witnesses keeps its actual index mtime; outstanding deferrals zero it.
+  Publication withholds failed sources’ bridge siblings too.
+- A withheld deterministic-failure sibling stays deferred only if gone, stat fails, or file mtime/size differs
+  from inventory `fileMtime`/`fileSize`, using `continuationMtime` and nullable-size rules. Never compare
+  derived fields/full-read stamps: headers change `modified`/stamps, and predecessors can change
+  merge/count/index attribution without changing sibling bytes.
+- Unchanged siblings leave `filesDeferred` zero, preserve real folder mtime and permit bridge repair
+  completion. Null-stamped withheld siblings still reread each startup. The metadata check runs only for
+  failed-source groups; stat errors defer without failing the folder.
+- Changed/deleted siblings keep mtime zero until reconcile publishes/removes them; transient/raced groups
+  retain sibling deferrals. Publication checks contain one stamp per source.
+- The worker reports each failed/deferred source once per attempt, independently of durable witnesses; main
+  adds publication races and warns after replan checks, even if the writer later fails: `[index] read failed
+  folder=<key> file=<basename> size=<bytes> error=<code|type>`.
+- Diagnostic causes distinguish missing stamp (`changed-during-read`), publication race
+  (`raced-before-publication`), group expansion (`bridge-sibling`, not proof of changed bytes) and unknown
+  signatures (`bridge-evidence-unknown`).
+- Subagent diagnostics include `file=<parentSessionId>/agent-<id>.jsonl`. Size is pre-read evidence, or the
+  checked publication stamp, zero if unavailable; never log absolute source paths, transcript text or
+  exception messages.
+- Intermediate stale attempts suppress duplicate read warnings; exhausted replans log errors before failure.
+  Unchanged negative witnesses do not warn again. Read/failed counters remain truthful on successful
+  publication; `filesDeferred` counts sources after main validation.
+- Startup can seal version/configuration with deferred/failed existing rows still uncertified; failed writer
+  ACKs retain conservative pending state.
 
 ## Deferred retries and durable partial progress (#1193)
 
-A successfully published startup folder may still contain deferred sources.
-The coordinator collects folders with retryable read errors separately from
-publication failures and retries the union through the
-existing single-flight population timer. Successful publication still completes
-initial population and permits Projects reconciliation (#1185). It no longer
-discards the deferred retry scope. Delays are 30 seconds, 120 seconds and 600
-seconds after each completed attempt; retries stop after those three attempts.
-Automatic callers respect backoff. Exhaustion after a successful population
-clears retry state and admits later non-forced populations; failed populations
-retain their exhausted latch. Force resets both, and shutdown
-cancels the timer. A source that remains inaccessible cannot be guaranteed to
-recover during the run, but each folder with a retryable error participates in
-each scheduled attempt. Live-write deferrals remain uncertified for reconcile
-or the next startup and do not arm a timer. Stable deterministic negative
-witnesses and their bridge siblings do not arm a timer either; withheld siblings
-remain deferred so that reconcile does not skip their folder.
-
-Each scoped retry sets `populatePromise`, so `isIndexingFinished()` is false
-during it. A Projects reconcile requested then is dropped by the current
-`main.js` get-projects handler: it waits on population and clears
-`projectsReconcileAfterPopulate` on success. This limitation also affects a
-successful partial retry. A subsequent Projects request becomes eligible for
-reconcile after the five-second throttle; withheld sources must therefore keep
-their folder's mtime at zero until they are accounted for.
-
-Partial progress already persists through the existing folder version/configuration
-seal, per-row full-read certificates and negative witnesses; no new journal or
-schema is needed. Effects and certificate ACKs still precede sealing. A deferred
-row has a null certificate, and an unindexed failed file is rediscovered through
-enumeration. Reopening selects these sources while keeping certified neighbors.
-For an uncertified Claude subagent, selection resolves its persisted session ID
-against the enumerated, classified relative paths. Exactly one matching path
-allows a subset retry without treating that identity as a successful read.
-Missing or duplicate identities still force conservative full validation;
-configuration/version changes, explicit rebuilds, bridge dependencies and unknown
-writer outcomes retain their existing broader-validation rules. A true ambiguous
-layout therefore cannot promise a single-file reread without weakening safety.
+- Successful partial publication completes initial population and permits Projects reconciliation while
+  retaining retryable-read folders. The single-flight population timer retries their union with
+  publication-failed folders.
+- Both success and failure branches in `populateCacheViaWorker` use the duplicated `[30000, 120000, 600000]`
+  backoff array: three retries measured after each completed attempt. Automatic callers respect backoff;
+  successful exhaustion clears retry state, failed exhaustion retains its latch, force resets it, shutdown
+  cancels the timer.
+- Every retryable folder participates in each scheduled attempt; persistent inaccessibility has no same-run
+  recovery guarantee. Live-write deferrals and deterministic witnesses/bridge siblings arm no timer.
+- Only outstanding sibling deferrals keep folder mtime zero for reconciliation; unchanged siblings of
+  deterministic failures retain the real watermark.
+- A scoped retry sets `populatePromise`, so `isIndexingFinished()` is false. `get-projects` observes
+  population asynchronously and suppresses reconcile without awaiting population before returning cached
+  projects. Success clears `projectsReconcileAfterPopulate`, even after a partial retry; later reconciliation
+  respects the inline `5000` ms admission gate in `getProjectsSnapshot` and `projectsReconcileWait` conflict
+  backoff.
+- Partial progress uses existing folder version/configuration seals, per-row certificates and negative
+  witnesses, without another journal/schema. Effects/certificate ACKs precede sealing; deferred rows remain
+  null-stamped and failed unindexed files are rediscovered. Reopen selects those sources while preserving
+  certified neighbors.
+- Uncertified Claude subagents resolve persisted IDs against enumerated/classified relative paths. Exactly one
+  match permits subset retry without treating identity as a successful read; missing/duplicate identities
+  force conservative full validation. Version/configuration, rebuild, bridge and unknown-writer-outcome gates
+  still apply.
+- Tests: `test/session-cache-deferred-1193.test.js` covers retry/backoff/reopen and partial progress;
+  `test/session-cache-deferral-causes-1193.test.js` covers cause-specific timers, unchanged siblings and
+  replan warnings.
 
 ## Codex exclusions across warm starts (#1195)
 
-A rollout yielding no session used to have no persisted freshness evidence:
-empty files, malformed-only JSONL, missing cwd/metadata or user prompt, and
-subagents were selected as changed again on every startup. The Codex worker
-now stores a tagged negative observation `{ stamp, excluded: true }` in the
-existing `cache_meta.readFailures` envelope. The exclusion has no error code,
-is not a failed read or a session content certificate, and creates no display,
-search or metrics row. Only Codex callers accept these tagged observations;
-Claude's failure selection is unchanged. No schema/content version changes.
-
-Completed null parses reuse their stable observation. Header-only subagent
-exclusions compare the worker's initial observation with the source after the
-header read, retaining the 256 KiB read bound. Both enter the ordinary source
-checks and writer publication boundary. Filesystem identity, size, nanosecond
-mtime/ctime and effective title must match before an exclusion can skip a
-subsequent read. A changed file is reclassified, even with a pinned mtime; a
-removed file loses its marker. Force, content-version and configuration changes
-invalidate these observations along with other negative observations. A retained
-existing session row still requires reading/deletion rather than being silently
-kept behind an exclusion marker. Explicit folder refresh retries excluded files
-and preserves their markers until a session is produced; startup validates any
-remaining markers against the current source.
-
-The SQLite reopen regression `test/codex-warm-exclusions-1195.test.js` reproduces
-two consecutive unchanged warm starts for five exclusion shapes, subsequent
-conversion to a real session, invalidation, removal and prior-row deletion.
-Controls establish that exec rollouts already persist hidden-but-certified rows,
-deterministic parser exceptions already persist error witnesses, and an append
-during a read defers once then settles after a stable retry. These synthetic
-fixtures do not identify the maintainer's unavailable real rollouts.
+- Codex no-session parses (empty/malformed-only files, missing cwd/metadata/prompt, subagents) persist `{
+  stamp, excluded: true }` in `cache_meta.readFailures`. Exclusions have no error code, create no
+  display/search/metrics row and are neither failures nor content certificates; only Codex accepts them,
+  without another schema/content version.
+- Completed null parses reuse stable observations. Unindexed subagents stop when a parsed `session_meta`
+  identifies them; `CHUNK_BYTES` (256 KiB) bounds each read, not total header I/O if metadata is delayed or
+  spans chunks. The worker compares initial/final evidence for early exclusions; both exclusion paths use
+  normal source checks and writer publication.
+- Skipping an exclusion requires matching identity, size, nanosecond mtime/ctime and effective title.
+  Pinned-mtime changes reclassify; removal prunes the marker; force/version/configuration changes invalidate
+  it. An existing row still requires read/deletion, never silent retention behind an exclusion.
+- An untargeted folder refresh skips unchanged excluded files. Naming the file in `opts.files` or changed
+  source/title evidence retries it; refresh retains its marker until a session is produced, and startup
+  validates remaining markers against current sources.
+- `test/codex-warm-exclusions-1195.test.js` reopens SQLite and checks two unchanged warm starts for five
+  exclusion shapes, conversion, invalidation/removal and prior-row deletion. Controls cover
+  hidden-but-certified exec rows, deterministic error witnesses and append-race recovery. These synthetic
+  fixtures do not characterize external real rollouts.
 
 ## Local warm startup (#1144 A2, #1152 Codex)
 
-`populateCacheViaWorker` remains the single-flight coordinator for startup,
-manual rebuild, repair and bounded retries. It captures rows, folder baselines,
-metadata and per-file continuation generations under a read-checked writer
-revision. The scan dispatcher always supplies an explicit `folders` array and
-passes the snapshot through `workerData.startup`; the scan worker never opens
-SQLite. Existing remote `fileSubsets` callers keep their explicit subset API.
-
-Inside the worker, selection enumerates filesystem and cached Claude folders,
-derives project paths afresh (including `resolveWorktreePath(meta.projectPath)
-!== meta.projectPath`), and compares complete observations and sidecars. Cold or
-interrupted population, empty cache/search, content version/configuration
-changes and rebuild force full validation. Missing baselines, pending seals,
-repair and changed paths force the affected folder. Configuration changes
-durably invalidate local baselines, including disabled providers, before work;
-disabled providers retain rows and perform no transcript I/O. A force admitted
-during a warm scan queues one full follow-up. Repair markers clear only after
-accepted publication. Configuration changes during work discard stale results
-and coalesce a full follow-up.
-
-Eligible folders use the existing subset reader with complete existing rows.
-An empty selection emits an unchanged result. Changed/deleted bridge members
-expand their old and new dependency groups through the existing merge helper;
-suppressed physical mirrors without rows may be reread. Enabled Codex days use
-a separate strict startup reader, including Claude-disabled startup. Its union
-includes cached-only days after a day, year or entire sessions root disappears.
-Disabled Codex never enters enumeration or title loading. Missing Codex folder
-reconciliation also remains in `harnessReconciliationFolders`.
-
-Codex source identity combines the validated date key and rollout filename UUID
-under the current configuration's sessions root. A cached absolute sessionFile
-is checked against that root and the stamped basename, never used as permission
-to read a previous CODEX_HOME. Invalid or ambiguous source witnesses force
-conservative reading; duplicate filename UUIDs within or across days force all
-affected days through the full day route, including during scoped replans.
-A null legacy fileMtime forces reclassification even with an existing stamp.
-
-The strict reader captures one coherent external-title snapshot per worker run. Missing title
-indexes mean empty titles; unreadable, short or raced reads fail the scope.
-Certificates must explicitly contain the current effective title. A title delta
-reads only affected rollouts in full; unrelated title changes leave bodies
-skipped. Worker and main recheck the title observation, including empty subsets,
-and stale worker or main-side results are collected until worker completion for
-one scoped replan of all stale days (at most two retries). A changed coherent
-snapshot requests a replan, while an unreadable or incomplete snapshot fails
-the scope. Claude results publish normally during either case. Cached-name repair
-uses the same source and naming fences without promoting AI titles to user names.
-
-Every Codex result has projectPath null and the full reader's index watermark,
-including the title index mtime. Startup reads finish intentionally excluded
-rollouts only when a prior row might need deletion. Unindexed subagents stop
-after the metadata header (at most one 256 KiB chunk per scan), without creating
-a content certificate or a deferral. Stable exclusions now persist the source
-observation as described above (#1195). Deferrals use filename UUIDs, leave the watermark zero and retain pending
-state. Exec sessions remain indexed and certified; hiding remains a projection.
-Warm completion says "Indexed session changes" rather than reporting replaced
-rows as the total history size. The full-population flag, including a forced
-rebuild on a warm DB, selects totals. Body and auxiliary counters remain actual reads;
-the title cache attributes bytes only to the folder that performed the read.
-Session totals share a per-folder publication count across scoped replans:
-a successful retry replaces that folder's previous count instead of adding it again.
-
-Strict inventory distinguishes confirmed ENOENT/ENOTDIR from incomplete or
-inaccessible scopes. Harness enumeration failures retain cached days and the
-harness prefix as failed scopes for retry and never
-prevent Claude publication. Failed scopes authorize no deletions. I/O and short
-body reads fail the day; a raced body read publishes a deferral.
-A stable complete parse yielding no row deletes the old
-row; a failed or raced read retains it. Missing paths are checked again before
-publication. Live rows remain until release, which removes cache, metrics and
-search together. After a gone folder's publication is sealed, a writer-queued
-cleanup removes its folder metadata only if the folder is still absent and no
-retained rows remain.
-
-Null subagent parses retain the reader's initial sidecar observation and compare
-it after parsing, including zero-byte files, missing sidechain flags and empty
-content. A stable null parse is skipped/deleted; a sidecar race stays deferred.
-An unresolved or budget-exhausted cwd uses the full-scan folder drop, including
-removal of `cache_meta` and the once-per-folder rejected-cwd warning. Live-row
-retention still applies to that drop.
-
-Every parsed file is checked again after sibling/bridge reads and before
-publication. Raced files defer their dependency group. An ordinary parsed row
-publishes its read content and metrics without a certificate if no newer row
-has replaced the inventory row; existing bridge groups remain untouched.
-The header-only watcher can update subsequent counts but does not include bytes
-appended after that full read in search or token metrics. Its null row stamp
-forces that source's full read on the next startup. When deferral converts a full
-scan to a subset, vanished inventory rows are still deleted unless deferred.
-Stable neighbors publish normally. After acknowledged effects and certificates,
-startup seals the folder version/configuration even with deferred sources (#1181).
-Only those sources keep null row stamps, so the next startup selects them rather
-than rereading their stable neighbors. A newly uncertified header row changed since selection is also
-deferred instead of repeatedly invalidating the folder. Deferred generations
-clear only after an accepted writer ACK and cannot clear newer observations.
-Accepted non-deferred paths clear and their name derivation runs even while
-another source remains deferred.
-A zero folder marker alone never forces full reading. Watcher and reconciliation
-still discover new and changed sessions in a repair-marked folder; neither
-clears its repair marker nor seals it. Parsed results rejected as stale are resnapshotted on bounded
-retry, never blindly replayed. A stale folder is selected again within the same
-population, with at most two fresh folder attempts; unrelated folders are not
-rescanned. Retry snapshot failures remain scoped to their folder so later
-folders can publish. Shutdown prevents new retry workers and terminates admitted
-retry workers through the same registered scan-worker set. Population has no
-wall-clock deadline. Folder writer commands use payload-scaled deadlines;
-a retry preserves durably certified matching rows from an interrupted
-publication in the same writer lifetime (see session-index-writer.md, #1135).
-The retry still re-enumerates and validates sources; it does not claim to skip
-transcript parsing on a forced/cold retry. Explicit remote/subset scans
-retain the ten-minute ceiling. Population returns `{ok,...}`; initial completion,
-Projects reconciliation time and continuation-choice sweeping require success.
-
-Filesystem freshness and name freshness are independent. The additive
-`session_name_derivation` table records metadata revision/value/provenance and
-collision state. Unchanged bodies with a stale witness get title/name repair
-using existing user-name precedence; collision suppression stays pending.
-Startup submits name derivations in one folder batch. Each row's effect and
-witness certification share a bounded worker unit, checking the body stamp and
-metadata witness. Matching name certificates skip main-thread transcript stats.
-Deleting a session removes its name certificate through a database trigger.
-Neither name repair nor certification advances the body certificate. Unchanged
-titles are not rewritten. See the writer context for fencing.
-
-Tests use a same-filesystem-tree, two-store oracle over all persisted session
-columns, metrics, logical FTS content/MATCH, user metadata/provenance and folder
-seals. It includes continuation, worktree, bridge, subagent/workflow, header-only
-refresh and Codex title changes. Read counters measure actual returned bytes,
-including repeated bridge reads; failures retain completed byte accounting.
-
-Manual `rebuild-cache` calls `populateCacheViaWorker({ force: true })`. A forced
-scan clears failed-folder retry scope and backoff, including an exhausted retry
-budget, and scans all projects. Concurrent callers still share the in-flight
-scan; automatic `get-projects` calls retain the failed-folder retry policy.
-
-The #380 S1b1 `session_requests` and `session_request_commands` tables are
-data-dir-lifetime journals, not rebuildable cache. Cache schema migrations,
-folder/session/search deletion, metadata removal and #474 project-deletion
-receipt trimming must leave ownership tombstones, consumed result bytes and
-conflict receipts intact. They have no cache/meta foreign keys. Readonly
-pre-migration connections do not require these tables; authoritative outcome
-queries use the ordered writer, never the readonly cache snapshot. See
-[session-index-writer.md](session-index-writer.md) for the journal ports,
-receipt/revision transaction and NORMAL durability boundary.
+- `populateCacheViaWorker` coordinates startup, manual rebuild, repair and bounded retries with one in-flight
+  promise. `startupSnapshot` read-checks writer revision around rows, folder baselines, metadata and per-file
+  continuation generations; dispatch always supplies explicit `folders` and `workerData.startup`. The scan
+  worker never opens SQLite; remote `fileSubsets` retain their API.
+- Selection unions filesystem/cached Claude folders, derives paths afresh (including
+  `resolveWorktreePath(meta.projectPath) !== meta.projectPath`) and compares complete source/sidecar
+  observations. Cold/interrupted population, empty cache/search, version/configuration changes and rebuild
+  force full validation. Missing baselines, pending seals, repair and changed paths force the affected folder.
+- Configuration changes durably invalidate local baselines, including disabled providers, before work.
+  Disabled providers retain rows without transcript I/O; disabled Codex performs neither enumeration nor title
+  loading. A force during a warm scan queues one full follow-up; configuration drift rejects stale results and
+  coalesces a full follow-up.
+- Repair markers clear only after accepted publication without deferrals. Watcher/reconciliation still
+  discover changes in repair-marked folders but neither clears the marker nor seals the repair.
+- Eligible folders use the subset reader with complete existing rows; empty selection emits unchanged.
+  Changed/deleted bridge members expand old/new dependency groups through `mergeBridgeGroups`; suppressed
+  physical mirrors without rows may reread.
+- Enabled Codex days use a separate strict reader even with Claude disabled; filesystem/cached union includes
+  vanished days, years and sessions roots. `harnessReconciliationFolders` still reconciles missing days.
+- Codex identity combines validated date key and rollout filename UUID under the current sessions root. Check
+  cached absolute `sessionFile` against that root and stamped basename; never use it to authorize reads from a
+  previous `CODEX_HOME`.
+- Invalid/ambiguous Codex witnesses force conservative reads. Duplicate filename UUIDs within/across days
+  force affected days through full validation, including scoped replans; null legacy `fileMtime` forces
+  reclassification even with a stamp.
+- Each worker run captures one coherent external-title snapshot. Missing index means empty titles; unreadable,
+  short or raced snapshot reads fail the scope. Certificates explicitly include the current effective title;
+  deltas fully read only affected rollouts, skipping unrelated bodies.
+- Worker and main recheck titles even for empty subsets. Stale days accumulate until worker completion for a
+  shared scoped replan; `maxStartupReplans` is 2. Changed coherent snapshots replan; unreadable/incomplete
+  snapshots fail scope; Claude publication proceeds independently.
+- Cached-name repair uses the same source/naming fences and never promotes AI titles into user names.
+- Codex folder results have `projectPath: null` and the full reader’s index watermark, including title-index
+  mtime. Startup fully reads excluded rollouts only when a prior row may need deletion; early subagent
+  exclusion creates no content certificate/deferral, but stable exclusion evidence persists as above.
+- Codex deferrals use filename UUIDs and zero the watermark. Accepted publication seals the folder with
+  deferred rows uncertified; unknown/failed publication retains pending state. Exec rows remain
+  indexed/certified, with hiding applied by projection.
+- The full-population flag selects totals even for forced rebuild on a warm DB; warm status reports changes.
+  Body/auxiliary counters measure actual reads; title-cache bytes belong only to the folder that read them.
+  Shared per-folder publication counts replace previous counts on scoped retry instead of double-counting.
+- Strict inventory distinguishes confirmed ENOENT/ENOTDIR from inaccessible/incomplete scopes. Harness
+  enumeration failures preserve cached days and the harness prefix as retry scopes, authorize no deletion and
+  do not prevent Claude publication.
+- Transient body I/O and short reads defer the source, retain its existing row and can coexist with successful
+  day publication; raced reads also defer. Stable complete null parses delete prior rows; failed/raced reads
+  retain them.
+- Recheck missing paths before publication. Live rows survive until release, which removes
+  cache/metrics/search together. After sealing a gone folder, writer-queued `completeGoneFolder` removes
+  metadata only if still absent with no retained rows.
+- Null Claude subagent parses preserve the initial sidecar observation and compare after parsing, including
+  zero bytes, missing sidechain flags and empty content: stable null skips/deletes, sidecar race defers.
+- Unresolved/budget-exhausted cwd follows the full-scan folder drop, including `cache_meta` removal and
+  once-per-folder rejected-cwd warning; live-row retention still applies.
+- Recheck parsed files after sibling/bridge reads and before publication; races defer dependency groups. An
+  ordinary raced row may publish read content/metrics without a certificate only if no newer row replaced
+  inventory; existing bridge groups stay untouched and stable neighbors publish normally.
+- Header-only watcher updates may advance counts but cannot add post-full-read bytes to search body/token
+  metrics. The null body stamp forces a full read next startup.
+- A full scan converted to subset still deletes vanished inventory rows unless deferred. Effects/certificates
+  ACK before sealing version/configuration, even with deferred sources; only uncertified sources reread next
+  startup. Newly changed uncertified header rows defer instead of repeatedly invalidating the folder.
+- Deferred generations clear only after accepted ACK, never clearing newer observations. Accepted non-deferred
+  paths clear and run name derivation while another source remains deferred; zero folder marker alone never
+  forces full reading.
+- Stale results get fresh scoped snapshots, never blind replay: at most `maxStartupReplans` (2) fresh retries
+  within the population. Snapshot failures stay scoped so other folders can publish; unrelated folders are not
+  rescanned.
+- Shutdown prevents new retries and terminates admitted workers through the registered scan-worker set.
+  Population has no wall-clock deadline; the writer commands `effects`, `certifyFullReads` and `deriveCachedNames` use `commandTimeoutMs` (others the plain timeout): base timeout × max(1,
+  ceil(rows/32), ceil(estimated bytes/32768)), capped by `MAX_WORK_COMMAND_TIMEOUT_MS` (10 minutes). Explicit
+  remote/subset scans retain `SUBSET_SCAN_TIMEOUT_MS` (10 minutes).
+- An interrupted publication can reuse durably certified matching rows in the same writer lifetime; retry
+  still enumerates/validates sources and does not promise to skip forced/cold parsing. See
+  [session-index-writer](session-index-writer.md), #1135.
+- Population returns `{ok,...}`; initial completion, Projects reconciliation time and continuation-choice
+  sweeping require success. Manual `rebuild-cache` calls `populateCacheViaWorker({ force: true })`, resets
+  failed-folder scope/backoff (including exhaustion) and scans all enabled projects; concurrent callers share
+  the flight, automatic `get-projects` retains retry policy.
+- Filesystem and name freshness are independent. `session_name_derivation` records metadata
+  revision/value/provenance and collision state; stale witnesses repair names/titles without body reads,
+  preserving user-name precedence; collisions stay pending.
+- Startup batches name derivations per folder. Each bounded worker unit pairs effect/certification with
+  body-stamp and metadata-witness checks. Matching name certificates skip main-thread transcript stats;
+  session deletion triggers certificate deletion. Name repair never advances body certificates and does not
+  rewrite unchanged titles.
+- `test/session-cache-warm-start.test.js` compares two stores on the same filesystem tree: every persisted
+  session column, metrics, logical FTS content/MATCH, user metadata/provenance and seals, including
+  continuation/worktree/bridge/subagent/workflow/header/title changes. Read counters include repeated bridge
+  reads and completed bytes before failure. Scan fixtures must isolate Codex history as described under
+  "Harness folders".
+- `session_requests` and `session_request_commands` are data-dir-lifetime journals, not rebuildable cache.
+  Schema migrations, folder/session/search/metadata removal and project-deletion receipt trimming must
+  preserve ownership tombstones, consumed result bytes and conflict receipts; no cache/meta foreign keys.
+  Readonly pre-migration opens do not require these tables; authoritative outcome queries use the ordered
+  writer, never readonly snapshots. See [session-index-writer](session-index-writer.md) for ports,
+  receipt/revision transactions and NORMAL durability.
 
 ## Search
 
