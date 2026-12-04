@@ -23,191 +23,154 @@ The trigger file contract (fields, result JSON, `expectedCwd`, `wrote`, `steps_t
 
 ## Windows startup PID publication (#1083)
 
-ConPTY returns the same PTY object with PID zero before its output worker
-connects; node-pty publishes the shell PID on `ready_datapipe`. A v1 delivery
-pins the session object, PTY object and generation immediately, but treats this
-zero as an unpublished PID. Admission waits within the action's existing
-deadline and captures the first positive PID exactly once. A later positive
-PID change, PTY replacement, generation change or exit still invalidates the
-binding. No prompt is admitted while the PID remains unpublished.
+- UNVERIFIABLE (external ConPTY): the same PTY can initially expose PID zero and publish its shell PID on
+  `ready_datapipe`; live OS/CLI timing is not guaranteed here.
+- `pinDelivery` immediately pins session, PTY and generation; v1 treats PID zero as unpublished, waits within the action
+  deadline, and captures the first positive PID once. No prompt is admitted before publication; exit, PTY/generation
+  replacement or a later PID change invalidates the binding.
+- UNVERIFIABLE (external Windows): a fresh WMI table can contain a System Idle Process start identity for PID zero.
+  Never use that identity as the shell spawn pin.
+- `deliveryPtyStart` ignores non-positive/non-integer PIDs. Delivery captures the first available published-PID start
+  and rejects a different later start; missing start evidence alone is not exit evidence. First-writer revocation still
+  applies.
+- Status independently captures the first positive PID and `statusPtyStart`, checking both around its asynchronous head
+  read; later PID/start changes or replaced PTYs/generations are ambiguous.
 
-With a fresh Windows process table, PID zero can have a start identity: WMI's
-System Idle Process creation time. `deliveryPtyStart` ignores every PID that is
-not a positive integer, so this unrelated identity cannot become the spawn pin.
-Delivery captures the first available start of the published shell PID and
-refuses a later different start; absence alone is not exit evidence.
-First-writer revocation remains unchanged. Status independently accepts the
-first positive PID and fills `statusPtyStart` from that PID, checking both pins
-before and after its asynchronous head read. Later PID/start changes, replaced
-PTYs and generations remain ambiguous. Tests exercise the real file watcher,
-action/broker, renderer and extracted main open handler with delayed shell PID
-publication, both a fresh table containing PID zero and a failed table read,
-and a later descendant CLI descriptor. No live ConPTY or Electron is launched.
+Tests: `test/trigger-lifecycle-v1.test.js` runs the real watcher/actions/broker/renderer and extracted main open handler
+with delayed PID, fresh PID-zero and failed process tables, then a descendant CLI descriptor.
+`test/trigger-v1-context.test.js`, `test/cli-session-state-v1.test.js` and `test/session-status.test.js` pin identity
+changes. These fixtures launch no live ConPTY or Electron.
 
 ## Typed read-only requests (#380 S1b3)
 
-An own `type` property selects the strict typed contract before action dispatch.
-`session-request-contract.js` checks the opened bytes with fatal UTF-8 decoding,
-bounded JSON nesting, duplicate decoded keys, prototype keys, exact fields and
-case-insensitive UUID filename matching. Invalid typed identities use a tagged
-raw hash; valid identities use sorted supplied JSON and normalized UUIDs.
-Unknown/null types and mixed type/action requests cannot enter either old family.
-Existing legacy/action schemas and action lowercase publication remain separate.
-The stable read retains a bounded prefix while streaming oversized hashes. A
-root-key prefix classifier can recognize typed intent in truncated/oversized
-inputs; it grants no validation or canonical identity. Such requests receive
-the complete undetermined refusal envelope and tagged raw identity. Canonical
-typed hashing still follows fatal UTF-8 and full strict parsing only.
+- An own `type` selects the typed contract before action dispatch. `session-request-contract.js` uses fatal UTF-8
+  decoding, bounded nesting, duplicate decoded-key/prototype-key rejection, exact fields and case-insensitive UUID
+  filename matching; unknown/null types and mixed type/action requests cannot enter legacy/action dispatch.
+- Valid typed identity hashes sorted supplied JSON with normalized UUIDs; invalid typed identity uses a tagged raw hash.
+  The stable reader retains a bounded prefix while streaming oversized hashes. `hasTypedPrefix` detects root `type` in
+  truncated/oversized input but grants neither validation nor canonical identity: refusal keeps the complete
+  undetermined envelope and tagged raw identity. Canonical hashing requires fatal UTF-8 and full strict parsing.
+- Legacy/action schemas remain separate, including lowercase action publication. New typed owners keep the exact
+  physical stem, including uppercase UUIDs. The ordered writer is queried first: completed raw/supplied-identity bytes
+  and original spelling replay before age, author or family-mismatch checks, including results saved by an earlier
+  family classification.
+- Typed requests claim no observation reservation; only absent requests gather evidence.
+  `recordConsumedSessionStatusRequest` atomically commits the first candidate and receipt before publication. Lost
+  ACK/publication failure retains input and retries the ordered outcome query. A new observation needs a new UUID.
+- Typed `open-session` is durably refused with `error: "invalid request"`, `reason: "unsupported trigger type"`, the
+  complete open envelope and no lifecycle effects. Any future launch implementation must replay that refusal for the
+  same supplied request.
+- `createTriggerContext` builds a separate status service. Caller authority pins the direct current local
+  session/PTY/generation and is rechecked after gathering; status follows no in-memory continuation alias and invokes no
+  delivery/input, renderer, lifecycle, capability, profile or admission operation.
+- The owned status pin uses the actual PTY, generation, PID and separate `statusPtyStart`, captured at spawn or from the
+  first available start of the published positive PID. `hostPtyStart` is captured at spawn only for trigger launches.
+  Missing/uncertain second descriptor evidence is dropped without discarding the owned PTY; two present differing writer
+  identities are ambiguous.
+- `statusHead` reads the transcript head without storing it in the task head map or advancing its revision, so status
+  cannot affect later snapshots or continued-rekey head selection. Evidence time comes from the transcript entry.
+- Main supplies no verified hosted jobs: production background-job evidence needs a live `kind: "bg"` descriptor
+  matching the roster job ID. Synthetic verified hosted rows exercise the status port only.
+- Exit cleanup does not await Windows job assignment/observation. An unsettled assignment is released immediately,
+  cancelling a queued assignment without inventing exit proof. Already assigned jobs may be observed in the background;
+  proof is recorded only for the same session identity, PTY and generation, skipping rekeys/replacements. Owner death,
+  renderer notification, session removal and live-row release proceed independently.
+- Real-store namespace/typed replay tests must use `test/fixtures/session-request-store.cjs`: one disposable database
+  per test, reused only for that test's reopen, never the ambient data directory; the fixture restores
+  `SWITCHBOARD_DATA_DIR` synchronously after each open. The shared UUID with mixed-case legacy/lowercase typed owners
+  otherwise conflicts: Linux misses the lowercase lookup, Windows can read wrong legacy bytes.
+- The typed regression seeds an ambient owner, checks exact directory-entry spelling and the status envelope, and leaves
+  that owner unchanged; per-process isolation alone can mask the coupling. Wait for publication AND input cleanup within
+  the existing fixture bound. A delayed ordered query tests asynchronous completion, not shared-database isolation.
+  `test/fixtures/session-request-watcher.cjs` keeps publication retry timers manual so error tests inspect retained
+  input before `retry()`; production uses real backoff timers.
 
-Typed requests do not claim an observation reservation. The namespace queries
-the ordered writer first, replays completed bytes before age/author checks, and
-only absent requests gather evidence. `recordConsumedSessionStatusRequest`
-commits the first candidate and receipt atomically before publication. Lost ACK
-or publication failure retains the input and retries the ordered outcome query.
-New typed owners use the exact physical input stem, including uppercase UUIDs.
-Completed raw/supplied identity replay precedes family mismatch handling too:
-an earlier build's saved result and original publication spelling remain
-authoritative when the same bytes are now recognized as typed.
-Typed `open-session` is durably refused as invalid request / unsupported trigger
-type with the complete open envelope and no lifecycle effects. A future launch
-implementation must replay this refusal for the same supplied request.
-
-`createTriggerContext` builds a separate status service. Caller authority uses
-the direct current local session/PTY/generation and is rechecked after gathering.
-Status follows no in-memory continuation alias and invokes no delivery/input,
-renderer, lifecycle, capability, profile or admission operation. A new UUID is
-required for a new observation. See [automation](../../docs/automation.md).
-
-The owned status pin uses the actual PTY object, its generation, PID and a
-separate `statusPtyStart` captured at spawn or, when missing, from the first
-available start of the published positive PID. The v1 delivery `hostPtyStart`
-remains captured only for trigger launches. A missing or uncertain second
-descriptor observation drops descriptor evidence while preserving the current
-owned PTY; two present writers with different identities are ambiguous.
-
-`statusHead` computes the transcript head without storing it in the task head
-map or advancing its revision. Status reads cannot affect later snapshots or
-continued-rekey head selection. Evidence time comes from the transcript entry.
-
-Main's hosted roster adapter does not yet produce verified hosted jobs. Job
-evidence in production currently requires a live `kind: 'bg'` descriptor with a
-matching roster job ID; synthetic verified hosted rows only exercise the port.
-
-Exit cleanup never waits for Windows job assignment or observation. An
-unsettled assignment is released immediately, cancelling a queued assignment;
-no exit proof is manufactured. An already assigned job may be observed in the
-background. Its result is recorded only for the same session identity, PTY and
-generation. A rekey or replacement skips that proof, while normal owner death,
-renderer notification, session removal and live-row release run independently.
-
-The real-store namespace and typed replay tests use `session-request-store.cjs`
-to allocate one disposable database per test, reused only for that test's reopen.
-They must not use the ambient data directory: both tests use the same UUID, with
-a mixed-case legacy owner and a lowercase typed request. Sharing the database
-makes the typed input a conflict; preserving the original result spelling then
-fails a lowercase lookup on Linux, while Windows can accept the wrong legacy
-bytes. The typed regression seeds that ambient owner, checks the exact directory
-entry and status envelope, and leaves the ambient owner unchanged. The fixture
-restores the data-directory environment synchronously after each open.
-Runner-level per-process data directories can mask the original cross-file
-coupling; seeding the ambient owner inside the regression keeps it observable.
-
-The replay fixture waits for result publication and input cleanup within the
-existing bound. Its delayed ordered query only tests asynchronous completion;
-it does not reproduce the shared-database defect. Publication retry timers in
-`session-request-watcher.cjs` remain manual so error tests can inspect retained
-input before explicitly advancing a retry. Production uses real backoff timers.
+Tests: `test/session-request-contract.test.js`, `test/session-status.test.js`, `test/session-status-main.test.js`;
+public envelopes: [automation](../../docs/automation.md).
 
 ## Shared result namespace (#380 S1b2)
 
-`session-request-namespace.js` holds the ownership decision for every legacy
-and #1022 action entry, including malformed, oversized and stale input and
-orphan-marker recovery. `start` serializes lowercase filename stems separately
-from the existing session and tab locks. Main injects the ordered writer facade
-through `createTriggerContext({sessionRequests: writer})`; absent or rejected
-journal access retains input and publishes no generic error result.
+- `session-request-namespace.js` owns all legacy/action entries, including malformed, oversized, stale input and
+  orphan-marker recovery. `start` serializes lowercase stems separately from session/tab locks. Main supplies
+  `createTriggerContext({ sessionRequests: writer })`; missing/rejected journal access retains input with no generic
+  result.
+- `readRequestFile` hashes a stable regular-file descriptor, checking lstat/fstat identity before/after reading;
+  oversized input is streamed in bounded chunks under its `deadline` default (`Date.now() + 2000`). The partial-JSON
+  retry precedes identity claim. Supplied keys are sorted, UUIDs normalized, exact prompts/array order preserved;
+  invalid legacy/action inputs use raw identity.
+- Pending claims never authorize repeating uncertain effects. Action markers reconcile interrupted effects without
+  executing them. Unjournalled results are adopted byte-for-byte with unknown request identity; an unjournalled marker
+  may yield an interrupted result but cannot prove a present input matches. Unreadable/ambiguous artifacts retain input.
+- Different requests are journalled as conflicts, published to
+  `processed/<actualStem>.conflict-<rawSHA256>.result.json`, then archived beside it as `.request`. Check existing
+  archive bytes before cleanup; never replace a different archive.
+- `readState` accepts a saved action result only with version 1, action `open`/`stop` and no own `type`. Marker recovery
+  instead requires an object with numeric version 1, preserves recorded evidence, and never executes the action; it does
+  not apply the result envelope's action/type check to the marker.
+- Owner bytes/spelling survive case aliases, cache rebuild and processed-file removal: legacy retains original spelling,
+  ordinary action results use canonical lowercase.
+- A completed action with input already archived as conflict keeps its leftover marker: archive rename notifications
+  republish saved bytes without deleting that marker. Genuine pending/orphan recovery removes its marker after
+  publication. Equal raw bytes replay the owner across filename case aliases even if one spelling fails action
+  validation.
+- Pending legacy ownership publishes `submitted: "no"`, `wrote: true` and non-retryable `interrupted by restart`:
+  earlier delivery cannot be excluded. Only absent owners scan the pre-upgrade processed directory; journalled owners
+  use direct artifact checks.
+- Publication uses acknowledged saved bytes: temp write → file fsync → atomic rename → supported parent fsync →
+  input/marker cleanup. Unexpected errors retain input; failed post-rename flush cannot retract visible bytes, so
+  retries publish identical bytes. Windows directory open/flush `EISDIR`/`EPERM`/`EACCES`/`EINVAL`/`ENOTSUP`/`EBADF` are
+  unsupported and logged once per publisher; other errors fail. This is no power-loss durability guarantee with
+  WAL/NORMAL.
+- Action `publish` requires the namespace publication port and has no independent cleanup path. Retained entries retry
+  on startup and with `start.dispatch`'s `[250, 1000, 5000, 30000]` ms backoff (last entry capped). Every retry queries
+  the writer before effects; publication loss cannot repeat delivery/launch/stop. `close()` cancels retry timers; no
+  finally branch unlinks input.
+- Tests inject writer commands through `test/fixtures/session-request-journal.cjs`; real-store tests retain the
+  `openStore.supported` unsupported-SQLite skip guard for Node 20. Typed requests share this namespace under the
+  separate contract above.
+- Versioned new/open and closed-session resume reserve the [project operation gate](project-operation-gate.md) in
+  `open-terminal` before asynchronous spawn preparation, holding it through PTY registration. A held project returns
+  `outcome:"refused"` with `PROJECT_OPERATION_ERROR` as its reason, `created:false`/`resumed:false`, and no
+  registration, name save or working-set write. Renderer failure cleanup removes placeholders and replies; the broker
+  retires its consumed permit and the action refunds the new-session reservation. Reattachment, legacy delivery and stop
+  spawn no process and remain exempt.
+- The watcher/context live in `src/main/triggers/`
+  ([ADR 0005](../../docs/decisions/0005-main-process-context-layout.md)); the lazy tab-mutex import is
+  `../terminals/tab-input-lock`. `getTriggersDir()` keeps the home-based default and environment override.
 
-The guard hashes a stable regular-file descriptor, checks lstat/fstat identity
-before and after the read, and streams oversized requests in bounded chunks
-with a two-second hash deadline. It keeps the existing partial-JSON retry
-before claiming identity. Supplied object keys are sorted, UUID identifiers
-normalized, and exact prompt/array order retained; invalid inputs use raw
-identity. A pending claim never authorizes repeating uncertain legacy effects.
-Existing action markers reconcile interrupted effects without executing them.
-
-Unjournalled results are adopted byte-for-byte with unknown request identity.
-An unjournalled marker can be reconciled into an interrupted result, but cannot
-prove that a currently present input matches. Unreadable or ambiguous artifacts
-retain the input. An incoming different request is journalled as a conflict,
-published at `processed/<actualStem>.conflict-<rawSHA256>.result.json`, then
-archived at the adjacent `.request` path. Existing archive bytes are checked
-before cleanup; a different archive is never replaced. Owner bytes and spelling
-survive case aliases, cache rebuild and processed-file removal. Legacy uses its
-original spelling; action ordinary results keep canonical lowercase spelling.
-Action recovery requires action open/stop, not merely a version property.
-
-Completed action owners keep leftover markers when an input has already been
-archived as a conflict. A subsequent archive rename notification republishes
-the saved result without deleting that marker; genuine pending/orphan recovery
-still removes its marker after publication. Equal raw bytes replay the owner
-across filename case aliases, even when one spelling fails action validation.
-Pending legacy claims publish `submitted: 'no'`, `wrote: true` and a
-non-retryable interruption error, because earlier delivery cannot be excluded.
-Only absent owners require a pre-upgrade processed-directory scan; journalled
-owners use direct artifact checks.
-
-`session-request-publication.js` publishes acknowledged saved bytes: temp write,
-file fsync, atomic rename, supported parent fsync, then input/marker cleanup.
-Unexpected errors retain input; a failed post-rename flush cannot retract visible
-bytes, so retry publishes identical bytes. Windows directory open/flush errors
-EISDIR/EPERM/EACCES/EINVAL/ENOTSUP/EBADF are treated as unsupported and logged
-once per publisher; other errors fail. This policy does not claim power-loss
-durability with WAL/NORMAL. Action `publish` requires the namespace publication
-port; it has no independent filesystem cleanup path.
-
-Retained entries retry after 250 ms, 1 s, 5 s, then 30 s capped, and at startup.
-Retries query the writer before effects, so publication loss cannot repeat
-delivery, launch or stop. Watcher close cancels all retry timers. There is no
-input unlink in the watcher's finally branch. Tests inject the writer commands
-through `test/fixtures/session-request-journal.cjs`; real-store tests retain the
-Node20 unsupported-SQLite skip guard. S1b3 adds the typed endpoint described above.
-
-Versioned trigger new/open and closed-session resume reserve the shared
-[project operation gate](project-operation-gate.md) in `open-terminal`, before
-asynchronous spawn preparation and through PTY registration. Held projects
-produce `outcome: 'refused'` with `PROJECT_OPERATION_ERROR` as the reason,
-`created:false`/`resumed:false`, and no session registration, name save or
-working-set write. The renderer cleans failed placeholders and replies so the
-broker retires the consumed permit; the action refunds its new-session rate
-reservation. Existing-session reattachment and legacy delivery start no process
-and remain exempt. Stop is implemented without spawning and remains exempt.
-
-Main-process modules `trigger-watcher.js` and `trigger-context.js` live in
-`src/main/triggers/` (ADR 0005, step 8). The watcher's lazy tab mutex import is
-`../terminals/tab-input-lock`; its home based trigger directory is unchanged.
+Tests: `test/session-request-namespace.test.js`, `test/session-request-publication.test.js`,
+`test/session-request-writer.test.js`, `test/trigger-project-operation-gate.test.js`.
 
 ## Key files
 
 | File | Role |
 |---|---|
-| `src/main/triggers/trigger-watcher.js` | The watcher core: directory setup, `fs.watch` listener, idle-wait logic, single + chained trigger processing, submit-with-verify busy-rise/fall polling, input validation, PTY write, result file. |
-| `src/main/triggers/trigger-name.js` | The new-session name rules: unpaired-surrogate test, `requestedName`/`actualName` result fields, marker naming provenance and its recovery validation (see "Naming a session through a trigger"). |
-| `src/main/triggers/trigger-context.js` | `createTriggerContext({ activeSessions, log, getCliStatus, projectsDir, lifecycle, sessionRequests, statusSources, getLiveDescriptor, resolveSessionId, remote })` — builds the whole `ctx` object out of `main.js`'s session map, including the pinned per-tab delivery binding (`pinDelivery`) and the descriptor fallback lookup (`lookupDeliveryFallback`). |
-| `src/main/triggers/trigger-actions.js` | Versioned (`version`/`action`) requests: `validateTrigger`, `resolveProject` (with its transient-conflict retry), the new-session limiter, open/new/stop execution (`createTriggerActions`), and the stop final check: `finalCheck.notePath` on stop, `runStopCheck` running the global `stopCheckCommand` argv in `--sample-final` then `--check-final` mode (contract in `docs/automation.md`). Both commands receive the tab's effective session id (`binding.readId()`), re-read before the check and before the stop (changed: `session target changed`); on timeout or overflow the validator is killed as a process group (POSIX) or process tree via `stopProcessTree` (Windows); both kills run only while the child has not exited (`isCurrent`, checked right before the kill, not atomic with it), so a surviving descendant of an exited check is not killed. The result is published at most 500 ms after the abort, without awaiting the kill. |
-| `src/main/triggers/trigger-launch.js` | `acquireOpen` (per-id open FIFO) and `validateTriggerOpen`, the main-process launch checks. |
-| `src/main/triggers/trigger-renderer-bridge.js` | `createTriggerRendererBridge`: the renderer broker for open/new and stop (see "Renderer broker and open lifecycle"). |
-| `src/main/triggers/session-request-contract.js` | The typed request parser (`parseSessionRequest`, `statusEnvelope`, `openRefusal`). |
-| `src/main/triggers/session-request-namespace.js` | `createSessionRequestNamespace`: ownership of the shared result namespace. |
-| `src/main/triggers/session-request-publication.js` | `createSessionRequestPublication`: durable result publication (temp write, fsync, rename). |
-| `src/main/triggers/session-status.js` | `createSessionStatus`: the `session-status` answer, fed by main's `statusSources`. |
-| `transcript-turn.js` | Whether a session transcript's main turn is closed, read from its tail; backs `ctx.getTranscriptTurn` (see "Transcript fallback while the descriptor stays busy"). |
-| `src/main/terminals/terminal-input.js` | `handleTerminalInput(activeSessions, sessionId, data, now)` — the body of the `terminal-input` IPC handler; feeds `session.composerState`. |
-| `src/main/terminals/input-attach.js` | `createInputAttach`/`noteInputAttach`: whether the CLI in a PTY has attached its input, read from bracketed paste in its output; backs `ctx.getInputAttachedAt` (see "Readiness of a freshly started CLI"). |
-| `src/main/terminals/tab-input-lock.js` | The per-tab mutex (`acquireTabInput`), shared with the Send to background action (`tryAcquireTabInput`; see "Re-keyed sessions"). |
-| `src/main/terminals/composer-state.js` | `createComposerState`/`noteUserInput`/`isComposerEmpty`: the model of typed, unsubmitted input kept on `session.composerState`; read by the trigger context's composer checks and by `composerEmptyAfterWrite`. |
-| `src/main/terminals/stop-session.js` | `stopLocalSession(session, sessionId, kill)`: the PTY stop that the versioned stop action reaches through main's `stop` lifecycle dependency. |
-| `src/main/cli/session-state-v1.js` | `createV1Reader`: the bounded CLI descriptor reader behind `cliSessionState.liveElsewhereV1Checked`, the "live elsewhere" check of v1 open, stop and launch validation. |
-| `main.js` (wiring) | `require('./src/main/triggers/trigger-watcher').start(createTriggerContext({ … }))` in the `app.whenReady` block, right after `startScheduler`, plus the one-line `terminal-input` registration. |
+| `src/main/triggers/trigger-watcher.js` | `start`: directory/watch setup, input validation, idle/composer waits, single/chain PTY writes, busy-rise/fall verification and guarded results. |
+| `src/main/triggers/trigger-name.js` | `hasLoneSurrogate`, `requestedName`/`actualName`, marker naming provenance/recovery validation; see "Naming a session through a trigger". |
+| `src/main/triggers/trigger-context.js` | `createTriggerContext` builds ctx from main's session map and injected `activeSessions`, `log`, `getCliStatus`, `projectsDir`, `lifecycle`, `sessionRequests`, `statusSources`, `getLiveDescriptor`, `resolveSessionId`, `remote`; `pinDelivery` pins a tab, `lookupDeliveryFallback` locates descriptor-backed targets. |
+| `src/main/triggers/trigger-actions.js` | `validateTrigger`, `resolveProject` (transient-conflict retry), `createNewSessionLimiter`, `createTriggerActions` (versioned open/new/stop); `finalCheck.notePath`/`runStopCheck` use global `stopCheckCommand` argv. |
+| `src/main/triggers/trigger-launch.js` | `acquireOpen`: per-ID open FIFO; `validateTriggerOpen`: main launch checks. |
+| `src/main/triggers/trigger-renderer-bridge.js` | `createTriggerRendererBridge`: open/new and stop-readiness broker; see "Renderer broker and open lifecycle". |
+| `src/main/triggers/session-request-contract.js` | `parseSessionRequest`, `statusEnvelope`, `openRefusal`: typed contract. |
+| `src/main/triggers/session-request-namespace.js` | `createSessionRequestNamespace`: result ownership. |
+| `src/main/triggers/session-request-publication.js` | `createSessionRequestPublication`: temp write, fsync, rename and cleanup. |
+| `src/main/triggers/session-status.js` | `createSessionStatus`: observations from main's `statusSources`. |
+| `transcript-turn.js` | Main-turn closure from the filtered `transcript-tail.js` reader, backing `ctx.getTranscriptTurn`; see "Transcript fallback while the descriptor stays busy". |
+| `src/main/terminals/terminal-input.js` | `handleTerminalInput(activeSessions, sessionId, data, now)`: IPC handler body feeding `session.composerState`. |
+| `src/main/terminals/input-attach.js` | `createInputAttach`/`noteInputAttach`: bracketed-paste output tracks input attachment for `ctx.getInputAttachedAt`; see "Readiness of a freshly started CLI". |
+| `src/main/terminals/tab-input-lock.js` | `acquireTabInput`: tab mutex shared with Send to background's `tryAcquireTabInput`; see "Re-keyed sessions". |
+| `src/main/terminals/composer-state.js` | `createComposerState`/`noteUserInput`/`isComposerEmpty`: typed unsubmitted input model, read by ctx and `composerEmptyAfterWrite`. |
+| `src/main/terminals/stop-session.js` | `stopLocalSession(session, sessionId, kill)`: PTY stop reached through main's `stop` lifecycle dependency. |
+| `src/main/cli/session-state-v1.js` | `createV1Reader`: bounded descriptor reader behind `cliSessionState.liveElsewhereV1Checked`, used by v1 open, stop and launch validation. |
+| `main.js` | Starts watcher with `createTriggerContext` after `startScheduler` in the `app.whenReady` deletion-holds continuation; registers `terminal-input`. |
+
+- `runStopCheck` runs `--sample-final` then `--check-final` (contract: `docs/automation.md`). Both receive
+  `binding.readId()`'s effective session ID, reread before check and stop; a change refuses `session target changed`.
+  Timeout/overflow kills the process group on POSIX or tree via `stopProcessTree` on Windows. `isCurrent` checks that
+  the child has not exited immediately before the kill (not atomic); surviving descendants of an exited check are not
+  killed.
+- `STOP_CHECK_REAP_GRACE_MS` bounds validator completion after abort without awaiting the kill. Result publication then
+  awaits the namespace journal/publisher; it has no corresponding publication-time guarantee.
 
 ## Public surface
 
@@ -3044,178 +3007,130 @@ The returned `{ close() }` handle is not held by `main.js` (no graceful-close ne
 
 ## Trigger file contract
 
-For `/compact`, result confirmation now requires effect evidence rather than
-generic activity. `written`, `turn_observed`, `compaction_observed`,
-`steps_written` and `steps_with_turn_observed` are additive fields documented
-under "Compaction evidence". A failed compact is recorded as written, excluded
-from `steps_completed`, and stops the chain; `submitted` retains its existing
-four-value scale.
+The public schemas/envelopes are in [automation](../../docs/automation.md). Publish UTF-8 JSON by same-directory atomic
+rename to `SWITCHBOARD_TRIGGERS_DIR/<uuid>.json`; `getTriggersDir()` defaults to `~/.switchboard/triggers/`. Results use
+`processed/<uuid>.result.json`, with ownership/spelling/conflicts governed by "Shared result namespace".
 
-Drop a file at `SWITCHBOARD_TRIGGERS_DIR/<uuid>.json` (default `~/.switchboard/triggers/`):
-
-```json
-{
-  "sessionId": "abc-123-def",
-  "command": "/compact",
-  "wait": "idle",
-  "timeout_ms": 120000
-}
-```
-
-Fields:
-- `sessionId` — must match a key in `activeSessions` (`main.js`), or reach a tab or remote target through the paths in "Re-keyed sessions" and "Remote socket targets"
-- `key` — `"escape"` only; see "Escape key trigger". Mutually exclusive with `command`, `chain` and `wait`.
-- `command` — written to the PTY, then Enter is sent as a SEPARATE write (discrete submit; a `\r` concatenated onto the text can be absorbed by the composer). Mutually exclusive with `chain`.
-- `chain` — array of up to 20 `{command, ...}` steps (`MAX_CHAIN_LENGTH`), injected sequentially; each step's submission is verified (busy-rise) with one bare-Enter retry before the next step is sent. Mutually exclusive with `command`; exactly one of the two is required.
-- `wait` — `"none"` (default) | `"idle"`.  `"idle"` polls `isSessionBusy` every 100 ms until the session goes idle or the timeout fires.
-- `timeout_ms` — optional positive integer, ≤ 600 000 ms.  Overrides both the env var and the default for this trigger only.  On invalid value → `{ok:false, error:"invalid timeout_ms"}`, semaphore released, no PTY write.
-- `expectedCwd` — optional. See "Target guard" below.
-
-**Timeout precedence**: per-trigger `timeout_ms` > `SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` env var > compiled default (300 000 ms).
-
-Result written to `SWITCHBOARD_TRIGGERS_DIR/processed/<uuid>.result.json`:
-
-```json
-{ "ok": true,  "wrote": true, "submitted": "activity", "sessionId": "...", "command": "...", "sent_at": "...", "waited_ms": 320, "steps_total": 1 }
-{ "ok": false, "wrote": false, "submitted": "no", "error": "not sent", "reason": "timeout waiting for idle; nothing was written", "sessionId": "...", "steps_total": 1 }
-```
-
-A `chain` result also carries `steps` and `total_waited_ms` — see
-`docs/automation.md` ("Triggers") for both `waited_ms` (the single-`command`
-path) and `total_waited_ms`'s exact definitions, and the two evident gaps
-found and fixed while writing them down (2026-09-04): each chain step's own
-politeness wait now counts toward that step's own `waited_ms`, not only
-toward the chain total; and the single-`command` path's `waited_ms` now
-includes the submit-verification poll (and its retry, if one fired), which it
-previously left out entirely.
+- `/compact` confirmation requires effect evidence, never generic activity. A fully written failed compact is included
+  in `steps_written`, excluded from `steps_completed`, and stops the chain. `written`, `turn_observed`,
+  `compaction_observed`, `steps_written` and `steps_with_turn_observed` retain their "Compaction evidence" meanings;
+  `submitted` keeps its four-value scale.
+- `sessionId` must match an active tab or resolve through "Re-keyed sessions" / "Remote socket targets". Optional
+  `expectedCwd` uses the fail-closed "Target guard".
+- Legacy input selects one of `key`, `command` or `chain`. `key` accepts only `"escape"`, excludes
+  command/chain/explicit wait, and sends no Enter; see "Escape key trigger".
+- `command` writes text then a SEPARATE Enter write (`DEFAULT_SUBMIT_ENTER_DELAY_MS`, overridden by
+  `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS`); concatenating CR can leave an unsubmitted newline. Bracketed-paste framing
+  follows "The written byte sequence and the composer's input".
+- `chain` is a nonempty array of at most `MAX_CHAIN_LENGTH` `{command, timeout_ms?}` steps, executed sequentially.
+  Ordinary submission uses descriptor/transcript proof or the busy-level fallback, with at most one guarded bare-Enter
+  retry; `/compact` uses boundary evidence and never retries Enter. Non-final steps also wait for turn completion before
+  the next readiness check.
+- `wait` accepts `"none"` (absent-field default) or `"idle"`. `waitForIdle` polls `isSessionBusy` at
+  `IDLE_POLL_INTERVAL`; descriptor readiness/dialog and composer gates also apply as described under
+  "Readiness before a single trigger" and "Readiness before every step".
+- Explicit `timeout_ms` is a positive integer no greater than `MAX_TRIGGER_TIMEOUT`. Precedence: per-trigger value →
+  `SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` via `getIdleTimeout()` → `DEFAULT_IDLE_TIMEOUT`. An invalid top-level value
+  yields `ok:false`, `error:"invalid timeout_ms"` before target lookup/write.
+- Single results carry `waited_ms`; chains carry `steps` and `total_waited_ms`. Each step includes its own politeness
+  wait; single `waited_ms` includes submit-verification and any retry. These are attributed waits, not wall-clock
+  duration; use `docs/automation.md` ("Triggers") for their exact definitions and omissions.
 
 ### `steps_total`
 
-Every result carries `steps_total`: the number of steps of the chain **as
-written in the trigger file**, not the number that ran. A single-`command`
-trigger is a chain of one and reports `1`. It is injected in `writeResult()`
-itself, next to the `submitted` default, so every path through
-`processTriggerFile()` — success, validation refusal, timeout, internal error —
-emits it and no consumer has to special-case its absence. A trigger rejected
-before its shape is readable (unparseable JSON, oversized file, `command` and
-`chain` both present) reports `0`: no chain could be read from it.
-
-**Added 2026-09-06 (issue #193), strictly additive.** No existing field changed
-name, type or meaning, and no `error` value was added, removed or repurposed —
-in particular `"not sent"` still means nothing left the watcher, and
-`"chain timeout"` still means at least one step did. The result file is a
-published interface: the trigger watcher ships in released builds and we are
-not its only users, so a consumer that ignores unknown JSON fields sees no
-change at all.
-
-Why it exists: to redeliver the steps of a chain that never went out, a
-consumer has to know how long the chain was. Without this field it had to
-retain the chain it authored across the whole wait — up to five minutes, and
-across its own restarts. When it could not, the result was undecidable:
-`steps: [{idx: 0}]` reads identically whether the chain had one step or four.
-Measured case, trigger `c3f7a91e-5b4d-4e28-9a16-7d0e2f8b4a63` (2026-09-05):
-chain `/compact` then a resume prompt, `waitForBusyFall` consumed the full
-300 s because a subagent held the CLI busy, step 1 was never written, and the
-session was left compacted with no resume instruction.
-
-**Reading it: the asymmetry that costs time to work out.** On a wait timeout,
-the step that *was* written but whose wait never completed is pushed into
-`steps[]` and is *not* counted in `steps_completed`. So for a truncated chain:
-
-- `steps_completed` counts steps whose wait completed — it is **not** the
-  index the tail resumes from;
-- an entry is a step the loop **reached**, not necessarily one it wrote: the
-  politeness refusal at the top of the loop body pushes an entry with
-  `submitted: "no"` and nothing written. That value is set nowhere else on a
-  step — every other push takes it from `classifySubmitted()`, which returns
-  `assumed` at weakest — so **`submitted: "no"` on a step entry is exactly "not
-  written"**;
-- `max(steps[].idx)` is the last step the loop reached, and is the last step
-  *sent* only when that entry's `submitted` is not `"no"`;
-- **the unsent tail is `max(steps[].idx) + 1 .. steps_total - 1`, or
-  `max(steps[].idx) .. steps_total - 1` when the last entry reads
-  `submitted: "no"`.** Reading it the first way in every case drops a step that
-  was never written — a resume prompt held back by politeness is precisely the
-  loss this field exists to prevent.
-
-In the measured case above, `steps_completed: 0` with one entry in `steps[]`:
-step 0 had gone out. Deriving the tail from `steps_completed` would have
-re-sent `/compact` a second time.
-
-When there is no step to take a `max` over, the whole chain —
-`0 .. steps_total - 1` — is the tail. Two shapes reach that state and they do
-not look alike: a chain refused during its initial idle wait carries
-`steps: []` with `steps_completed: 0`, whereas a refusal that never got as far
-as the chain loop (`session not found`, `target process not running`, a shape
-validation error) carries **no `steps` key at all**. Read it as
-`(result.steps || []).length === 0`, not as `result.steps.length === 0`.
-
-Trigger file is **deleted** after processing (success or failure).
+- For ordinary legacy results, `writeResult()` defaults `steps_total` to the input step count, not the executed count: a
+  nonempty command contributes one and a nonempty chain its supplied length before detailed command/step validation.
+  Before that count is reached (including stale, unparseable, oversized or mutually exclusive input), it is zero; Escape
+  is zero. Versioned actions compute their validated-text count separately; typed envelopes and namespace conflict
+  sidecars do not promise this field.
+- For ordinary legacy results, `writeResult()` defaults an absent `submitted` to `"no"` alongside the `steps_total` and
+  `wrote` defaults. A successful single-command envelope includes `sessionId`, `command`, `sent_at`, `waited_ms` and
+  submission/write evidence; a zero-byte refusal carries `ok:false`, `submitted:"no"`, `wrote:false` and an
+  error/reason.
+- Result fields are a published interface: preserve existing names, types, meanings and reserved errors when adding
+  fields. `not sent` denotes zero bytes; `chain timeout` denotes an already written chain step. Consumers may ignore
+  unknown fields.
+- `steps_completed` is not the resume-tail index: a written step whose wait times out is present in `steps[]` but
+  excluded from `steps_completed`. Entries identify steps reached, not necessarily written; `max(steps[].idx)` is the
+  last recorded step.
+- A chain politeness refusal records the reached step with `submitted:"no"`, `submit_retries:0` and no bytes;
+  readiness/deadline refusals can do the same. `classifySubmitted()` itself bottoms out at `"assumed"`; partial-delivery
+  refusal uses its separate byte evidence.
+- Never infer zero bytes from `submitted: "no"`: a delivery refusal after text but before Enter keeps that value with
+  `text_written:true`, `enter_written:false`, `written:false`, `wrote:true`. For a known zero-byte last entry, the
+  unsent tail starts at its index; after a fully written last entry it starts at the next index. Partial/uncertain
+  writes are not safe to resend automatically; inspect byte evidence and the target before choosing a tail.
+- With no reached step, the tail is `0 .. steps_total - 1`. Initial idle refusals have `steps:[]`, `steps_completed:0`;
+  pre-loop target/shape refusals may omit `steps`. Read `(result.steps || []).length === 0`, never assume the key
+  exists.
+- Input is deleted only after successful result publication/cleanup, or archived as a conflict; retained failures remain
+  for retry.
 
 ### `wrote`
 
-Added 2026-10-25 (#787). Every result carries a boolean `wrote`: false only
-when no byte reached the local PTY or remote socket, true when any byte may
-have reached it. It is independent of `submitted`; `written` still means a
-complete text-plus-Enter pair.
-
-`processTriggerFile()` initializes `writeAttempted = false`, and `writeResult()`
-uses it when `wrote` is absent, next to the `submitted` default. Set it to true
-before each of the four write-capable calls: `processRemoteTrigger`,
-`delivery.writeKey`, and the single-command and chain `submitWithVerify`.
-Setting it before the call preserves uncertainty when a write throws; setting
-it after a call returns would incorrectly permit a retry after possible bytes.
-
-`deliveryFailure` overrides the flag using `anyBytes`: the current step's
-`text_written` or an earlier step's `text_written` / `written`. This proves
-zero bytes for a refusal before the first write, while retaining earlier
-chain writes. `enter_written` implies `text_written`, so no extra Enter term
-is needed. Remote lookup, cwd and other pre-send refusals explicitly set
-`wrote: false`; send failures use `!!result.maybeWritten`. Remote success
-and exceptions retain the conservative true default.
+- Ordinary legacy/action delivery results use boolean `wrote`: false requires proof that no byte reached the PTY/socket;
+  true includes possible bytes. It is independent of `submitted`; `written` means a complete text-plus-Enter pair. Typed
+  read-only/open-refusal envelopes and conflict sidecars have their own fields, not a universal `wrote` default.
+- Initialize `writeAttempted = false` and set it BEFORE `processRemoteTrigger`, `delivery.writeKey`, and both
+  single/chain `submitWithVerify` calls. `writeResult` uses it when `wrote` is absent; setting it only after return
+  loses uncertainty when a write throws.
+- `deliveryFailure` overrides with `anyBytes`: current `text_written` or earlier `text_written`/`written`;
+  `enter_written` implies `text_written`. This preserves earlier chain writes while proving zero-byte refusals. Remote
+  pre-send refusals explicitly set false; send failures use `!!result.maybeWritten`; success and exceptions retain
+  conservative true.
 
 ### Removing the entry
 
-Every ordinary result passes the namespace publication decision. The guard
-runs before all old validation/effect paths and owns direct marker recovery;
-see "Shared result namespace" above. Journal/guard/publication failures retain
-the input and schedule an ordered-query retry, without a generic result.
+- The namespace guard precedes ordinary validation/effects and owns direct marker recovery. Journal/guard/publication
+  failures retain input and schedule ordered-query retry without a generic result.
+- After admission, ordinary exceptions produce `{ok:false,error:"internal error: …",internal:true}` through
+  `writeResult`. Publication failures propagate without a second candidate; `safeLogError` swallows broken backstop
+  loggers, and `pollLoop` rejects deferred tick errors to the guarded catch.
+- Cleanup follows successful publication, never finally. Replays use immutable journal bytes; conflicts archive the
+  input; interrupted pending effects reconcile/refuse without re-execution. Cleanup `ENOENT` is benign; other cleanup
+  errors are logged/retried using the saved outcome. Unsafe/unreadable input has no consumed claim and may be admitted
+  after replacement by a stable regular file.
+- `processed/` has no automatic pruning; deleting a result does not delete its data-directory-lifetime ownership
+  tombstone.
 
-After admission, ordinary processing exceptions still produce
-`{ok:false,error:'internal error: …',internal:true}` through `writeResult`.
-Publication failures propagate to the guarded catch and cannot be translated
-into a second candidate result. Broken backstop loggers are swallowed by
-`safeLogError`. Poll loops reject deferred callback exceptions to that catch.
-
-Input cleanup follows successful publication, never a finally branch. A
-matching replay uses immutable journal bytes. A different request is archived
-as a conflict. An interrupted pending effect is reconciled or refused; retry
-does not run it again. Benign cleanup ENOENT is accepted. Other cleanup errors
-are logged and retried using the saved outcome. Unsafe/unreadable input has no
-consumed claim, so replacing it with a stable regular file may later admit it.
-
-`processed/` has no automatic pruning policy. Manually removing a result
-does not remove its data-directory-lifetime ownership tombstone.
+Tests: `test/trigger-watcher.test.js` (`steps_total`, renouncing, deferred-throw/backstop cases),
+`test/trigger-wrote.test.js`, `test/trigger-delivery.test.js`, and the namespace/publication tests above.
 
 ## Invariants
 
-- **Never throws out of the watcher callback** — ordinary processing errors produce guarded terminal results; guard/publication errors retain input without a fallback. Dispatch logs through a safe backstop.
-- **Poll loops must reject, not throw** — `waitForComposerFree`, `pollForBusyObserved`, `waitForBusyFall` and `waitForIdle` all share `pollLoop()`, which converts a throw from *any* tick (including the ones run from inside `setTimeout`, not just the first synchronous one) into that promise's rejection. Without this, a throw on a deferred tick has no `try`/`catch` above it — see "Removing the entry".
-- **Publication failures stop cleanup** — `writeResult()` propagates journal/filesystem errors to the retained-input catch. No generic fallback can overwrite an acknowledged outcome.
-- **A broken `ctx.log` cannot crash the process from either backstop** — the generic catch's own log line and `dispatch()`'s own `.catch()` log line are both `safeLogError()`-guarded. An unguarded log call throwing there would otherwise become an `unhandledRejection`, which terminates the process by default under Node — see "Removing the entry".
-- **Deduplication via `inFlight` Set** — noisy `rename` events for the same file (common on Linux inotify) are coalesced; a file is processed at most once per appearance.
-- **A consumed effect never runs twice** — pending and completed writer ownership survives process restart and processed-file removal. Timers retry publication or reconciliation, not input effects.
-- **`accessSync` guard** — the `rename` event fires both on file creation and deletion; the existence check prevents processing a deletion event.
-- **Directories ignored** — non-`*.json` filenames and any name containing `/` or `path.sep` are skipped.
-- **Invalid `timeout_ms` releases the semaphore** — validation happens before the session look-up and before any wait (only the same-session FIFO precedes it); a bad value produces a result file and returns at once, so its `MAX_INFLIGHT` slot is freed immediately.
-
+- **Never throws out of the watcher callback**: ordinary processing failures become guarded terminal results;
+  guard/publication failures retain input with no fallback. Dispatch uses the safe logging backstop.
+- **Poll loops must reject, not throw**: `waitForComposerFree`, `pollForBusyObserved`, `waitForBusyFall` and
+  `waitForIdle` use `pollLoop()`, which rejects throws from every tick, including deferred `setTimeout` ticks; see
+  "Removing the entry".
+- **Publication failures stop cleanup**: `writeResult()` propagates journal/filesystem failures to the retained-input
+  catch. No generic fallback may overwrite an acknowledged outcome.
+- **A broken `ctx.log` cannot crash the process from either backstop**: the generic processing catch and
+  `dispatch().catch()` both use `safeLogError()`, avoiding an unhandled rejection from the backstop itself.
+- **Deduplication via `inFlight` Set** coalesces noisy same-filename events during processing; retained entries wait for
+  retry. A physical appearance may be processed again for publication/reconciliation, but its consumed effect cannot run
+  again.
+- **A consumed effect never runs twice**: pending/completed writer ownership survives restart and processed-file
+  removal; timers retry publication/reconciliation, never input effects.
+- **`accessSync` guard** skips unreadable/missing input unless its action marker is readable; deletion/rename events can
+  therefore trigger marker recovery.
+- **Directories ignored**: `handleFile` skips non-`*.json` names and names containing `/` or `path.sep`. Non-regular
+  inputs that pass that name filter fail the namespace regular-file guard and are retained without execution.
+- **Invalid `timeout_ms` releases the semaphore** after result handling: legacy validation precedes target lookup and
+  delivery waits, but namespace/journal work and the same-session FIFO precede it. It writes no PTY bytes; publication
+  may await the writer, and dispatch finally releases the `MAX_INFLIGHT` stem slot even when publication fails.
 ## Non-obvious behaviors
 
-- **OSC-title-based busy detection**: `session._cliBusy` is set to `true` by the OSC 0 handler in `main.js` when `classifyTitleActivity()` reads the title as a spinner frame, and back to `false` when the ✳ idle char (U+2733) appears.  The glyph set is not fixed — see `.ai/contexts/ipc-bridge.md`, "The OSC 0 title is the primary busy channel".  The trigger watcher reuses this flag directly via `isSessionBusy`.
-- **Politeness is not `wait`** — `wait` is about the CLI being busy; the politeness guard is about the human's composer.  `wait:"none"` still cannot write over typed input.
-- **`wait:"none"` sends even if busy** — it is the caller's responsibility to choose the right wait strategy. The harness should use `"idle"` for `/compact` to avoid injecting into a mid-response stream.
-- **Timeout env var for tests** — `SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` lets tests use a 200 ms timeout instead of the 300 s default, making the idle-timeout test fast.
-- **`persistent: true` on `fs.watch`** — the watcher keeps the Node event loop alive, matching the pattern of all other persistent watchers in `main.js` (projects watcher, subagent watcher).
+- **OSC-title-based busy detection**: main's OSC 0 handler sets `session._cliBusy` for spinner activity from
+  `classifyTitleActivity()` and clears it for the ✳ idle character (U+2733); `isSessionBusy` reads that flag. The glyph
+  set is not fixed; see `ipc-bridge.md`, "The OSC 0 title is the primary busy channel".
+- **Politeness is not `wait`**: command/chain delivery requires an observable empty and quiet human composer even with
+  `wait:"none"`; see `waitForComposerFree`.
+- **`wait:"none"` sends even if busy** on the single-command path, subject to composer, dialog, ownership and deadline
+  gates. Callers choose the wait strategy; use `"idle"` for `/compact` to avoid mid-response injection.
+- **Timeout env var for tests**: override `SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` to shorten idle-timeout fixtures;
+  production fallback is `DEFAULT_IDLE_TIMEOUT`, read through `getIdleTimeout()`.
+- **`persistent: true` on `fs.watch`** keeps the watcher's Node event loop alive.
 
 ## Target guard (`expectedCwd`)
 
