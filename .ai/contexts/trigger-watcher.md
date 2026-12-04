@@ -174,1096 +174,485 @@ Tests: `test/session-request-namespace.test.js`, `test/session-request-publicati
 
 ## Public surface
 
+The public ports coordinate renderer lifecycle, pinned PTY delivery and socket delivery; all terminal outcomes use the shared result namespace.
+
 ### Renderer broker and open lifecycle (issue #1022, slice C)
 
-`src/main/triggers/trigger-renderer-bridge.js` is an Electron-free request
-owner with injected IPC, window/session lookup, launch admission, clock and
-timers. Main instantiates it and supplies the watcher with lifecycle ports.
-Open/new and stop are enabled. Legacy delivery is unchanged.
-
-`cli-session-state.liveElsewhereV1Checked` reads raw descriptors before host
-filtering and proves namespace identity even without a PTY. Pinned sandbox
-delivery uses `observeTabWriterV1` for ownership and status on every sample and
-write. Ordinary status readers and legacy triggers retain their existing paths.
-
-The broker registers `trigger-actions-ready` (invoke) and
-`trigger-session-action-result` (send), and emits `trigger-session-action`.
-`attach(win)` binds a window once. Readiness comes only from that window's
-current main frame, not loading the document. An absolute deadline bounds the
-ready wait, marker callback and action ACK. No window is created or focused.
-The main caller must supply already resolved local metadata and persist its
-action marker before dispatch, using the awaited `beforeDispatch` callback.
-
-Startup owns the readiness handshake until its session restoration and handshake
-attempt finish, or its bounded project retries are exhausted (#1123). During
-initial loads, delayed retries and pending restoration, `reloadProjects` does not
-announce readiness. Every successful startup path, including a delayed retry,
-awaits restoration before announcing. After startup hands over, the first accepted
-`reloadProjects` announces readiness, including manual and watcher reloads;
-subsequent accepted reloads may repeat it. Rejected loads do not announce it.
-Announcement failures are logged without failing an accepted reload or skipping
-its working-set recovery. The bounded retry policy is unchanged.
-Repeated handshakes keep the document epoch and do not dispatch pending work
-twice. Navigation still revokes readiness and requires a new document handshake.
-Main injects its logger into the broker, which logs the first accepted readiness
-handshake at info level. Each completed v1 action refused with `renderer not ready`
-also logs one info line from `trigger-actions`: JSON-encoded action, requestedName
-(null for existing sessions or stop), and reason only. Prompts, notes, paths and
-session IDs are excluded. Logger failures cannot change the action result.
-Tests: `app-projects-failure.test.js`, `trigger-renderer-bridge.test.js` and
-`trigger-actions-logging.test.js`. Removing an input file still does not cancel
-an outstanding ready wait; cancellation is a separate follow-up.
-
-`request(operation, beforeDispatch)` keeps the requested ID, exact map key and
-pinned generation separate. Reattach pins the actual entry and PTY before
-dispatch; ACK acceptance rechecks them. Resume/new require a single-use
-`consumePermit` call from the current main frame and main-only `markOpened`
-evidence before a successful ACK. `checkPermit` is the final synchronous
-deadline/closing/target check for the launch integration; it does not
-itself prove liveness, transcript validity, defaults, eligibility or readiness.
-Main supplies these checks through `trigger-launch.js` and pending-open
-serialization shared by all ordinary and permit-bearing opens.
-Project admission returns the matched local `allProjects.projectPath` spelling
-for the permit, renderer and new-session cwd, including case, separators, `..`
-and Windows 8.3 aliases. Resume keeps its separately verified recorded cwd.
-The trigger snapshot carries `hiddenProjects`, `hiddenProjectKinds` and
-`hiddenProjectScopes` from one cloned settings snapshot. Any change to that
-tuple during the projects query refuses admission. The shared hidden-project
-matcher uses the captured host scopes when validating local projects.
-The final descriptor liveness scan applies to resume; new has a freshly reserved
-UUID and revalidates project admission without scanning unrelated descriptors.
-Prompt delivery still requires the new launch's descriptor readiness proof.
-Renderer trigger refusals destroy the terminal without restore notices, new skipped
-restore entries or working-set writes. Cleanup preserves any existing held startup
-entry across deadline, not-live and backend refusals so a later working-set save
-retains that conversation. When a prior manual failure left a closed error tab,
-trigger resume also preserves that entry around the closed-tab destruction before
-the resume guard runs. Guard refusal and deadline expiry after the guard retain
-it; a successful open consumes it. Failed or expired new opens also remove their
-pending/sidebar rows and any empty project rows created by that launch. Existing
-project rows and created rows that gained another session survive cleanup so a
-later save cannot retain a fresh placeholder.
-If the renderer joins an ordinary pending exact resume, main revalidates its
-recorded launch mode/source, transcript/cwd, liveness and generation before the
-ACK. `ensureJoined` also covers an ordinary entry created while the permit was
-waiting in main. Such a join has `resumed:false`; fresh/fork/attach/remote paths
-cannot satisfy it. Normalized-key collisions refuse rather than spawn again.
-
-Navigation, renderer exit, window destruction/closure, explicit `revoke` and
-deadline settle once and abort the permit signal. The exit guard calls
-`revoke(win, 'Switchboard is closing.')` at close commitment.
-Opened evidence comes from main's entry, never renderer flags, and immediately
-updates the marker through the broker's main-only `onOpened` hook. Interruption
-after permit consumption conservatively carries uncertainty. Explicit backend
-failure preserves its known effects without that interruption flag. Late/duplicate/wrong-document or
-wrong-target replies cannot complete another request. `dispose()` removes the
-registered IPC and window listeners.
-
-Preload exposes the three named APIs and a per-subscription cleanup function.
-`handleTriggerSessionAction` uses `openSession`/`openSessionNow` and
-`launchNewSession` with activation disabled, exact IDs and current ordinary
-defaults. It adds grid cards without focusing them. Main persists only the new
-ID's trimmed name through the writer before delivery. No prompt enters CLI argv.
-The trimmed name does: see "Naming a session through a trigger" below.
-`deliverSingle` is shared by legacy commands and v1 prompts. v1 supplies the
-absolute action deadline to verification and every write. A new launch requires
-fresh status at or after `launchStartedAt`, the CLI's input attached (see
-"Readiness of a freshly started CLI"), continuous settled idle and a free,
-quiet composer; no-prompt opens need only the verified terminal ACK.
-The FIFO starts before resolution and the tab mutex covers ensure-open,
-delivery and result publication. A timed-out FIFO waiter releases its eventual
-lock. True created/resumed and partial submission evidence survive refusals.
+- The Electron-free src/main/triggers/trigger-renderer-bridge.js broker owns open/new requests and stop readiness through injected IPC,
+  window/session lookup, launch admission, clocks and timers. Main supplies lifecycle ports; legacy delivery and ordinary status readers
+  keep their separate paths.
+- liveElsewhereV1Checked reads raw descriptors before host filtering, proving namespace identity without a PTY; pinned sandbox v1 samples
+  and writes use observeTabWriterV1.
+- attach(win) binds one window. Only its current main frame can invoke trigger-actions-ready or send trigger-session-action-result; the
+  broker emits trigger-session-action. Document load alone grants no readiness; no window is created or focused. The absolute deadline
+  bounds readiness, awaited beforeDispatch marker persistence and ACK. Main must supply already resolved local metadata before dispatch.
+- Startup owns the handshake through restoration and its announcement attempt or exhausted bounded project retries. reloadProjects stays
+  silent meanwhile. Every successful startup path restores before announcing; after handover, accepted manual/watcher reloads may announce
+  repeatedly, rejected loads never do. Announcement errors are logged without failing accepted reloads or skipping working-set recovery.
+  Repeated handshakes preserve the epoch and cannot redispatch; navigation requires a new handshake.
+- Main injects the logger: the first accepted readiness handshake logs at info. Each completed v1 renderer-not-ready refusal logs only JSON
+  action, requestedName (null for existing/stop), and reason; never prompts, notes, paths or session IDs. Logger failures cannot change
+  results. Removing input does not cancel an outstanding readiness wait.
+- request(operation, beforeDispatch) keeps requested ID, exact map key and pinned generation distinct. Reattach pins the entry and PTY
+  before dispatch and rechecks them at ACK. Fresh resume/new spawns require current-main-frame, single-use consumePermit and main-only
+  markOpened; a verified join of an ordinary pending exact resume uses ensureJoined and resumed:false instead of new-spawn evidence.
+- checkPermit is a synchronous deadline/closing/target check, not liveness, transcript, defaults, eligibility or readiness proof. Main adds
+  trigger-launch.js validateTriggerOpen and acquireOpen serialization shared by ordinary and permit-bearing opens.
+- Admission passes the matched local allProjects.projectPath spelling to permit, renderer and new cwd, preserving case, separators, .. and
+  Windows 8.3 aliases. Resume keeps verified recorded cwd. hiddenProjects, hiddenProjectKinds and hiddenProjectScopes come from one cloned
+  settings snapshot; a tuple change during query refuses admission. The matcher uses captured host scopes. Final resume validation scans
+  liveness; new revalidates the project without unrelated descriptor scans, then needs startup readiness for a prompt.
+- Trigger backend/not-live/deadline refusals destroy renderer placeholders without restore notices, new skipped entries or working-set
+  saves. Preserve any held startup entry, including around destruction of an earlier closed error tab and a later guard/deadline refusal;
+  successful open consumes it. Failed/expired new backend opens remove pending/sidebar rows and only newly created project rows still
+  empty; existing or newly populated project rows survive.
+- A pending exact-resume join revalidates launch mode/source, transcript identity/cwd, liveness and generation, including an ordinary entry
+  created while the permit waited in main. Fresh/fork/attach/remote paths cannot satisfy it; normalized-key collisions refuse instead of
+  spawning twice.
+- Navigation, renderer exit, window destruction/closure, revoke and deadline settle once and abort the permit signal. Close commitment
+  suspends through revoke(win, 'Switchboard is closing.'). Main entry evidence, never renderer flags, updates the marker immediately via
+  onOpened. Interrupted consumed permits retain uncertainty; explicit backend failures keep known effects without inventing interruption.
+  Late/duplicate/wrong-document/wrong-target replies cannot finish another request. dispose() removes IPC/window listeners.
+- Preload exposes triggerActionsReady, triggerSessionActionResult and onTriggerSessionAction with per-subscription cleanup.
+  handleTriggerSessionAction uses openSession/openSessionNow and launchNewSession with exact IDs, ordinary defaults and activation
+  disabled; grid cards do not take focus. Main saves only the new ID's trimmed requested name through the writer before delivery. No prompt
+  enters CLI argv; the name does.
+- Legacy commands and v1 prompts share deliverSingle. V1 verification and every write use the absolute action deadline. New launches with
+  prompts require fresh status at/after launchStartedAt, input attachment, continuous settled idle and a free quiet composer (see
+  "Readiness of a freshly started CLI"); no-prompt opens need the verified terminal ACK.
+- Existing-session actions acquire the session FIFO before resolution; new actions admit the project, reserve a token and allocate the UUID
+  first. Reattach takes the tab mutex before renderer dispatch; fresh resume/new take it after the verified ACK. Main's separate
+  acquireOpen serializes ensure-open. Once acquired, action locks cover delivery and result publication; timed-out FIFO waiters release
+  eventual locks. Confirmed created/resumed and partial-write evidence survive refusals.
+- Tests: `test/app-projects-failure.test.js` (startup/reload handover), `test/trigger-renderer-bridge.test.js` (epochs, permits, joins),
+  `test/trigger-actions-logging.test.js` (redaction), `test/trigger-renderer-open-v1.test.js` (DOM cleanup, held entries and focus).
 
 ### Naming a session through a trigger (issue #1099)
 
-The canonical name (`new.name.trim()`) travels `operation.name` → the broker's
-record → `permitView` (new mode only, frozen) → `open-terminal`, which reads it
-from the consumed permit alone and hands it to `buildLaunchArgs({ name })`.
-Renderer options, defaults and placeholder labels cannot supply it. On resume,
-`open-terminal` reads `session_meta.name` for the session UUID.
-`src/main/harnesses/claude.js` validates it and turns a valid canonical name into
-`--name <name>` for fresh launches and resumes; forks ignore it. The argv
-element is passed whole through the shell encoders
-(`quoteArgForShell`: POSIX single quotes, fish single quotes with doubled
-backslashes, nushell double-quoted strings with `\\` and `\"` escapes, PowerShell
-and cmd.exe as described below) and the
-sandbox/prefix wrappers. For cmd.exe the interactive launch gives node-pty one
-command line, `/s /c "<command>"` (`shellArgs(..., { pty: true })`), so node-pty
-adds no quoting of its own; `/d` is not passed, so Command Processor AutoRun
-still runs. The command keeps the bare `claude`. Arguments are escaped once when
-the `claude` that Switchboard's own environment resolves (launch directory first, then
-PATH, in PATHEXT order) is an executable or nothing is found, and twice when it is a
-`.cmd`/`.bat` shim, whose `%*` re-parses them (`cmdEscapePasses`). A launch prefix
-(trimmed; whitespace-only means none) runs the bare `claude` itself and is escaped
-once. The depth is a prediction made before cmd starts: it can be wrong when AutoRun
-changes PATH, when nothing is found and a shim appears at startup, and for a prefix
-whose own program parses the arguments differently. Starting `claude` on Windows
-without the cmd layer is tracked in devsuitup/switchboard#1101.
-
-PowerShell (Windows PowerShell 5.1 and PowerShell 7) cannot pass a native argument
-that holds a double quote and whitespace intact. It re-joins arguments into one
-command line without escaping `"`, drops empty arguments, and wraps an argument
-in quotes when it has whitespace outside a counted quote pair: Windows PowerShell
-5.1 counts every `"`, so `a" b` is wrapped and splits; PowerShell 7 skips a `"`
-preceded by a backslash. On Windows, `shellArgs` therefore prefixes every
-PowerShell `-Command` with a helper, `__switchboard_launch`, and `claudeCommand`
-(`shell-profiles.js`) builds `__switchboard_launch '<program>' '<token>'...`: the
-program (`claude`, or the first word of a launch prefix) and every following token
-(the other prefix words, `claude` behind a prefix, then the argv) are passed once,
-as plain single-quoted PowerShell literals (`'` and the typographic single quotes
-doubled). The helper resolves the program with `Get-Command` (first result,
-PowerShell's own precedence: alias, function, script, application) and branches on
-what it is. An `Application` is started with `ProcessStartInfo`: the helper builds
-the CommandLineToArgvW argument line itself (the rules of `escapeForCmd`: `"`
-escaped with the preceding backslashes doubled, trailing backslashes doubled,
-every token wrapped), and when the resolved `Source` ends in `.cmd` or `.bat`
-(its `%*` re-parses the line) applies the cmd caret escaping a second time, so
-the depth follows the file that will run, not a prediction from PATH. That line
-is the process's `Arguments`, so nothing re-serializes it; `UseShellExecute=$false`
-keeps the console, input is not redirected, and the helper waits and exits with
-the child's status. When PowerShell resolves an `ExternalScript` (a `claude.ps1`,
-which it prefers over a neighbouring `.cmd`), the helper looks for a `.cmd` or
-`.bat` of the same name in the same directory (`Get-Command -CommandType
-Application`, filtered by extension: it also lists the extensionless sh shim npm
-leaves there) and looks in that shim for one whole invocation line it
-understands (`SHIM_INVOCATION` in `claude-binary.js`, the same regex the headless
-resolver uses, inserted in the helper as a literal): optionally npm's
-`endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% &` trailer (cmd-shim
-4.1.0 to 9.0.0, npm 7.24 to 11), with `set PATHEXT=%PATHEXT:;.JS;=;% &` after
-it for cmd-shim 9.0.2, then either a stock Node spelling — `"%_prog%"` (that
-cmd-shim), `"%~dp0\node.exe"` or `node` (the cmd-shim template: pnpm, yarn
-classic, npm 6) — with no option, followed by the
-quoted `%dp0%` or `%~dp0` path of a `.js` target, or that quoted path of a
-`.exe` target alone, then `%*` and nothing else on the line. The bundled Node
-existence probe on the earlier lines is not an invocation and is ignored. A line
-the regex does not cover in full — an interpreter option such as `--require`
-before the script (round 3 of #1107: it was dropped when only the target suffix
-was matched), an interpreter spelled another way, a `.js` target with no
-interpreter on its line, a redirect after `%*` — is not recognised, since
-reproducing part of it would change what runs. The `.ps1` is bypassed only when
-that target is recognised and exists: a native target runs directly; a
-JavaScript target runs with the neighbouring `node.exe`, or `node.exe` resolved
-from the profile's PATH, with the script prepended to argv. `ProcessStartInfo`
-starts this target without executing either shim. When the `.cmd` is not
-recognised, or its declared target is missing, the `.ps1` runs as PowerShell
-runs it (`& $c @args`, the behaviour before #1107): the payload never goes
-through the batch file, whose `%*` would truncate it at a newline or hit cmd's
-shorter command-line limit (round 2 of #1107: pnpm's shim used to be mistaken
-for an opaque one and preferred over its `.ps1`).
-This preserves multiline and 12,000-character prompts as well as quotes and
-empty tokens, even when the PowerShell launch itself fit (#1107).
-A `.cmd` or `.bat` alone on PATH (no `.ps1`) that is recognised runs its target
-the same way; one that is not recognised retains the caret transport and its
-batch limitations, and a recognised one whose target or Node is missing fails
-the launch.
-Anything else (a profile function or alias named `claude`, a script alone on
-PATH) is run as PowerShell would run it, `& $c @tokens`; what a script then does
-with `$args` is its own. A launch prefix (letters, digits, spaces and
-`- _ . / \ : =`) is encoded like any other argument for an executable or a batch
-prefix; what the prefix program does when it starts `claude` is its own. The
-payload crosses the process command line once (a 20,000 character system prompt
-stays under the 32,767 limit). The helper's fixed cost is included in the size check: when the
-helper form serialized by node-pty would exceed 32,767 (NUL counted) while the plain form
-(`claude '<token>'...`, no preamble, as before the helper) fits, `claudeCommand` uses the
-plain form for that launch only when every argv token survives PowerShell's own
-re-serialization — non-empty, no `"`, and no trailing `\` on a token with
-whitespace (the quote PowerShell adds would be escaped by it); and, only when
-the plain form would end in a batch file, none of `& | < > ^ % !` and no line
-break (cmd's `%*` re-parses the line, truncating at a newline). That last
-condition follows `powershellReparsesClaude` (`claude-binary.js`): the `claude`
-PowerShell itself would resolve from the session's `PATH`, trying `.PS1` before
-`PATHEXT` as PowerShell does, is a `.cmd`/`.bat`, or nothing is found, or a
-launch prefix is set (what the prefix does with its arguments is unknown). A
-`claude.exe`, or a `claude.ps1` (npm's and pnpm's start node or the native
-target without a batch file), receives those characters exactly through
-PowerShell's native passing, so refusing them there would reject launches main
-delivered intact (round 2 of #1107). Otherwise `claudeCommand` throws
-`the launch is too long for PowerShell to pass its arguments exactly: ...`, which
-`open-terminal` returns as its error, since the plain form would hand claude a
-changed argument (#1107, point 3) and nothing shorter carries the preamble. `--ide` joins the argv before this serialization.
-Off Windows, PowerShell keeps one plain single-quoted literal per token, the bare
-`claude` and no helper. The schedule runner does not use the helper: on Windows it
-starts the resolved `claude` without a shell (`schedule-runner.md`, "Windows
-launches"); elsewhere its PowerShell tokens stay single-quoted literals.
-
-The MCP server that IDE emulation starts belongs to the `open-terminal` call from
-the moment it starts until the session is registered: a `finally` shuts it down on
-every refusal or error in between (last-guard deadline, revoked permit, command
-construction, project storage, PTY spawn). Refusals decided before the start
-(launch prefix validation, sandbox platform) start none.
-
-Qualification: `test/trigger-name-transport.test.js` runs the real encoders
-through the extracted `open-terminal` handler and an injected PTY edge. On Linux
-and macOS it decodes the command with real `bash` and `sh` and compares argv; fish,
-nushell, PowerShell and cmd.exe are pinned by literal expected strings only (no
-such shell runs there). `test/trigger-name-transport-windows.test.js` runs only
-on Windows (the `windows-2022` leg of the test workflow, selected by
-`scripts/platform-tests.js`): it serializes the real launch arguments with
-node-pty's `argsToCommandLine`, starts `cmd.exe` with that exact command line and
-compares the argv a disposable echo executable and `claude.cmd` / `claude.bat` shims received, including a launch-directory executable shadowing a PATH shim and the reverse, a whitespace-only prefix, and a native wrapper prefix over resume and fork options,
-with the input. `test/trigger-name-transport-powershell-windows.test.js` does the
-same through `powershell.exe` and, when installed, `pwsh.exe`, into an echo
-`claude.exe`, a custom `claude.cmd` shim, a `claude.ps1` alone (run as a script) and beside a custom, unrecognised `claude.cmd` (the script runs, as before #1107), an npm layout (the target runs directly), a profile function named `claude`, a native and a batch (`wrap`, `wrap.cmd`, absolute) launch prefix, a 20,000 character argument, with quotes, backslashes, an empty-looking
-quote pair, `$env:PATH`, backticks, `;`, `&`, `%PATH%`, typographic quotes and
-unicode. It also runs the launch plan under node-pty against a probe `claude.exe` that checks it has a console, reads a line from standard input and exits with a chosen status. It also writes Ctrl+C to the pseudo console and asserts that the probe reports it. On Linux, string tests pin the helper source and the launch literals; the encoder inside the helper is exercised only by the Windows file. Neither file is a live Claude Code or ConPTY qualification;
-nushell remains unexecuted. `test/trigger-name-transport-npm-windows.test.js`
-uses real npm-shaped shims with the bundled Node probe and the final `%*`
-invocation, plus an extensionless POSIX shim. It compares received argv for
-bundled Node, PATH Node, multiline and 12,000-character prompts and a native
-target, and asserts that neither npm shim executed. The same fixture checks
-that the headless resolver selects the CLI invocation rather than the Node probe.
-`test/trigger-name-transport-pnpm-windows.test.js` does the same with the
-fixture's pnpm-shaped shim (`%~dp0`) for the multiline and 12,000-character
-prompts, and with an unrecognised `claude.cmd` beside the `claude.ps1`, where
-the argv must arrive intact through the script and the batch shim must not run;
-the headless resolver is checked on the pnpm shim too. The same file runs a
-`claude.cmd` whose Node line carries `--require setup.cjs` beside a `claude.ps1`
-that does the same: the script must run and the bootstrap must leave its mark,
-through the helper and through the headless plan (round 3 of #1107).
-`test/claude-binary.test.js` pins which invocation lines are recognised (npm
-with either real trailer, npm's native target, pnpm) and which are not (an
-interpreter option in either spelling, a bare `.js` target, a redirect after
-`%*`, an interpreter spelled as a path, another command in the trailer).
-`test/stock-npm-shim-windows.test.js` (Windows only) runs the two real npm
-trailer lines through the headless plan and through the helper under Windows
-PowerShell, with a multi-line prompt, a quote and an empty token, and checks
-that .NET reads the same target from those lines as the JS regex (round 4 of
-#1107: the fixture's shortened `2>NUL &` trailer had hidden that every stock
-npm 7+ shim was opaque). The refusal predicate's
-three outcomes (refused for a `claude.cmd`, a prefix or no `claude`; kept for a
-`claude.exe` or a `claude.ps1`; always refused for a quote or a trailing
-backslash) are pinned in `test/trigger-name-transport.test.js` with real files
-on a temporary `PATH`, on Windows only since the lookup uses Windows paths.
-
-A name with an unpaired surrogate is schema-valid but cannot survive UTF-8, so
-`executeOpen` refuses it right after the first cancellation/deadline check, before
-project lookup, rate reservation, UUID allocation, renderer dispatch or marker.
-`src/main/triggers/trigger-name.js` holds that test and the marker rules.
-
-Order is unchanged: launch, ordered name save (the requested name, never the
-observed one), startup and prompt delivery, then result construction. The result
-carries `requestedName` and `actualName`. `actualName` comes from one call to
-`pinned.binding.observeName()` (synchronous, no waiting, no retry), made only
-when the accepted launch is still admitted (no cancellation, deadline not
-reached, session/PTY/generation unchanged) and skipped otherwise. The binding
-observes through the same tab-writer observation as delivery (ordinary or Linux
-sandbox) and returns the descriptor `name` only for a certain, unique writer whose
-session ID is the new UUID, whose identity matches any identity delivery already
-pinned, and whose PTY has a real PID. It reports `null` for macOS (unsupported),
-Windows PID 0, uncertain or missing proof, and an absent, empty or non-string
-name. The ordinary reader is followed by one confirmation (`confirmDeliveryWriter`: descriptor
-reread for the same session, name and process start, and the writer's live process
-start; the sandbox reader revalidates internally) and a recheck of the pinned PTY
-start; a change yields `null`, and no confirmation starts once the action is no
-longer admitted. The name is also discarded when the
-deadline passes or the launch is cancelled during the read. It mutates no delivery binding. A different or `null` name changes nothing
-else. Finalization that turns the launch into a refusal, or finds an already refused launch invalidated, drops the name.
-
-Every open-new marker carries `nameVersion: 1` and `requestedName`. Recovery
-accepts them only for an `open`/`new` marker whose version is numeric 1 and whose
-name is nonempty, trimmed, at most 256 code units, free of controls and unpaired
-surrogates, and then adds `requestedName` and `actualName:null` to the interrupted
-result. Older or malformed markers recover without either field and keep their
-recorded effects. Recovery never launches, saves, delivers or reads a descriptor.
-A saved result is immutable: replay and publication retries reuse its snapshot.
+- Canonical new.name.trim() flows through operation.name, broker record, frozen new-only permitView and consumed open-terminal permit into
+  buildLaunchArgs({ name }); renderer options/defaults/placeholder labels cannot supply it. Resume reads session_meta.name for the UUID.
+  Fresh names are validated by the action schema and surrogate guard; src/main/harnesses/claude.js resumeName validates stored canonical
+  names. Fresh/resume argv use --name `<name>`; forks ignore it.
+- Pass each name as one argv token through shell-profiles.js quoteArgForShell encoders and sandbox/prefix wrappers: POSIX single quotes,
+  fish single quotes with doubled backslashes, nushell double quotes with backslash/double-quote escaping. Interactive cmd.exe uses
+  shellArgs(..., { pty: true }) to give node-pty one /s /c command line, avoiding its extra quoting; /d is not passed, so cmd AutoRun still runs, and claude
+  stays bare.
+- cmdEscapePasses predicts from launch-directory-first, then PATH/PATHEXT resolution: one escape pass for an executable/no match, two for a
+  .cmd/.bat %* reparse. A trimmed nonblank launch prefix uses one pass and starts bare claude itself; whitespace-only means none.
+  UNVERIFIABLE (external shell configuration): AutoRun PATH changes, a shim appearing at startup or a prefix's own parser can invalidate
+  that prediction.
+- Windows PowerShell native argument reserialization can lose double quotes plus whitespace and empty tokens; 5.1 counts every quote,
+  whereas 7 skips backslash-preceded quotes. Windows shellArgs prefixes helper-form -Command launches with __switchboard_launch.
+  claudeCommand uses powershellLaunch to pass the program (claude or prefix's first word) and all remaining prefix/CLI/argv tokens once as
+  single-quoted literals, doubling ASCII and typographic single quotes.
+- The helper resolves Get-Command's first result using PowerShell alias/function/script/application precedence. Applications run with
+  ProcessStartInfo: escapeForCmd rules with every token wrapped, embedded quotes escaped with preceding backslashes doubled, trailing
+  backslashes doubled; resolved .cmd/.bat paths add two caret passes for %*. Arguments receives that line without reserialization.
+  UseShellExecute=$false preserves console/input, and the helper waits and returns child status.
+- For ExternalScript (`claude.ps1`, preferred over a neighboring .cmd), inspect same-directory, same-name .cmd/.bat applications (exclude
+  the extensionless npm sh shim). claude-binary.js SHIM_INVOCATION is shared with the headless resolver and embedded literally in the
+  helper: match a WHOLE invocation line. Allow the optional npm trailer endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% &,
+  optionally followed by set PATHEXT=%PATHEXT:;.JS;=;% &; then a recognized option-free Node spelling plus a quoted %dp0% or %~dp0 .js
+  target, or that quoted .exe target alone, followed only by %*.
+- Recognized Node spellings include "%_prog%", "%dp0%\node.exe", "%~dp0\node.exe", node and node.exe. Ignore earlier bundled-Node existence
+  probes. Never recognize only a target suffix: interpreter options (including --require), other interpreter paths, a bare .js, redirects
+  after %*, or another trailer command must preserve the original invocation.
+- Bypass .ps1 only for a recognized existing target: run .exe directly or .js via neighboring node.exe, else PATH node.exe, prepending the
+  script to argv. ProcessStartInfo executes neither shim. Unrecognized/missing-target companions leave .ps1 running as & $c @args; never
+  reroute its multiline/long payload through batch. A recognized standalone .cmd/.bat uses the same direct target and fails if target/Node
+  is missing; opaque standalone batch retains caret transport and batch limitations.
+- Functions, aliases and script-only resolutions run with & $c @args; downstream script/prefix handling is external. Valid prefixes
+  (letters, digits, spaces and - _ . / \ : =) use the same token encoding. WINDOWS_COMMAND_LINE_LIMIT includes executable, serialized shell
+  arguments, helper preamble and terminating NUL. --ide joins argv before serialization; keep this full cost in fitsCommandLine.
+- If helper form exceeds WINDOWS_COMMAND_LINE_LIMIT while plain form fits, plain fallback requires every token nonempty, without double
+  quotes or a whitespace-bearing trailing backslash. If batch reparses (resolved .cmd/.bat, no claude found, or any prefix), also exclude &
+  | < > ^ % ! and line breaks. powershellReparsesClaude tries .PS1 before PATHEXT; .exe/.ps1 do not incur that extra exclusion. Unsafe
+  fallback throws the open-terminal error beginning the launch is too long for PowerShell to pass its arguments exactly:, rather than
+  altering argv.
+- Off Windows, PowerShell uses plain single-quoted tokens and bare claude without the helper. The schedule launcher has a separate headless
+  plan: Windows native-shell profiles use resolved claude without a shell; Unix-like profiles use their shell (see schedule-runner.md,
+  "Windows launches").
+- open-terminal owns its IDE MCP server from start until session registration. Its finally shuts it down on intervening refusal/error (last
+  guard, revoked permit, command building, storage, PTY spawn); prefix/platform refusals before start create none.
+- Tests: `test/trigger-name-transport.test.js` drives real encoders through extracted open-terminal and an injected PTY; bash/sh execute on
+  Linux/macOS, other shells get literal assertions there. `test/trigger-name-transport-windows.test.js` uses node-pty argsToCommandLine and
+  cmd.exe with disposable echo executable/.cmd/.bat probes, cwd/PATH shadowing in both directions, whitespace prefix and native wrapper
+  with resume/fork options.
+- `test/trigger-name-transport-powershell-windows.test.js` executes powershell.exe and optional pwsh.exe across
+  native/batch/script/npm/function and native/batch/absolute-prefix cases, a 20,000-character prompt and
+  quote/backslash/metacharacter/Unicode tokens. Its node-pty probe checks console, stdin, exit status and Ctrl+C. Windows files are
+  selected by `scripts/platform-tests.js`; Linux helper-source tests do not execute the helper encoder. These fixtures do not qualify live
+  Claude Code or the complete ConPTY path; nushell remains unexecuted.
+- `test/trigger-name-transport-npm-windows.test.js` preserves real npm-shaped final %* lines, bundled-Node probes and extensionless sh
+  shims: assert exact bundled/PATH Node and native-target argv, multiline/12,000-character prompts, neither shim executed, and correct
+  headless target selection. `test/trigger-name-transport-pnpm-windows.test.js` covers %~dp0, opaque batch beside .ps1, and --require
+  setup.cjs bootstrap retention in helper/headless plans. `test/claude-binary.test.js` pins full-line accepted/rejected forms.
+- `test/stock-npm-shim-windows.test.js` must keep BOTH stock npm trailer lines (not a shortened 2>NUL & fixture), compare JS/.NET regex
+  targets and exercise headless/helper argv with multiline text, quote and empty token. Windows temporary-PATH tests in `test/trigger-name-transport.test.js` pin fallback refusal
+  for .cmd/prefix/no CLI, allowance for .exe/.ps1, and unconditional refusal for quote/trailing-backslash loss. Keep platform and
+  unavailable-pwsh skip guards.
+- An unpaired surrogate is schema-valid but executeOpen refuses session name cannot be transported immediately after cancellation/deadline
+  checking, before project lookup, token reservation, UUID, renderer or marker. Use src/main/triggers/trigger-name.js helpers for naming
+  provenance and recovery.
+- Order: launch → ordered requested-name save (never observed-name save) → startup/prompt delivery → result. New results include
+  requestedName and actualName. Call pinned.binding.observeName() once for actualName synchronously, without wait/retry, only for an
+  admitted accepted launch with unchanged session/PTY/generation. Require a certain unique tab writer naming the new UUID, matching any
+  pinned writer identity and a real PTY PID.
+- Name evidence is null on unsupported macOS, Windows PID zero, uncertain/missing proof or absent/empty/non-string names. Ordinary reads
+  use confirmDeliveryWriter to confirm descriptor session/name/process-start and live writer start; sandbox reads revalidate internally.
+  Recheck pinned PTY start and admission, never start confirmation after deadline/cancellation, discard invalidated reads. Observation
+  changes no binding or other result fields; final refusal/invalidated refusal drops actualName.
+- Open-new markers carry nameVersion:1 and requestedName. Recovery accepts naming only for open/new, numeric nameVersion 1 and a nonempty
+  trimmed name ≤256 code units without controls or lone surrogates; interrupted results add actualName:null. Old/malformed naming keeps
+  recorded effects without either name field. Recovery never launches, saves names, delivers or reads descriptors; saved-result
+  replay/publication retries reuse the immutable snapshot.
 
 ### Versioned stop (issue #1022, slice D)
 
-`executeStop` in `trigger-actions.js` acquires the normalized session FIFO,
-resolves only an already-open local target, pins its session object, generation
-and PTY, and holds the tab input mutex through result publication. Known closed
-targets return `not-found` / `session not open here`; unknown IDs return
-`not-found` / `session not found`. Remote, scheduled, background/attach and plain
-terminal targets are refused, regardless of remoteTriggers. Stop never opens,
-attaches or selects a session. `broker.waitForReady(deadline)` observes the
-existing main-frame handshake without sending a renderer action; its returned
-readiness validation detects reload or orderly close throughout the operation.
-
-Bare stop requires readable idle, no busy flag, an observable empty composer
-and `getQuietMs()` silence since `lastInputAt || 0`. Each sample validates the
-pinned ownership first, then activity, then composer. Pending/unobservable input
-refuses immediately. Empty recent input waits only for the remaining quiet
-interval under the original deadline; deadline equality refuses
-`session input not quiet`. Every guard is repeated after saving the marker and
-immediately before termination, including new quiet intervals after type/delete.
-There is no deferred stop after a terminal refusal.
-
-`before` uses the same pinned `deliverSingle` and `submitWithVerify` path with
-`waitForFinalTurn:true`. The actual Enter timestamp is passed to
-`waitForBusyFall` in completed-turn mode: no-rise never grants permission to
-stop. Completion needs post-Enter idle, observed busy fall, or the note's own
-transcript entry followed by a closed quiet turn. Delivery/verification/final
-wait failures map to `note step not finished`, retain diagnostics in `delivery`
-and request no kill. Closing retains `Switchboard is closing.`. After completion,
-new busy/shell/waiting activity, pending input, writer or target changes refuse.
-Transcript fallback may account for a stale busy/shell descriptor only while
-its timestamp, transcript identity/closure and busy observation remain valid.
-Published transcript identity uses string device/inode values so the reader's
-BigInt stat fields never reach JSON markers or results.
-Sandbox status and stop checks use the same v1 namespace proof as prompt writes;
-missing proof cannot use the ordinary direct-key fallback.
-
-Both the sidebar IPC and the trigger call `stopLocalSession` in
-`src/main/terminals/stop-session.js`, which records `stopRequested` before
-`killPty`. Attach detachment remains separate. A kill request is not closure:
-the trigger waits for the pinned object's `exited` flag. Timeout returns
-`session stop not confirmed`, `uncertain:true`; a note timeout never initiates
-termination. A natural exit during a bare quiet wait or after confirmed note
-completion counts as closed, provided the pinned generation and PTY still match.
-
-The sidebar retains its historical `{ok:true}` reply for a normal open session,
-including a failed kill request. The trigger treats a genuine first-request
-failure as `session stop failed`. Both callers accept a PTY already in
-`killedPtys` as termination pending without invoking kill again. A genuine
-failure clears `stopRequested` so a later natural exit is not labelled Stopped.
-Failed backend kills are removed from `killedPtys`; a later trigger retries the
-kill, refusing `session stop failed` if that retry fails instead of waiting on
-the earlier failed request.
-
-A completed OSC busy fall records its completion and Enter timestamps. A
-busy/shell descriptor stamped at or before that completion is stale: stop waits
-within the original deadline for descriptor idle or the note's own closed,
-quiet transcript turn. It never sends the note again. A later busy stamp or
-busy rise refuses new activity. Composer, ownership and target checks remain
-active during this wait. Expiration while waiting for renderer readiness with
-`before` returns `note step not finished`; closing keeps its dedicated reason.
-The stale-descriptor transcript gate is exercised after OSC completion with a
-frozen busy timestamp: the note's quiet closed turn permits one kill, while an
-open or still-changing transcript, a closure older than its prompt, or a missing
-own prompt waits until the original deadline without a kill or a second note.
-
-Markers record the claimed/prompt-attempted/note-delivered/note-finished and
-stop-requested phases. Confirmed kill requests set `stop_requested:true`;
-restart recovery retains this and note evidence, emits `interrupted by restart`
-with uncertainty, and never resumes the pending stop. The immutable terminal
-result wins over leftover input/marker files. Marker publication errors prevent
-the next side effect; a marker failure after termination was requested remains
-uncertain. Result failure retains recovery files. No UI or sandbox launch gate
-changes belong to this slice.
+- executeStop acquires the normalized session FIFO, resolves only an already-open local target, pins object/generation/PTY and holds the
+  tab mutex through publication. Known closed: not-found / session not open here; unknown: not-found / session not found. Refuse remote,
+  scheduled, background/attach and plain terminals regardless of remoteTriggers; never open, attach or select.
+  broker.waitForReady(deadline) sends no renderer action; its validation detects reload/close throughout.
+- Bare stop requires readable idle, no busy flag, observable empty composer and getQuietMs() silence since lastInputAt || 0. Check
+  ownership → activity → composer on every sample; pending/unobservable input refuses immediately. Recent empty input waits only the
+  remaining quiet interval within the original deadline; equality refuses session input not quiet. Repeat all guards after marker save and
+  immediately before kill, including new quiet intervals after type/delete. No deferred stop follows refusal.
+- before shares pinned deliverSingle/submitWithVerify with waitForFinalTurn:true and the actual Enter timestamp. waitForBusyFall in
+  completed-turn mode accepts post-Enter settled idle, observed busy fall, or the note's own entry followed by a closed quiet transcript
+  turn; no-rise never authorizes stop. Delivery/verification/final-wait failures yield note step not finished with delivery diagnostics and
+  no kill; closing retains Switchboard is closing. Later busy/shell/waiting activity, pending input or writer/target changes refuse.
+- Stale busy/shell transcript fallback remains valid only while descriptor timestamp, transcript identity/closure and busy observation stay
+  valid. Serialize transcript device/inode as strings, never BigInt in markers/results. Sandbox status and stop share prompt-write v1
+  namespace proof; missing proof cannot use ordinary direct-key fallback.
+- Sidebar and trigger share src/main/terminals/stop-session.js stopLocalSession, setting stopRequested before killPty; attach detachment is
+  separate. Kill request is not closure: await the pinned exited flag, otherwise session stop not confirmed with uncertain:true. Note
+  timeout never starts termination. Natural exit during bare quiet wait or after confirmed note counts as closed only on the same
+  generation/PTY.
+- Sidebar preserves normal-session {ok:true} even for failed kill; trigger refuses session stop failed. Already killedPtys means
+  termination pending, without duplicate kill. Genuine failure clears stopRequested and removes failed backend kills from killedPtys,
+  permitting a later retry; retry failure refuses instead of awaiting the failed request.
+- OSC completion records completion and Enter times. A busy/shell stamp ≤ completion is stale: wait within the original deadline for
+  descriptor idle or the note's own closed quiet turn, never resend. Later busy stamp/rise refuses new activity; composer/ownership/target
+  guards remain active. Readiness expiry with before yields note step not finished, except closing's dedicated reason. Tests keep
+  frozen-busy success and open/changing/too-old/no-own-prompt transcript cases: no kill or second note before refusal.
+- Stop markers preserve claimed, prompt-attempted, note-delivered, note-finished and stop-requested phases. Successful kill requests set
+  stop_requested:true. Restart keeps note/stop evidence, refuses interrupted by restart with uncertainty and never resumes stop. Immutable
+  terminal result wins; marker failure prevents the next effect, while failure after requesting termination stays uncertain.
+  Result-publication failure retains recovery files.
+- Tests: `test/trigger-actions-stop.test.js` (quiet, ownership, completion, kill and recovery); finalCheck uses the validator contract
+  under "Key files" and docs/automation.md.
 
 ### Versioned requests (issue #1022, slice B)
 
-The watcher dispatches parsed objects with an own `version` or `action` property
-to `src/main/triggers/trigger-actions.js`, before legacy command validation or
-remote delivery. Objects with neither property still use the existing legacy
-command/chain/key path, including its delivery, locking and publication rules.
-Neither
-`version` nor `action` means legacy dispatch, including arrays, null, numbers
-and strings under UUID-shaped filenames of either case. They retain their
-exact legacy result shapes, including null's generic internal-error result
-and logging. The standalone v1 validator still rejects non-objects first.
-Regular-file, 64 KiB, age and parse/retry guards remain transport guards before
-dispatch. Unparseable or oversized stable regular input keeps the legacy
-transport envelope after the namespace decision. Non-regular or unhashable
-input is retained without a result.
-
-Supported schemas (publish UTF-8 JSON by same-directory atomic rename):
-
-```json
-{"version":1,"action":"open","sessionId":"01234567-89ab-cdef-0123-456789abcdef","prompt":"Continue","timeout_ms":300000,"expectedCwd":"/work/project"}
-{"version":1,"action":"open","new":{"project":"/work/project","name":"Follow-up"},"prompt":"Investigate"}
-{"version":1,"action":"stop","sessionId":"01234567-89ab-cdef-0123-456789abcdef","before":"Save a note"}
-```
-
-The filename stem must be a lowercase UUID of shape
-`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (hexadecimal, no UUID version restriction).
-Session IDs accept either case and normalize to lowercase. Prompt is optional
-for resume, required for new; `before` is optional for stop. Explicit null/empty
-text is invalid. Prompts remain verbatim; validated names are trimmed by the
-lifecycle storage path. New projects must be absolute native paths.
-There are no launch flags or focus field. `expectedCwd` is allowed only with an
-existing ID. Explicit `timeout_ms` must be an integer in 1–600000.
-
-The first failing schema check wins in this exact order:
-
-| Check | Stable reason |
-|---|---|
-| Non-null, non-array object | `trigger must be an object` |
-| Strict numeric version 1 | `unsupported version` |
-| Action `open` or `stop` | `unsupported action` |
-| Lowercase UUID filename | `trigger filename must be a lowercase UUID` |
-| Open has exactly one own target property | `open requires exactly one of sessionId or new` |
-| Stop has own ID property | `missing required field: sessionId` |
-| Allowed properties for the mode, including `new` keys | `unsupported field: <path>` |
-| ID shape | `sessionId must be a UUID` |
-| New is an object | `new must be an object` |
-| Absolute project | `new.project must be an absolute path` |
-| Nonblank name | `new.name must be a non-empty string` |
-| Name length at most 256 JS characters | `new.name too long (max 256 characters)` |
-| Name excludes U+0000–001F and U+007F | `new.name contains control characters` |
-| Required/present text nonblank | `<field> must be a non-empty string` |
-| Text length at most 4096 JS characters | `<field> too long (max 4 KB)` |
-| Text excludes CR/LF/NUL/ESC | `<field> contains forbidden control characters (\r \n \0 \x1b)` |
-| Explicit timeout | `invalid timeout_ms` |
-| Present expected cwd nonblank string | `expectedCwd must be a non-empty string when present` |
-
-`<path>` is the lexicographically first unsupported dotted path. Enumerate
-nested keys only for a valid object. `<field>` is `prompt` or `before`. Own
-null/false properties still count as present. Stop rejects `new` and `prompt`;
-resume rejects `before`; new rejects `expectedCwd`. All modes reject arbitrary
-properties, including legacy command/key/chain, options, cli, wait and focus.
-
-Main supplies lifecycle ports for open/resume/new and stop. Without those ports,
-actions retain `outcome:"refused"`, `reason:"session action not implemented in this build"`,
-before target resolution, writes or renderer work. Calling the standalone
-actions helper without lifecycle ports keeps the same safe build refusal.
-
-Every classified result echoes the requested `version` and `action` (null when
-missing, unsupported values unchanged). Validation failures have `ok:false`,
-`outcome:"refused"`, stable `reason`, canonical valid requested `sessionId` or
-null, `submitted:"no"`, `wrote:false`, and `steps_total` zero until prompt/before has
-passed text validation, then one. Rejected fields, blank/oversized/control
-text, and text not reached in validation order contribute zero. Later timeout
-or cwd failures preserve one already validated text step.
-Open-resume starts with `resumed:false`; open-new starts with `created:false`.
-New allocates its ID only after project admission. Successful opens return
-`opened`, `ok:true`, `reason:null`; confirmed spawn flags and partial submission
-evidence survive later refusals. Stop returns `closed` only on pinned exit.
-OS/parser details belong in `error`, not stable codes.
-
-Versioned terminal results retain `processed/<uuid>.result.json` and the
-existing public envelope. The shared publisher now serves both families:
-writer ACK, temporary write/file flush/rename/parent flush, then input and marker
-cleanup. Matching requests replay stored bytes; different supplied requests
-preserve the owner's result and use conflict sidecar/archive publication.
-Publication and cleanup failures schedule retry without repeating effects.
-
-Namespace ownership precedes family dispatch, including legacy input that
-reuses an action UUID. Unjournalled results/markers are occupied with unknown
-identity, not permission to overwrite or deliver. Marker recovery is guarded
-and can reconcile an interrupted action without executing it.
-Recovery reads lstat each result/marker before opening it, then open with
-`O_RDONLY | O_NOFOLLOW | O_NONBLOCK` where available on POSIX, or `O_RDONLY`
-alone on Windows. Descriptor fstat must still identify a regular file of at
-most 64 KiB. Reads use that descriptor with a 64 KiB + 1 byte ceiling, reject
-overflow even after file growth, and always close the descriptor. The initial
-lstat rejects symlinks, FIFOs and other types before opening them; POSIX open
-flags also protect against path replacement. Action result recovery requires
-version 1, action open/stop and no `type` field. A legacy result still occupies
-its namespace even though it is not an action recovery envelope. Unreadable
-or uncertain ownership retains input with no fallback result. Invalid orphan
-state is logged without replaying an action.
-For an unoccupied namespace, stale v1 requests validate schema before age, including
-strict version and lowercase filename checks. V1 publication always uses the
-canonical lowercase spelling: a stale or invalid v1 file named in uppercase
-gets its result only at the lowercase path. Legacy publication keeps its
-original filename behavior.
-
-The schema integration tests poll the canonical lowercase result path and
-compare its exact directory-entry spelling. Checking existence alone hides an
-uppercase expectation on Windows and then times out on a case-sensitive host.
-Their helper is named `runTrigger`: the default-runner canary reserves the
-`await run(t,` source pattern for opt-in CLI journeys. The actual recovery FIFO
-test runs on Linux (`mkfifo`) and skips Windows with an explicit reason.
-
-Startup recovery scans `processed/<uuid>.action.json` through the same filename
-queue and eight-stem backpressure (case aliases share their lowercased stem's slot), including orphan markers. An input present
-in the startup scan owns its dispatch; the marker scan does not dispatch it
-again, including a case alias on Windows. Orphan recovery is unchanged. Recovery precedes
-age checks and produces `refused`, `interrupted by restart`, `uncertain:true`;
-it preserves the normalized ID and recorded boolean lifecycle/write evidence,
-submission rank and step count. The recovery record uses `version`, `action`,
-`mode` (`new`/`resume`/`stop`), `sessionId`, `deadline` and confirmed evidence
-fields. The open/new and stop executions in `trigger-actions.js` save markers
-through `execution.saveMarker`; only some precede the effect they name. Stop
-saves `claimed` and `prompt-attempted` before the final note is delivered,
-`note-delivered` after that delivery returns, `note-finished` (or `claimed`
-without a note) before the stop request, and `stop-requested` after `deps.stop`
-returned. Open/new saves `claimed` before the spawn, `spawned` once the tab has
-opened, the same phase again once the opened session is accepted, and the
-submission evidence (`submitted` once Enter was written) after prompt delivery.
-A marker that follows its effect records evidence of it; it does not reserve
-it. The recovery reader alone does not provide exactly-once execution or a
-power-loss guarantee.
-
-`resolveLocalTarget(id, deps)` is a read-only closed-transcript resolver. It
-accepts injected filesystem, clocks/deadline, cache readers, verified-cwd parser,
-worktree resolver and project snapshot. It returns the exact local top-level
-transcript, recorded cwd and project separately. It scans only direct project
-folders for the normalized UUID basename, including cold cache and duplicate
-case/folder detection, and never descends into subagents or remote `alias::`
-folders. A cached local placeholder is known but is not transcript proof.
-Read/list errors fail closed; regular readable JSONL is checked within a bounded
-256 KiB head, then the existing bounded `extractVerifiedCwdFromJsonl` verifies
-cwd. Duplicate transcripts refuse `ambiguous session transcript`; known
-missing/empty/unreadable/unusable transcripts refuse `no readable transcript`;
-unknown IDs return `not-found`, `session not found`; unverifiable cwd refuses
-`session cwd unavailable`. Remote-only cache evidence refuses
-`remote sessions are not supported`.
-
-`resolveProject(project, deps)` requires a consistent snapshot with local
-`allProjects` entries (`projectPath`, optional `remoteAlias`), `hiddenProjects`
-and `hiddenProjectKinds`. Main's `getTriggerProjectSnapshot` refuses both
-`projectsError` conflict envelopes and effect-free `projectsStale` rows, as well
-as hidden-setting provenance changes. Rejected conflicts always return an error
-envelope, even after a successful snapshot; there is no cached fallback. These
-are marked transient, with the conflict reason (`db`, `live`, etc.), `stale`, or
-`settings` retained for diagnostics. The conflict envelope keeps its two enumerable
-fields (`code`, `message`) for preload's strict shape check; its non-enumerable
-`reason` is available only to the main-process trigger lookup and is not sent over IPC.
-`resolveProject` retries conflicts, stale
-snapshots and errors explicitly marked `transient: true` with backoffs of 250 ms,
-500 ms, 1 s, then 2 s capped, until the earlier of the action's original
-`timeout_ms` deadline and the trigger max age. It never
-resolves against those rows. A final partial wait consumes the remaining budget
-without starting another lookup at the deadline. Exhaustion refuses with
-`project lookup unavailable` and logs one `[trigger] project lookup unavailable
-after N lookups (last: reason)` line. The first snapshot read may log a
-`[projects] snapshot conflict`; retries suppress that line via `logConflict`. A lost
-reconcile logs once per streak and the lookup gets a read-only build instead.
-A stalled read still means
-`session action timed out`; a consistent `unknown project` refuses immediately.
-Non-transient snapshot errors/missing provenance still refuse immediately with
-`project lookup unavailable` and a diagnostic.
-
-Each waiting action holds one of the watcher's 8 in-flight slots. Other free
-slots can run independently, but enough waiting opens can queue other triggers.
-A waiting resume also holds its session lock, so a stop for that session queues
-behind it.
-During backoff, the captured exit authority and request staleness/identity are
-checked at intervals of at most 50 ms, and again between retries. The
-`checkProjectLookup` callback is never consulted for a consistent first lookup.
-A shutdown capture stays invalid after rollback. Production discards `start()`'s
-return value, so it does not call watcher `close()` to abort these waits.
-A replaced or removed input refuses with `trigger changed or was cancelled` only
-during project-lookup waits; its callback is separate from the shared age check
-used after session-lock acquisition. Post-join verification (`verifyJoined`)
-sets `retryProjectLookup: false`: one lookup, with a transient conflict refused
-immediately as `project lookup unavailable`, without lookup-wait callbacks or
-backoff. Final main-process launch validation sets `retryProjectLookup: false`:
-one lookup, with any transient
-conflict immediately refused as `project lookup unavailable` and logged, before
-the broker's deadline can turn a backoff into an uncertain renderer timeout.
-
-Exact normalized local hidden membership is checked
-before known membership and directory existence, with `project is archived`
-for archive/delete/legacy hidden entries. Kind-only and remote-qualified entries
-do not deny a local path; group archive records do not deny known projects.
-The optional `hiddenProjectScopes` snapshot field qualifies each hidden
-entry by `{ alias: null|string }` through the shared `projectHiddenMatcher`,
-with an identity target normaliser.
-A mark scoped to another host does not refuse a local trigger. Missing scopes
-retain legacy bare-path matching; callers supplying scopes must carry the
-current global map alongside the hidden entries. Only absolute hidden paths
-participate in local trigger resolution; relative entries are ignored before
-normalization. One matcher serves both recorded-cwd selection and admission.
-Unknown membership refuses `unknown project`; missing project/recorded worktree
-cwd refuses `project directory does not exist`. Deadline checks refuse
-`session action timed out`. Cache and project-snapshot promises share the supplied
-deadline, with injectable timer functions; a stalled async port cannot hang
-resolution. This helper does not import projects or fall back
-to a parent cwd for launch.
-An exact known worktree project takes precedence over its collapsed repository
-root, so a settings-hidden ancestor does not deny that distinct visible project.
-An exact settings-hidden recorded cwd still refuses before root fallback.
-
-`getProjectsSnapshot` is shared by the ordinary IPC and v1 admission.
-`getTriggerProjectSnapshot` retains settings-hidden provenance and refuses a
-concurrent provenance change. Closed resume revalidates exact transcript
-identity and recorded cwd before spawn, with no fresh-start fallback. New uses
-the known project and ordinary defaults. Stop and its final note are
-implemented by `executeStop` (see "Versioned stop"). A successful resolution
-alone never authorizes launch or writing.
-
-Each watcher owns one `createNewSessionLimiter` bucket: capacity three,
-continuous refill of one token per 20000 ms, capped at three, reset on restart.
-Its synchronous `reserve()` is atomic in one JS event loop and returns null on
-exhaustion. A reservation's `refund()` is idempotent for definite pre-spawn
-failure; `retain()` makes it nonrefundable once spawn may have happened. There
-is no timer, refill queue, setting or open-session cap. The new-session path
-reserves after schema/project validation and before allocating the ID, returns
-`new session rate limit exceeded` on exhaustion, and retains uncertain effects.
-Resume, stop and manual + never consume a token. Tests use injected clocks for burst/refill/refund and parallel reservation.
+- After typed-request handling, own version or action on an object selects src/main/triggers/trigger-actions.js before legacy
+  validation/remote delivery. Neither means legacy command/chain/key, including arrays/null/numbers/strings under either-case UUID
+  filenames; preserve legacy result shapes and null's logged internal error. Standalone validation rejects non-objects first. Regular-file,
+  MAX_TRIGGER_SIZE, age and parse/retry guards remain; stable unparseable/oversized input uses the legacy transport envelope after
+  namespace decision, while nonregular/unhashable input stays without a result.
+- Publish UTF-8 JSON with same-directory atomic rename. V1 supports open with sessionId and optional prompt, open with new:{project,name}
+  and required prompt, or stop with sessionId and optional before/finalCheck. FILENAME_UUID requires lowercase hexadecimal UUID shape
+  without a version restriction; sessionId accepts either case and normalizes lowercase. Text is verbatim, not null/empty; storage trims
+  validated names. new.project is an absolute native path. No launch flags or focus; expectedCwd only with an existing ID; timeout_ms is
+  integer 1–600000 (the schema duplicates MAX_TRIGGER_TIMEOUT's limit).
+- First failing schema check wins: object → numeric version 1 → open/stop → lowercase filename → exactly one open target / required stop ID
+  → allowed fields → UUID → finalCheck if present → new object/project/name → required/present text → timeout_ms → expectedCwd. Keep this
+  order; finalCheck precedes new/text validation.
+- Stable schema reasons: trigger must be an object; unsupported version; unsupported action; trigger filename must be a lowercase UUID;
+  open requires exactly one of sessionId or new; missing required field: sessionId; sessionId must be a UUID.
+- unsupported field: `<path>` names the lexicographically first unsupported dotted path; enumerate nested new keys only for an object. Own
+  null/false fields count as present. Stop allows finalCheck:{notePath} but rejects new/prompt; resume rejects before/finalCheck; new
+  rejects expectedCwd/before/finalCheck. All reject command/key/chain/options/cli/wait/focus and arbitrary fields.
+- finalCheck must contain only notePath; finalCheck.notePath must be an absolute path without controls (max 4096 characters). Require
+  exactly that key, a nonempty native absolute path, ≤4096 code units and no U+0000–001F/U+007F–009F. executeStop runs the configured
+  stopCheckCommand sample/check before stop; no renderer field supplies it.
+- New-field reasons: new must be an object; new.project must be an absolute path; new.name must be a non-empty string; new.name too long
+  (max 256 characters); new.name contains control characters. Length is JS code units before trimming; reject U+0000–001F/U+007F.
+- Text reasons use `<field>`=prompt or before: `<field>` must be a non-empty string; `<field>` too long (max 4 KB); `<field>` contains
+  forbidden control characters (\r \n \0 \x1b). Limit is 4096 JS code units; CR/LF/NUL/ESC forbidden. Later reasons: invalid timeout_ms;
+  expectedCwd must be a non-empty string when present.
+- Main supplies open/resume/new/stop lifecycle ports. Missing ports, including standalone helper use, refuse session action not implemented
+  in this build before target resolution/writes/renderer. Classified results echo requested version/action (missing→null; unsupported
+  unchanged), canonical valid sessionId or null, ok:false/outcome:refused/stable reason/submitted:no/wrote:false. steps_total is zero until
+  text validates, then one, retained through later timeout/cwd failure; rejected/unreached text contributes zero.
+- Open-resume initially has resumed:false, new created:false; allocate new ID only after project admission. Successful open: opened,
+  ok:true, reason:null. Preserve confirmed spawn/partial-submission evidence on later refusals. Stop returns closed only on pinned exit.
+  Put OS/parser detail in error, not stable reason codes.
+- Both families share namespace ownership before dispatch, including legacy reuse of action UUIDs. Versioned results use
+  processed/<uuid>.result.json, canonical lowercase even for stale/invalid uppercase input; legacy keeps its spelling. Ordered writer ACK →
+  temporary write/file fsync/rename/parent flush → input/marker cleanup. Matching requests replay immutable bytes; conflicts preserve owner
+  result and use sidecar/archive. Publication/cleanup retries never repeat effects.
+- Unjournalled result/marker means occupied unknown identity, never permission to overwrite/deliver. Recovery lstat rejects
+  nonregular/symlink/FIFO first; open uses O_RDONLY plus available O_NOFOLLOW/O_NONBLOCK on POSIX, only O_RDONLY on Windows. fstat must
+  confirm regular ≤64 KiB; descriptor reads cap at 64 KiB+1, reject growth overflow and always close. Action results require numeric
+  version 1, open/stop and no type; legacy still owns its namespace. Unreadable/uncertain state retains input without fallback; invalid
+  orphan state logs without executing. Unoccupied stale v1 validates schema before age.
+- Schema integration fixtures poll lowercase result paths AND compare exact directory-entry spelling; Windows existence alone masks case
+  errors. Keep helper name runTrigger: await run(t, is reserved for opt-in CLI journeys by the default-runner canary. Real recovery FIFO
+  tests use Linux mkfifo and explicitly skip Windows.
+- Startup processed/<uuid>.action.json recovery uses the same filename queue and MAX_INFLIGHT lowercased-stem backpressure (case aliases
+  share a slot). Root inputs own startup dispatch; marker scan skips duplicates, including Windows case aliases. Orphans recover before age
+  as refused / interrupted by restart / uncertain:true, preserving normalized ID, boolean lifecycle/write evidence, submission rank and
+  step count.
+- execution.saveMarker persists markers carrying version/action/mode(new,resume,stop)/sessionId/deadline/evidence. Stop saves
+  claimed/prompt-attempted before note, note-delivered after, note-finished (or bare claimed) before stop, stop-requested after deps.stop
+  returns. Open saves claimed before spawn, spawned on open and again on acceptance, submission evidence after delivery (submitted once
+  Enter written). Post-effect markers record evidence, not reservations; recovery alone promises neither exactly-once execution nor
+  power-loss durability.
+- resolveLocalTarget(id, deps) is a read-only closed-transcript resolver with injectable fs/clocks/deadline/cache/cwd/worktree/project
+  dependencies. Return exact local top-level transcript, recorded cwd and project separately. Scan direct project folders for normalized
+  UUID basename, detecting duplicate case/folders even cold; never subagents or remote alias:: folders. A cached placeholder is known, not
+  transcript proof.
+- Read/list errors fail closed. Require readable regular JSONL within a 256 KiB head, then bounded extractVerifiedCwdFromJsonl.
+  Duplicate→ambiguous session transcript; known missing/empty/unreadable/unusable→no readable transcript; unknown→not-found/session not
+  found; unverifiable cwd→session cwd unavailable; remote-only cache→remote sessions are not supported.
+- resolveProject(project, deps) requires consistent local allProjects(projectPath, optional remoteAlias), hiddenProjects and
+  hiddenProjectKinds. Main getTriggerProjectSnapshot uses the shared IPC getProjectsSnapshot and rejects projectsError conflicts,
+  effect-free projectsStale rows and hidden-setting changes even after earlier success; never cached fallback. Preserve transient
+  diagnostics (db/live/stale/settings etc.). Conflict IPC envelopes keep only enumerable code/message; non-enumerable reason stays
+  main-side for trigger lookup and preload's strict shape check.
+- resolveProject's inline backoff is [250,500,1000,2000] ms, last capped, under the original action deadline and request max age; never use
+  rejected rows. Final partial wait consumes the remainder without a deadline lookup. Exhaustion→project lookup unavailable and one log
+  with lookup count/last reason. First snapshot may log conflict; retries pass logConflict:false. Lost reconcile logs once per streak and
+  uses a read-only build. Stalled read→session action timed out; consistent unknown project and non-transient/missing-provenance failures
+  refuse immediately.
+- Each waiting action consumes one MAX_INFLIGHT slot; remaining slots run independently, so enough waiting opens can queue other triggers. A waiting resume holds its session FIFO, queuing
+  same-session stop. Backoff checks captured close authority and request identity/age at ≤50 ms inline polling intervals and between
+  retries; checkProjectLookup is not consulted on a consistent first lookup. Close authority stays invalid after rollback. Main discards
+  start's handle, so production never calls close to abort these waits.
+- Replaced/removed input gives trigger changed or was cancelled only in project-lookup waits, separately from post-FIFO age checks.
+  verifyJoined and final main launch validation set retryProjectLookup:false: one lookup, immediate project lookup unavailable on conflict,
+  no backoff or lookup-wait callbacks; final launch conflict logs before an uncertain renderer timeout can obscure it.
+- Check exact normalized local hidden membership before known membership/existence: archive/delete/legacy hidden→project is archived.
+  Kind-only, remote-qualified and group archive entries do not deny known local projects. hiddenProjectScopes {alias:null|string} qualifies
+  entries via shared projectHiddenMatcher with identity target normalizer; another host cannot deny local. Missing scopes retain legacy
+  bare-path matching; supplied scopes must include the current global map. Ignore relative hidden paths before normalization; one matcher
+  covers recorded-cwd selection and admission.
+- Unknown membership→unknown project; missing project/recorded worktree cwd→project directory does not exist; deadline→session action timed
+  out. Cache/snapshot promises share boundedRead's deadline and injectable timers. Never import projects or launch from a parent cwd
+  fallback. Exact known worktree beats collapsed root, including a hidden ancestor; exact hidden recorded cwd refuses before root fallback.
+  Closed resume revalidates exact transcript identity/cwd before spawn, without fresh-start fallback; new uses known project/ordinary
+  defaults. Resolution alone authorizes neither launch nor writes.
+- Each watcher owns createNewSessionLimiter: inline capacity 3, continuous one-token/20000 ms refill capped at 3, reset on restart.
+  Synchronous reserve is atomic in one event loop, null on exhaustion; refund is idempotent for definite pre-spawn failure, retain makes
+  possible-spawn effects nonrefundable. Reserve after schema/project admission, before UUID; exhaustion→new session rate limit exceeded. No
+  timer/refill queue/setting/open-session cap; resume, stop and manual + consume no token. Tests use injected clocks for
+  burst/refill/refund/parallel reservation.
 
 ### Sandbox writer identity
 
-A pinned v1 binding keeps the first complete, unexpired, conversation-authorized
-writer identity (generation, host PTY, writer namespace, host writer PID/start,
-namespace-local PID). A missing or uncertain observation neither pins nor
-clears it. Any later usable observation with another identity revokes the
-binding for good: status reads return `undefined`, writes and stop refuse with
-`session target changed`, and the original identity returning does not restore
-authority. Conversation-ID continuity alone never authorizes another process.
-Stop reads the revocation after each of its status observations, including the
-last one before the backend call. The reader returns no usable writer or
-identity when its final revalidation ends at or after the absolute deadline.
-The `/proc` scan tolerates entries it cannot use: a process that exited during
-the scan (`ENOENT`/`ESRCH`) and a process whose PID namespace link is denied
-(`EACCES`/`EPERM`) do not make it incomplete, because the former no longer
-exists and the latter is read for its status and start only. A denied entry
-whose NSpid and start match a live descriptor candidate (checked for every
-candidate, so a competing writer cannot disappear from the uniqueness check), or
-a denied anchor, still makes the observation uncertain. The absolute deadline is
-rechecked between the descriptor `lstat` and content reads, and between the
-`status`, `stat` and namespace reads of each process; an expired scan starts no
-further read or `/proc` enumeration. `test/trigger-actions-readiness.test.js` drives the
-shipped `scripts/claude-sandbox.sh` and node-pty against the real `/proc`.
+- Pinned v1 retains the first complete, unexpired, conversation-authorized writer identity: generation, host PTY, writer namespace, host
+  writer PID/start and namespace-local PID. Missing/uncertain observations neither pin nor clear it; a different later usable identity
+  revokes permanently. Status then returns undefined, writes/stop refuse session target changed; the original identity returning cannot
+  restore authority. Conversation-ID continuity never authorizes a replacement process. Stop checks revocation after each status read,
+  including the last before backend stop.
+- Final revalidation at/after deadline returns no usable writer/identity. /proc scan ignores exited ENOENT/ESRCH entries; namespace-link
+  EACCES/EPERM alone still allows status/start reads. Denied anchor or denied NSpid/start matching ANY live descriptor candidate makes
+  observation uncertain, preserving competing-writer uniqueness. Recheck deadline between descriptor lstat/content and process
+  status/stat/namespace reads; never begin another read/enumeration after expiry. `test/trigger-actions-readiness.test.js` exercises
+  shipped `scripts/claude-sandbox.sh` and node-pty against real /proc.
 
 ### Open target after waits
 
-`executeOpen` retains the session object, PTY and generation once the target is
-accepted and checks them again, with the map binding and eligibility, after the
-tab lock, the name save and the prompt delivery, immediately before a success is
-published. For an existing tab (reattach) the object, PTY and generation are
-snapshotted when the entry is pinned, before the tab lock; a change by the time
-the lock is held is refused before any renderer dispatch, and the ACK-time and
-final checks compare against the same snapshot. Any other object bound under
-the requested ID refuses the action; a same-object re-key keeps it valid. The watcher-supplied
-staleness check runs right after the session FIFO is acquired, before any target
-work; a refusal refunds an unretained rate token.
+- executeOpen retains accepted session/PTY/generation and rechecks map binding and eligibility after tab lock, name save and prompt
+  delivery before success publication. Reattach snapshots before tab lock and compares that same snapshot before dispatch, at ACK and
+  finalization. Another object under requested ID refuses; same-object re-key remains valid. Post-session-FIFO staleness check precedes
+  target work; refusal refunds only unretained rate tokens.
 
 ### Action cancellation
 
-`createExitAttempts` hands each action a capture (`captureAuthority`) taken
-before its asynchronous work; the capture is invalid for good once any close
-commitment happened after it, even after a rolled-back update makes
-`launchAllowed()` true again. An invalid capture refuses with
-`Switchboard is closing.` at every check, including the guarded prompt/Enter
-writes, keeping the confirmed `created`/`resumed` and partial-delivery evidence.
-Right before publication, open and stop normalize the result against the same
-capture: a result of an action that was cancelled, successful or not, becomes
-the `Switchboard is closing.` refusal, so a late name-save, liveness or lookup
-failure, or a close committed after a successful stop, cannot publish another
-outcome. Established effects (`created`, `resumed`, `stop_requested`, delivery
-evidence) and `uncertain` stay on the result. The normalization runs twice:
-before the result is handed to the publisher, and again by the request
-namespace right after it has awaited the journal and immediately before it sends
-the terminal journal command (`namespace.publish(result, finalize)`), so a
-cancellation that lands while the journal is slow is stored as the refusal. An
-open also rechecks its accepted target (object, map binding, PTY, generation,
-eligibility) at that point: a successful result whose target changed during the
-journal wait is stored as `session target changed`, with the launch and delivery
-evidence kept; cancellation keeps precedence. The action returns the finalized
-result. Once the journal command has been sent the
-result is committed: a later cancellation does not rewrite it, and a result
-already published is never rewritten.
+- createExitAttempts supplies captureAuthority before asynchronous action work. Any later close commitment invalidates that capture
+  permanently, even if rollback restores launchAllowed. Every check, including prompt/Enter guards, refuses Switchboard is closing. with
+  confirmed created/resumed/stop_requested, partial delivery and uncertain evidence intact.
+- Normalize cancellation for successful AND refused open/stop results before publisher handoff and again after awaiting the journal,
+  immediately before sending its terminal command via namespace.publish(result, finalize). Open also rechecks accepted
+  object/map/PTY/generation/eligibility after the journal wait: changed successful targets become session target changed with effects kept;
+  cancellation wins. Return the finalized result. Once the journal command is sent, later cancellation cannot rewrite the committed result;
+  published bytes are immutable.
 
 ### Sandbox control directory
 
-`getTriggersDir()` is exported and resolves the nonempty
-`SWITCHBOARD_TRIGGERS_DIR` override or `~/.switchboard/triggers` to an absolute
-main-process path. The manual sandbox launch path (new/resume/fork) and the
-schedule launcher prepare its `processed/` directory and pass that same path
-as `SWITCHBOARD_SANDBOX_TRIGGERS_DIR`; a relative app override is never resolved
-against a different session cwd. Legacy dispatch and result paths are unchanged.
-
-The wrapper protects the whole control tree and separately resolved `processed`
-target read-only through every visible writable mount alias, pins ancestors,
-and refuses unsafe overlaps, mutable symlinks and missing visible paths with
-status 125 before CLI execution. Final mount-plan rebuilding rechecks protection.
-Requested, lexical and `readlink -m` control-path forms containing LF or CR refuse even when the control directory does not exist yet; NUL-terminated resolution preserves trailing LF for this check.
-A control directory inside the project can launch protected read-only. Unrelated
-newline-containing writable paths remain allowed; unrepresentable overlapping
-mounts refuse. The full final rebuild is retained: rechecking only control
-paths would need to validate cached mount sources and ancestor pins after
-symlink changes as well as newly materialised state mounts.
-Host watcher publication stays writable. Only fresh sandbox launches acquire
-these mounts; existing sessions are not terminated or remounted.
-
-Launch coverage evaluates the shipped complete `open-terminal` registration and
-`runScheduleCommand` with injected spawn ports. Each new/resume/fork case asserts
-its CLI arguments, spawn cwd and control path at `spawnPty`; the schedule case
-checks `cpSpawn`. Wrapper cases use Linux-only skips, including fake-bwrap cases,
-so Windows CI does not pay Git Bash startup and mount-plan costs. Real-bwrap
-coverage reads a sentinel through every view and writes beside pinned ancestors
-before checking denied control writes, ruling out absent or broadly read-only views.
-
-Protection of triggers, results and markers **does not hold when the Podman
-socket is exposed** by `SWITCHBOARD_SANDBOX_PODMAN=1`: that service can mount host
-paths writable in another container. The Podman opt-in and successful launch
-behavior remain unchanged, with no refusal solely for exposing the socket and
-no retry without Sandbox. See [sandbox.md](../../docs/sandbox.md#file-trigger-control-directory).
-
-Result publication uses the synchronous Windows rename retry policy documented
-in [session-cache.md](session-cache.md#atomic-rename-retries-on-windows-900).
-When that rename retry is exhausted, `writeResult` rethrows; the input is
-retained, not deleted, and retried after 250 ms, 1 s, 5 s, then 30 s capped
-(see "Shared result namespace" above).
+- Exported getTriggersDir resolves a nonempty SWITCHBOARD_TRIGGERS_DIR override or DEFAULT_TRIGGERS_DIR (~/.switchboard/triggers) to an
+  absolute main-process path. Manual sandbox new/resume/fork and schedule launch prepare processed/ and pass that exact
+  SWITCHBOARD_SANDBOX_TRIGGERS_DIR; never reinterpret a relative override against a session cwd. Legacy dispatch/result paths stay
+  unchanged.
+- Protect the whole control tree and separately resolved processed target read-only through every visible writable alias, with ancestors
+  pinned. Unsafe overlaps, mutable symlinks or missing visible paths fail with status 125 before CLI execution. Rebuild and recheck the
+  full final mount plan; checking only control paths misses changed mount sources, ancestor pins and newly materialized state mounts. A
+  control directory inside the project can run read-only; host watcher publication stays writable. Only fresh sandbox launches gain mounts;
+  never terminate/remount existing sessions.
+- Reject LF/CR in requested, lexical and readlink -m control forms even before directory creation; NUL-terminated resolution preserves
+  trailing LF for validation. Unrelated newline-bearing writable paths remain allowed, unrepresentable overlapping mounts refuse.
+- Launch fixtures evaluate complete shipped open-terminal and runScheduleCommand with injected spawn edges; assert CLI argv/cwd/control
+  path at spawnPty for new/resume/fork and at cpSpawn for schedule. Wrapper cases, even fake-bwrap cases, keep Linux-only skips. Real-bwrap
+  tests must read sentinels through every view and write beside pinned ancestors before asserting denied control writes, excluding
+  absent/broadly-read-only false positives.
+- UNVERIFIABLE (external Podman service authority): SWITCHBOARD_SANDBOX_PODMAN=1 exposes a service able to mount host paths writable in
+  another container, defeating trigger/result/marker protection. Opt-in launch behavior remains: no refusal solely for the socket and no
+  retry without Sandbox. See [sandbox.md](../../docs/sandbox.md#file-trigger-control-directory).
+- Publication uses [Windows atomic rename retries](session-cache.md#atomic-rename-retries-on-windows-900). Exhausted rename retry
+  propagates from writeResult; retain input and use start.dispatch's inline [250,1000,5000,30000] ms backoff (last capped), as in "Shared
+  result namespace".
 
 ### Escape key trigger
 
-`{ "sessionId": "<id>", "key": "escape" }` sends exactly one `\x1b` byte to
-a live local PTY tab waiting on a dialog: a question, a permission prompt or
-another CLI dialog. It sends no Enter, text, retry or composer cleanup. It
-uses the same session FIFO, pinned delivery, tab mutex, liveness and optional
-`expectedCwd` guard as command delivery; it skips command readiness and composer
-waits. `binding.prepareKey()` awaits the Windows process table refresh within
-the trigger's deadline before checking the fresh writer observation.
-`binding.writeKey()` awaits the same freshness again, then the pinned handle's
-synchronous `check()` re-inspects the writer inside the write, before calling
-the underlying PTY handle. A failed or timed-out refresh refuses with
-`process table not fresh` and writes nothing. Both checks require
-`writer.status === 'waiting'`, ownership `mine` and a writer session id matching
-the pinned effective target id. They use the observed writer rather than
-`getCliStatus`'s fs.watch-fed cache. Each queued trigger obtains its own fresh
-observation. Supported observations without a readable descriptor fail closed
-as `unknown`. Escape triggers are unavailable on macOS, for plain terminals
-and for remote sessions. Unsupported observation and ineligible tabs, including
-attach tabs, return the distinct unsupported-platform-or-tab reason below.
-Neither refusal writes any bytes. The
-descriptor can still change after the final inspection; the check and the CLI
-process are not an atomic operation. Command delivery retains its existing
-ownership and availability behaviour.
-
-Writer observations preserve a single verified writer alongside an `uncertain`
-flag when another descriptor's ancestry is unknown. The pinned binding in
-`trigger-context.js` applies one rule: uncertainty may block an acceptance;
-it must never hide a refusal. A verified foreign writer still refuses commands
-and Escape. A verified target writer with uncertainty keeps ownership `unknown`:
-Escape refuses with `tab writer not proven`, while a command addressed by a direct
-tab ID retains its existing permission to proceed. Historical IDs and descriptor
-fallback still require ownership proof. Without uncertainty, a verified waiting
-target writer receives Escape. Missing writers retain their existing behaviour.
-
-Whether a single ESC written through ConPTY reaches the CLI as an Escape key
-on Windows has not been verified live.
-
-`key` and `command` are mutually exclusive. The only supported key value is
-`"escape"`; `chain` and an explicit `wait` (even `"none"`) are refused with a
-reason. Remote sessions are refused, including those attached in a tab. The
-existing ban on control characters, including `\x1b`, in `command` is unchanged.
-A stray `key` field on a command trigger is deliberately refused instead of
-being ignored, a compatibility change from before key triggers were supported.
-
-Success is `{ ok: true, sessionId, key: "escape", submitted: "no", wrote: true, steps_total: 0 }`:
-`ok` and `wrote` mean the key was written, while `submitted` and `steps_total` describe
-command submission (no command was submitted). No reaction is observed or
-claimed, and no `left_waiting` field is emitted. Refusals have `ok: false`,
-`submitted: "no"`, `wrote: false`, `steps_total: 0`, `sessionId`, `error` and an explicit `reason`.
-The principal reasons are:
-
-- `session not waiting on a dialog (status: <s>)`
-- `tab writer not proven`
-- `escape needs a session whose state can be observed here (unsupported on this platform or tab)`
-- `session not found`
-- `escape is not supported on remote sessions`
-- `key and command are mutually exclusive`
-- `unsupported key: only "escape" is supported`
-- `key does not support chain`
-- `key does not support wait`
-
-Other admission, liveness, target and ownership failures retain the existing
-delivery errors. Tests: `test/trigger-escape-key.test.js`.
+- key:"escape" sends exactly one ESC byte to a live local tab waiting on a question/permission/other dialog: no text, Enter, retry or
+  composer cleanup. Keep session FIFO, pinned delivery, tab mutex, liveness and optional expectedCwd; skip command-readiness/composer
+  waits. prepareKey and writeKey each await fresh Windows process table within deadline; the pinned handle re-inspects synchronously inside
+  write. Refresh failure/timeout→process table not fresh, zero bytes.
+- Each queued Escape needs a fresh observed writer (not fs.watch getCliStatus cache), status waiting, ownership mine and matching effective
+  session ID. Supported observation without readable descriptor is unknown and fails closed. macOS/plain/attach or unsupported observations
+  get the distinct unsupported-platform-or-tab reason; remote, including attached remote, is refused. Final inspection and CLI process are
+  not atomic; ordinary command ownership/availability remain unchanged.
+- Uncertain ancestry may block acceptance but must never hide refusal: preserve a verified writer alongside uncertain. Verified foreign
+  writer refuses commands/Escape. Target writer with uncertainty stays unknown: Escape→tab writer not proven, while direct-ID command
+  retains availability fallback; historical/descriptor aliases require proof. Certain waiting target accepts Escape; missing-writer
+  behavior stays unchanged.
+- UNVERIFIABLE (external ConPTY/CLI): one written ESC byte is not live proof that Windows CLI received an Escape key.
+- key and command are mutually exclusive; only escape is supported. Refuse chain and explicit wait (even none); never ignore a stray key on
+  a command. Keep the command control-character ban, including ESC.
+- Success: {ok:true,sessionId,key:"escape",submitted:"no",wrote:true,steps_total:0}; key write is not command submission or observed CLI
+  reaction. Never emit left_waiting. Refusal: ok:false/submitted:no/wrote:false/steps_total:0/sessionId/error/reason. Keep existing
+  admission/liveness/target/ownership errors.
+- Principal reasons: session not waiting on a dialog (status: `<s>`); tab writer not proven; escape needs a session whose state can be
+  observed here (unsupported on this platform or tab); session not found; escape is not supported on remote sessions; key and command are
+  mutually exclusive; unsupported key: only "escape" is supported; key does not support chain; key does not support wait. Tests:
+  `test/trigger-escape-key.test.js`.
 
 ### `start(ctx)` → `{ close() }`
 
-Starts the watcher.  Call once at app boot.
-
-I3: main wraps watcher startup in try/catch so a boot failure cannot abort
-`app.whenReady` and silently lose the auto-updater or other startup work.
-The watcher failure is logged locally; the bounded deletion-holds continuation
-also catches startup errors. Updater initialization stays outside that continuation.
-
-```js
-// main.js
-require('./src/main/triggers/trigger-watcher').start(createTriggerContext({
-  activeSessions, log, getCliStatus, projectsDir: PROJECTS_DIR,
-  getLiveDescriptor, resolveSessionId, get remote() { /* remoteTriggers gate */ },
-}));
-
-// trigger-context.js builds the ctx:
-{
-  log,                                   // electron-log compatible
-  resolveSessionId(id),                  // re-key resolution, lowercased
-  getPtyForSession(sessionId),           // → { session, generation, ptyProcess, cwd, keyKind, handle } | null
-  isSessionBusy(sessionId, binding),     // → boolean
-  getComposerState(sessionId),           // → { pending, lastInputAt } | null
-  lookupDeliveryFallback(id, deadline),  // descriptor → local tab, or { background } / { ambiguous }
-  pinDelivery(requestedId, entry, chain),// → { binding, ctx, handle } — see "Re-keyed sessions"
-  isPtyAlive(ptyProcess),                // optional; only present when supplied
-  getLiveDescriptor(sessionId),          // optional
-  remote,                                // optional getter; see "Remote socket targets"
-  getTranscriptTurn, forgetTranscriptTurn, // when projectsDir is given
-  getCliStatus(sessionId, binding),      // when getCliStatus is given
-}
-```
-
-`getPtyForSession` returns `null` when the session is unknown or has already exited.
-When no PTY or remote socket target is found, optional `ctx.getLiveDescriptor`
-calls `cliSessionState.findLiveProcess` through `trigger-context.js` and main's
-wiring. This on-demand descriptor reader checks the live pid and, when
-available, its process start time without requiring a seeded watcher or an
-open Agents view. A descriptor with `kind: "bg"` produces
-`{ ok: false, submitted: "no", error: "background session, not attached here", jobId, sessionId }`.
-The exact error string is matched by the harness. Unknown, dead and non-bg
-targets retain `session not found`; the existing remote path keeps precedence.
-
-An attach tab is an `activeSessions` entry keyed by the bg session id with
-`isAttach: true` and `attachJobId`. It follows the ordinary local PTY path:
-composer checks, the bg descriptor through `getCliStatus`, and the bg transcript
-through `getTranscriptTurn` for compaction evidence. No headless attach is
-attempted. `test/trigger-background.test.js` exercises the real watcher,
-context and descriptor reader with disposable files and an in-memory attach
-PTY, including a compact chain that holds its next step for descriptor idle.
-
-`isSessionBusy` reads `session._cliBusy` — the same flag that tracks OSC 0 title-change spinner chars.
-`getComposerState` reads `session.composerState`, the running model of what the
-user typed and has not submitted (`src/main/terminals/composer-state.js`, fed from
-`src/main/terminals/terminal-input.js`, called from `ipcMain.on('terminal-input')`).  It returns
-`null` for an unknown or exited session, and **a `null` — or an absent `getComposerState` — means busy, never
-free**.
+- Call start(ctx) once at app.whenReady boot. Main wraps start(createTriggerContext(...)) in local try/catch inside the bounded
+  deletion-holds continuation after startScheduler; failures log locally, and the continuation has its own catch. Updater initialization
+  stays outside, so watcher failure cannot abort unrelated startup work. Main discards the returned close handle.
+- trigger-context.js createTriggerContext ports: log; lowercase resolveSessionId;
+  getPtyForSession→{session,generation,ptyProcess,cwd,keyKind,handle}|null (or ambiguous); isSessionBusy(sessionId,binding);
+  getComposerState→{pending,lastInputAt}|null; lookupDeliveryFallback(id,deadline)→entry/background/ambiguous;
+  pinDelivery(requestedId,entry,chain)→{binding,ctx,handle}. Optional isPtyAlive exists only when supplied; remote is a getter;
+  getLiveDescriptor is optional; projectsDir enables getTranscriptTurn/forgetTranscriptTurn, and supplied getCliStatus enables its scoped
+  accessor.
+- Unknown/exited sessions return no PTY. After local/remote misses production uses lookupDeliveryFallback and findDeliveryTab's on-demand
+  descriptor proof; optional getLiveDescriptor (main wires findLiveProcess, checking live PID/available start) is called only when
+  lookupDeliveryFallback is absent. Neither needs seeded watcher/Agents UI. A background miss returns exact error background session, not
+  attached here with ok:false/submitted:no/jobId/sessionId; the harness matches it. Dead/unknown/non-bg misses stay session not found;
+  remote snapshot retains precedence.
+- Attach tabs are activeSessions entries under bg session ID with isAttach:true/attachJobId. Legacy delivery uses ordinary local
+  PTY/composer gates, bg getCliStatus and transcript compaction evidence; never attempt headless attach. `test/trigger-background.test.js`
+  drives real watcher/context/descriptor reader with disposable files and in-memory attach PTY, including a compact chain held until
+  descriptor idle.
+- isSessionBusy reads session._cliBusy (OSC 0 spinner state). getComposerState reads session.composerState from
+  src/main/terminals/composer-state.js, fed by src/main/terminals/terminal-input.js handleTerminalInput via main's terminal-input IPC.
+  Unknown/exited/missing state returns null; null OR absent getComposerState means busy, never free.
 
 ### Re-keyed sessions
 
-A proven `continued-in` conversation is reached through the tab's re-key to its new id, with no continuation lookup fallback.
-
-A fork or clear-family command can re-key the same active session object. That
-mapping locates a tab; it is not permission to write to its new conversation.
-The requested id remains verbatim in results, and the effective id starts as
-its lowercase form. An old id reaches the tab only along proven `continued-in`
-records and its verified closest interactive writer. After a user's `/clear`,
-`/new`, `/reset` or fork, an observable unrelated writer refuses the trigger
-with zero bytes, including before UI re-keying. An unreadable writer keeps the
-ADR's availability fallback for direct keys; a historical alias must prove
-ownership before text. A reopened live direct id takes lookup precedence.
-
-Delivery traverses `continued-in` with the existing depth/node limits, retaining
-intermediate reachable ids. The optional reachability output separately marks
-`incomplete` when a branch is missing or unresolved. A verified reachable writer
-remains `mine` beside a missing branch; an unreachable writer stays `unknown`
-until the traversal is complete. Cycles, malformed records and index waits
-remain unresolved. Restore's terminal-candidate and `unresolved` policy is unchanged.
-
-Admission skips the background-job traversal when the observed tab writer already
-names the requested id and the same descriptor snapshot has no `kind: "bg"`
-descriptor. Process identity does not prove descriptor content is current: a
-writer still naming R must not hide R's continuation into an unattached bg job.
-Other delivery traversals scan transcript nodes in 1 MiB
-chunks, under a total 512 MiB transcript-size cap and the existing 32-edge/128-node
-limits. A cap overflow or read failure leaves ownership unknown; chunk boundaries
-alone do not. The last serialized index, including an unfinished line, is shared
-by all bindings of a watcher per path, with at most 128 entries and 32 MiB of
-serialized strings (UTF-8 byte lengths). Oldest retained entries are evicted
-until both limits hold. The parsed index omits `pending`; the scanner derives
-that partial line from the serialized index on append. Unchanged size,
-mtime and file identity reuse the index without reading. Append resumes from the
-indexed byte offset after checking file identity and matching the first and last
-64 indexed bytes; only appended data and these validation bytes are read. A
-truncate, replacement, different head/tail or same-size mtime change rescans from
-byte zero. These boundary checks cannot detect arbitrary edits in the middle
-of a file that also grows while retaining its indexed head and tail.
-The continuation cache uses BigInt device/inode/birth-time identity and nanosecond
-mtime before and after scanning (#652), for the NTFS rationale in
-[session-state.md](session-state.md) (#648).
-
-Descriptor-less CLI ancestors are recognized by the native Claude executable
-name or Node's first non-option script argument. The script may name the scoped
-`@anthropic-ai/claude-code/cli.js` directly or resolve to it through `readRealpath`
-(default `fs.realpathSync`), including Linux npm/nvm bin symlinks. A failed
-realpath is not evidence of a CLI; later launcher arguments do not qualify.
-
-Delivery pins the session object, `session.generation`, PTY object and available
-process-start identity. Busy/composer reads stay on that object; descriptor and
-transcript reads follow its effective identity. Re-keying does not change its
-lock. A new direct-key target or invalid generation refuses the pinned delivery
-instead of redirecting it. Transcript readers forget old cursors when the
-effective identity changes or the chain resets.
-
-Every delivery first joins the mandatory normalized-id FIFO, including the
-existing historical-id equivalence group, then a mutex keyed by the pinned tab.
-The FIFO wait remains outside `timeout_ms`; descriptor lookup, tab mutex and
-pre-text ownership waits consume the remaining command/chain budget. Different
-tabs progress independently. The mutex remains held through verification and
-result production, and canceled waiters cannot erase a still-held queue.
-The tab mutex is shared through `src/main/terminals/tab-input-lock.js` with the Send
-to background action. That action refuses while automation owns the tab;
-new triggers wait behind a pending handoff and revalidate their pinned binding
-after acquiring it. See bg-agents.md, "Send to background".
-Ordinary single-command verification retains its existing verification windows;
-compact and chained steps retain their existing deadlines.
-
-Lookup, pinning, admission and tab-lock waits consume that deadline budget but
-are excluded from published `waited_ms` and `total_waited_ms`. These fields
-retain the documented idle, composer, readiness, verification and turn waits:
-the chain total equals its initial idle wait plus its step waits, with the
-existing exception for a partial wait before an unrecorded step. They are not
-wall-clock delivery durations.
-
-The deadline is checked only before text. Once text is written, the initial
-and recovery Enter still check binding, liveness and ownership, even after the
-step deadline passes. This prevents leaving valid text stranded solely because
-the inter-keystroke delay crossed the deadline.
-
-On a local miss, the existing remote snapshot (including its failure or
-ambiguity) wins. Only then can a unique, identity-verified closest interactive
-descriptor locate an eligible local Claude tab without re-keying the UI.
-Background jobs still fail immediately with their job id. macOS and namespace-only
-sandbox aliases fail lookup immediately; no-hint, stale, external and ambiguous
-candidates do not authorize writes. A plausible cold/torn hint gets at most one
-shared process-table refresh/recheck within the remaining budget. Historical
-aliases already pin a tab and follow the separate alias ownership policy.
-
-Ownership checking applies exactly to `!isPlainTerminal && host == null &&
-!isAttach`. Other tabs retain normal gates, serialization and T/G/liveness
-checks. Each trigger text, Enter and recovery Enter rereads ownership. Direct
-unknown never awaits a process refresh. Alias unknown may wait before text;
-both Enter guards are synchronous and refuse unknown without waiting or
-replaying text. Nested headless/background writers cannot authorize a tab;
-interactive descendants cannot override the closest writer. Stale identities
-are discarded, and torn or unresolved ancestor roles remain unknown.
-
-Descriptor-less ancestors are also checked for a CLI process: Linux reads
-`/proc/<pid>/cmdline`; Windows retains `CommandLine` in its shared process
-table. A native `claude` executable or Node's Claude CLI script marks an
-intervening writer regardless of descriptor `kind`. An unreadable process
-command keeps the verdict unknown. Thus a nested interactive descriptor cannot
-become the tab writer when its parent CLI descriptor is absent. Background-job
-misses also match `bridgeSessionId`, without treating it as local ownership.
-
-A chain's own guarded clear-family text plus Enter authorizes only that chain
-on the same T/G, even without a re-key or readable successor descriptor. A lagging
-pre-reset id does not bind a successor. The first verified different id from
-the anchored writer generation binds the new effective id; subsequent unrelated
-moves refuse. `/resume X`, quoted `/clear` and uppercase variants do not grant
-reset authorization. A separately queued trigger receives none of it. Completed
-reset steps never send recovery Enter into an observed successor, and old
-compaction evidence never confirms a compact after reset.
-
-Expected refusals are ordinary results. Before any bytes, `not sent` is safe to
-retry. After text, refusal reports `step not confirmed`, `text_written` and
-`enter_written`; `written` still means a complete text-plus-Enter pair. Text-only
-residue is left in the composer without cleanup, so `submitted: "no"` alone is
-not permission to resend. See ADR 0003 for the process-observation limits.
-`test/trigger-clear-chain.test.js` runs `[/clear, reply]` through the shipped
-watcher, with the re-key done by `session-transitions.js` while step 0 is
-verified; without the resolution that chain ends with "session exited during
-wait" at step 0.
+- Proven continued-in follows the tab's re-key, without continuation lookup fallback. Fork/clear re-key maps locate a tab but do not
+  authorize a new conversation. Preserve verbatim requested ID in legacy results; effective ID begins lowercase. Old IDs require proven
+  continued-in and the verified closest interactive writer. Observable unrelated /clear, /new, /reset or fork writers refuse before bytes,
+  even before UI re-key. Direct unreadable writer retains ADR 0003 availability fallback; historical alias must prove ownership; reopened
+  direct live ID wins lookup.
+- Traverse continued-in with maxDepth=32/maxNodes=128 and retain intermediate reachable IDs. Missing/unresolved branches mark incomplete
+  separately: verified reachable writer can remain mine beside a missing branch; unreachable stays unknown until complete. Cycles,
+  malformed records and index waits stay unresolved; restore terminal-candidate/unresolved policy is unchanged.
+- Skip background-job traversal only if the observed writer names the requested ID AND that descriptor snapshot has no kind:bg. Identity
+  alone cannot hide a continuation into an unattached bg job. Other traversals use 1 MiB chunks, a total 512 MiB transcript-size cap and
+  32-edge/128-node limits; cap/read failure leaves ownership unknown, chunk boundaries alone do not.
+- Share the last serialized index (including unfinished line) per path across watcher bindings: ≤128 entries and ≤32 MiB serialized UTF-8
+  bytes, evict oldest until both hold. Parsed indexes omit pending; append scanner derives it from serialization. Unchanged
+  size/mtime/identity reuses without reads. Append checks identity plus first/last 64 indexed bytes, then reads validation bytes and
+  appended data from indexed offset. Truncation/replacement/head-tail mismatch/same-size mtime change rescans from zero. Middle edits plus
+  growth preserving samples can evade detection. Use BigInt dev/ino/birth-time and nanosecond mtime before/after scan.
+- Descriptor-less CLI ancestors qualify by native Claude executable or Node's first non-option script: scoped
+  @anthropic-ai/claude-code/cli.js directly or via readRealpath (default fs.realpathSync, including npm/nvm symlinks). Failed realpath and
+  later launcher args are not CLI proof. Pin session/generation/PTY/available start; busy/composer stay on the object,
+  descriptor/transcript follow effective ID. Re-key keeps the lock; new direct target/invalid generation refuses instead of redirects.
+  Forget transcript cursors on effective-ID change or chain reset.
+- Legacy delivery joins normalized-ID FIFO (including historical equivalence), then pinned-tab mutex. FIFO wait is outside timeout_ms;
+  descriptor lookup/tab lock/pre-text ownership waits consume the remaining budget. Different tabs progress independently; hold mutex
+  through verification/result production. Canceled waiters cannot erase a held queue. Share src/main/terminals/tab-input-lock.js with Send
+  to background: it refuses an automation-owned tab; triggers wait behind pending handoff and revalidate after acquisition. Ordinary single
+  verification keeps its windows; compact/chains keep deadlines.
+- Lookup/pinning/admission/tab-lock waits consume deadlines but are excluded from waited_ms/total_waited_ms: these attribute
+  idle/composer/readiness/verification/turn waits, not wall time. Chain total is initial idle + step waits, with partial wait before an
+  unrecorded step excepted. Legacy deadline gates text only; initial/recovery Enter still checks binding/liveness/ownership after deadline,
+  preventing text stranded solely by inter-key delay. V1 checks its deadline on every write.
+- On local miss, remote snapshot (including failure/ambiguity) wins; otherwise unique identity-verified closest interactive descriptor may
+  locate an eligible local Claude tab without UI re-key. Background jobs fail with job ID. Legacy macOS/namespace-only aliases fail
+  immediately; absent/stale/external/ambiguous hints authorize nothing. Plausible cold/torn hint gets at most one shared process-table
+  refresh/recheck within budget; historical aliases pin a tab and use separate ownership policy. V1 sandbox fallback uses its
+  namespace-aware reader.
+- Ownership applies exactly to !isPlainTerminal && host == null && !isAttach; others keep normal
+  gates/serialization/target-generation/liveness checks. Every text/Enter/recovery Enter rereads ownership. Direct unknown does not wait
+  for refresh; alias unknown may wait before text, but Enter checks are synchronous, refusing unknown without wait/text replay.
+  Headless/bg/nested descendants cannot authorize over the closest writer; stale identities are discarded, torn/unresolved ancestry stays
+  unknown.
+- Descriptor-less ancestry uses Linux /proc/<pid>/cmdline or Windows shared-table CommandLine. Native claude or Node's CLI script blocks a
+  nested writer regardless of descriptor kind; unreadable command stays unknown. Background misses also match bridgeSessionId, never as
+  local-ownership proof.
+- A chain's own guarded clear-family text+Enter authorizes only that chain on the same tab/generation without needing UI re-key or
+  successor descriptor. Lagging pre-reset ID does not bind successor; first verified different ID from anchored writer generation binds it,
+  later unrelated moves refuse. /resume X, quoted /clear and uppercase forms grant no reset authority; separately queued triggers inherit
+  none. Completed resets suppress recovery Enter into observed successors; old compaction evidence cannot confirm a post-reset compact.
+- Expected refusals are ordinary results: before bytes, not sent permits retry; after text, step not confirmed retains
+  text_written/enter_written, with written meaning the complete pair. Never clean up text-only residue or treat submitted:no alone as
+  resend permission. ADR 0003 states observation limits. `test/trigger-clear-chain.test.js` runs [/clear,reply] through the watcher and
+  session-transitions.js re-key while verifying step 0; it must reach the successor rather than session exited during wait.
 
 ### Session handle (2026-09-08, issue #220)
 
-`trigger-watcher.js` never touches `session.pty` or a raw pid.  It writes and
-probes liveness through a `handle` — `{ write(data), isAlive() }` — that
-`getPtyForSession` attaches to the returned entry:
-
-- `activeSessions` entries now carry `host` (`null` for a local `node-pty`
-  session; a non-null hostname would mark a session whose process lives
-  elsewhere) and `kind` (`'local-pty'` for a local session, `'remote-attach'`
-  for a tmux attach, which `main.js` reads; the trigger watcher does not).
-- `trigger-context.js`'s `createLocalSessionHandle(ptyProcess)` builds the
-  local handle: `write` calls `ptyProcess.write`, `isAlive` is the same
-  signal-0 probe (`process.kill(pid, 0)`, `EPERM` counts as alive) that used
-  to live inline in `trigger-watcher.js` as `defaultIsPtyAlive`. `getPtyForSession`
-  uses it whenever `session.host == null`; a non-null host takes
-  `session.handle` from the tmux-attach entry. Unattached remote targets use
-  the separate socket branch described below and do not construct a handle.
-- `trigger-watcher.js` deduces the same local handle itself
-  (`resolveHandle(entry)`, wrapping `entry.ptyProcess`) whenever a ctx doesn't
-  supply `entry.handle` — this keeps every ctx implementation that predates
-  this change (all of `test/trigger-watcher.test.js`'s hand-built ctx objects)
-  working unmodified, since they still only shape `{ ptyProcess, cwd }`.
-- `ctx.isPtyAlive`, when supplied, still overrides the handle's own
-  `isAlive()` entirely (same as it overrode `defaultIsPtyAlive` before) —
-  tests use this to simulate death without a real dying process.
-
-Was a seam only: as of issue #221, `main.js`'s tmux-attach branch is the
-first production caller to set a non-null `host` and a real `session.handle`
-— see `.ai/contexts/session-cache.md`, "Remote hosts — tmux attach".
+- trigger-watcher.js delivery writes/probes through handle:{write,isAlive}, never session.pty/raw PID. Entries carry host:null and
+  kind:local-pty locally; tmux attach sets nonnull host, kind:remote-attach and session.handle (main reads kind, watcher does not).
+  createLocalSessionHandle wraps ptyProcess.write and signal-0 process.kill(pid,0), treating EPERM as alive. Local host==null uses that
+  handle; remote attach uses its own; unattached remote sockets construct none.
+- resolveHandle(entry) wraps entry.ptyProcess when entry.handle is absent, preserving hand-built {ptyProcess,cwd} contexts in
+  `test/trigger-watcher.test.js`. Supplied ctx.isPtyAlive overrides handle.isAlive entirely, allowing death simulation without killing a
+  process. See session-cache.md, "Remote hosts — tmux attach".
 
 ### Remote socket targets (issue #437)
 
-Live local and tmux-attached entries retain precedence over `ctx.remote`, so
-terminal input still respects the composer. An exited pane returns no entry
-and may resolve to a remote socket. The optional context dependency is a
-getter: the global `remoteTriggers` setting defaults to false in
-`SETTING_DEFAULTS` (`public/setting-defaults.js`), and is read at trigger time rather than startup, from
-`db.js`'s cached settings (an edit made outside the app is not seen until restart). There is
-no UI. Remote reach is opt-in because a writer with access to the triggers
-directory may otherwise gain access to unattached sessions; the sandbox bind
-policy is owned separately.
-
-`findSessionAliases` filters the cached descriptors using the enabled-host
-predicate on every lookup. Each poll obtains a fresh remote dependency from
-the getter, reads the global settings once and builds one enabled-alias set.
-The context passes the predicate over that set to the indexer without reading
-the settings a second time or once per alias. Disabled hosts can remain in
-the cache, so a pull's
-listing alone is insufficient authorization. No aliases means not found;
-multiple aliases means a refusal naming them all. Neither alias nor descriptor,
-pid or socket path comes from a trigger field. The shared adapter validates
-the main-side path, refuses Windows pipes without reading key files, probes
-the pid and puts the session id in the NDJSON line. Prompt text is stdin only;
-these modules add no process-spawn site.
-
-Remote targets support a single command, `none`/`idle`, `timeout_ms` and
-`expectedCwd`. The cwd guard uses `path.posix.normalize`, is case-sensitive
-on all platforms, strips a trailing slash except at root, and refuses a missing
-cwd. Chains are refused because a complete turn can occur between pulls and
-no inter-step readiness proof is available. The session lock already acquired
-by the watcher is held for the entire idle wait and adapter call.
-
-Idle polling uses `pollLoop` and its unref'd timers. It never refreshes a host.
-The indexer stores its descriptor list before recording completed-pull `at`;
-therefore `at >= start` alone can describe a pre-start fetch. Remember the first
-post-start `at`, and accept status only from a later, strictly larger one.
-The second pull started after the first completed. It proves a fetch after
-the wait began, with a read up to a refresh cycle plus latency and one poll
-old; it does not prove idle now. It costs about two cycles, up to ten minutes
-at the default interval before latency; the 600000 ms cap can still expire.
-No settle window compares the host clock with local time. A change of resolved
-host during the wait is refused; pulls from different hosts cannot establish
-freshness for one target.
-
-Fresh idle permits the send; busy, waiting and shell keep waiting with distinct
-deadline reasons. Unknown or absent fresh status refuses immediately. Fewer
-than two post-start pulls gives `REASON_REMOTE_NO_FRESH_PULL`; shell uses
-`REASON_REMOTE_SHELL`. Missing descriptors or a disabled host end the wait as
-`session exited during wait`. Attachment is checked on each poll and immediately
-before writing, so a user who attaches during the wait prevents a socket send.
-`none` bounds descriptor age to twice `normalizeRefreshMs(remoteRefreshMs)`;
-null `at` or an older pull refuses with the last backoff error. A newly started
-id is not found until a pull lists it.
-
-The queue channel does not type into a composer: no politeness wait, dialog
-hold, Enter retry, busy edge, transcript fallback or post-send confirmation.
-Success records `channel: socket`, host and the pre-write descriptor's status,
-host `statusUpdatedAt` and local pull time, with absent status fields explicitly
-null. Submission is assumed only, with zero retries and no confirmed field.
-The adapter's definite failures map to not sent, a dead target maps to target
-process not running, and `maybeWritten` maps to send unconfirmed with written
-unknown. Callers must not treat an ambiguous write as a safe retry.
-
-One adapter is shared by Send and triggers. It reserves the existing dedupe key
-and a token from an alias/session bucket of 30 at 0.5 tokens/s before spawning.
-Definite failures refund tokens; timeouts and unknown exits retain them. A
-timeout retains dedupe; other non-zero exits preserve the earlier release
-behavior. Pruning also removes buckets whose elapsed refill makes them full
-and which have no pending send. Depleted buckets retain their rate history;
-pending sends retain the bucket referenced by their refund callback.
-The remote command check first refuses any command containing a Unicode
-format character (\p{Cf}), a default-ignorable code point
-(\p{Default_Ignorable_Code_Point}), U+2800 (braille blank), a variation selector
-(U+FE00–U+FE0F or U+E0100–U+E01EF), U+034F (combining grapheme joiner), or a
-tag-block character (U+E0000–U+E007F), anywhere in the string. This covers Hangul
-fillers, U+17B4/U+17B5, U+180B–U+180F and U+2065 too. `REASON_REMOTE_FORMAT` is
-`the command contains an invisible format character or blank that cannot be sent to a remote session; nothing was written`,
-with `error: not sent` and `submitted: no`, before prefix
-handling or idle waiting. The whole command is refused rather than stripped.
-This includes ZWJ (U+200D), so remote prompts containing joined emoji such as
-👩‍💻 are refused, as are emoji with variation selectors such as hearts,
-soft hyphens and right-to-left marks; plain emoji without these characters still
-pass. Local PTY and live tmux-attached delivery are unchanged. Whether the CLI strips
-these characters before parsing socket input remains UNVERIFIED; this guard
-does not depend on that behavior.
-
-For remaining commands, leading and trailing whitespace is trimmed for the
-prefix check without changing plain prompt text. A case-sensitive fixed
-allow-list accepts only `/compact` and `/clear`, sent from the constants,
-without arguments. First-non-whitespace `!` and `#` are refused before waiting,
-with `REASON_REMOTE_BASH` and `REASON_REMOTE_MEMORY`; unsupported `/` retains
-`REASON_REMOTE_SLASH`. Their fullwidth counterparts U+FF01, U+FF03 and U+FF0F
-use the same respective refusal reasons because NFKC folds them to the ASCII
-prefixes. The prompt itself is not normalized. `／compact` and `／clear` are
-refused because they are not exact allow-list constants.
-All four refusal strings are documented in
-`docs/automation.md`, "Remote trigger targets". Mid-prompt `!`/`#` remain
-text, as do their fullwidth counterparts. Their effect over the socket is
-UNVERIFIED, as is queuing during a permission dialog. L1-L7 require a real host
-and isolated running instance.
-
-Tests exercise the real file watcher with a fake descriptor source and the
-real context/indexer for host enablement. Polling tests keep a ref'd interval
-in `finally`-protected test scope for Node 20/22; production timers stay unref'd.
-U4 and U20 are guard-only tests.
+- Live local/tmux-attached entries precede ctx.remote and preserve composer gates; exited panes may resolve to sockets. Optional remote
+  getter reads global remoteTriggers at trigger time, default false in public/setting-defaults.js SETTING_DEFAULTS, from db.js cached
+  settings (external edits require restart); no UI. This opt-in controls trigger-directory writers' reach to unattached sessions; sandbox
+  bind policy remains separate.
+- Each poll gets a fresh remote dependency and one settings-derived enabled-alias set; pass its predicate to findSessionAliases without
+  per-alias/second settings reads. Disabled descriptors may remain cached: listing alone is not authorization. Zero aliases→not found;
+  multiple→refusal naming all. Never accept alias/descriptor/PID/socket path from trigger fields. Shared adapter validates main-side socket
+  path, refuses Windows pipes without key-file reads, probes PID and includes session ID in NDJSON; prompt uses stdin only, with no new
+  spawn site in trigger modules.
+- Socket targets support one command, wait:none/idle, timeout_ms and expectedCwd. Normalize remote cwd with path.posix.normalize,
+  case-sensitive on every platform, stripping trailing slash except root; missing cwd refuses. Refuse chains because pulls cannot prove
+  inter-step readiness. Keep session lock through idle wait and adapter send.
+- Idle polling uses pollLoop/unref'd timers and never refreshes a host. Descriptor lists precede completed-pull at: remember first at≥wait
+  start, accept only a later strictly larger at from the SAME host. That second fetch started after first completion, proving post-start
+  fetch rather than idle-now. Freshness can lag one refresh cycle + latency + one IDLE_POLL_INTERVAL; obtaining two pulls costs roughly two
+  refresh cycles plus latency and can exhaust MAX_TRIGGER_TIMEOUT. No host/local-clock settle comparison; host changes refuse.
+- Fresh idle permits send; busy/waiting/shell wait with distinct deadline reasons. Unknown/absent fresh status refuses immediately; fewer
+  than two post-start pulls→REASON_REMOTE_NO_FRESH_PULL, shell→REASON_REMOTE_SHELL. Missing/disabled target→session exited during wait.
+  Recheck attachment on every poll and just before send. For none, age budget is 2 * normalizeRefreshMs(remoteRefreshMs); null/older at
+  refuses with last refresh error. Newly started IDs remain absent until listed.
+- Socket queues bypass composer politeness/dialog hold, Enter retry, busy-edge/transcript verification and post-send confirmation. Success
+  carries channel:"socket", host, pre-write descriptor status/status_updated_at/pulled_at with absent status fields null,
+  submitted:"assumed", submit_retries:0. Ordinary commands omit submit_confirmed; /compact explicitly adds submit_confirmed:false and
+  compaction_observed:false. Definite failures→not sent, dead PID→target process not running, maybeWritten→send
+  unconfirmed/written:"unknown"; ambiguous writes are never safe automatic retries.
+- Send and triggers share one adapter: reserve dedupe key and alias/session token before runner invocation (DEDUPE_WINDOW_MS,
+  RATE_CAPACITY, RATE_REFILL_PER_MS, DEFAULT_SEND_TIMEOUT_MS). Definite failures refund; timeout/unknown exits retain tokens. Timeout
+  retains dedupe, other nonzero exits release it. Prune only fully refilled buckets without pending sends; depleted history and pending
+  refund-callback buckets survive.
+- REMOTE_FORMAT_RE refuses the WHOLE command before prefix/idle handling for Unicode Cf, Default_Ignorable_Code_Point, U+2800, U+034F,
+  U+FE00–FE0F/U+E0100–E01EF or U+E0000–E007F anywhere, including Hangul fillers, U+17B4/B5, U+180B–180F/U+2065. REASON_REMOTE_FORMAT is
+  "the command contains an invisible format character or blank that cannot be sent to a remote session; nothing was written", with
+  error:not sent/submitted:no. Never strip these characters; ZWJ emoji, variation-selector hearts, soft hyphens and RTL marks refuse, plain
+  emoji passes. Local/live-tmux delivery stays unchanged.
+- UNVERIFIABLE (external CLI): whether socket parsing strips these characters; the format guard does not depend on it.
+- Trim only for prefix checking, preserving plain prompt text. Case-sensitive REMOTE_SLASH_COMMANDS permits exact /compact and /clear only,
+  no arguments, sent from constants. First non-whitespace !/# refuse before waiting with REASON_REMOTE_BASH/REASON_REMOTE_MEMORY; other
+  slash commands use REASON_REMOTE_SLASH. Fullwidth U+FF01/FF03/FF0F get the corresponding refusal (NFKC-equivalent prefixes), without
+  normalizing prompts; fullwidth compact/clear never matches exact allow-list. Keep all four reasons as documented in docs/automation.md,
+  "Remote trigger targets". Mid-prompt !/# and fullwidth equivalents remain text.
+- UNVERIFIABLE (external CLI): mid-prompt !/# socket effects and queuing during a permission dialog. L1–L7 require a real host and isolated
+  running instance.
+- Tests use the real file watcher with fake descriptors and the real context/indexer for host enablement. Polling fixtures must keep a
+  ref'd interval in finally-protected scope on Node 20/22 while production timers remain unref'd; U4/U20 prove guards only. See
+  `test/trigger-remote.test.js`.
 
 ## The submission contract
 
