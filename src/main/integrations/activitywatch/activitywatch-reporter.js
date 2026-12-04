@@ -218,4 +218,12 @@ function createActivityWatchReporter(deps) {
   };
 }
 
-module.exports = { createActivityWatchReporter, KEEPALIVE_MS, PULSETIME_SECONDS, CHECKPOINT_MS, IDLE_SECONDS };
+// see .ai/contexts/activitywatch.md ("The IPC surface")
+async function setReportingEnabled({ reporter, save, log }, enabled) {
+  const on = !!enabled;
+  await save(on);
+  reporter.setEnabled(on);
+  log.info(`[activitywatch] reporting ${on ? 'enabled' : 'disabled'} from the UI`);
+}
+
+module.exports = { createActivityWatchReporter, setReportingEnabled, KEEPALIVE_MS, PULSETIME_SECONDS, CHECKPOINT_MS };

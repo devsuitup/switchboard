@@ -1,3 +1,14 @@
+---
+covers:
+  - "public/process-exit.js"
+  - "public/terminal-context-menu.js"
+  - "public/terminal-manager.js"
+  - "public/terminal-path-links.js"
+  - "public/terminal-themes.js"
+  - "src/main/terminals/output-buffer.js"
+  - "src/main/terminals/terminal-resize.js"
+---
+
 # Terminal
 
 Each session runs in an xterm.js terminal attached to the session's PTY. How a

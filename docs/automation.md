@@ -1,3 +1,10 @@
+---
+covers:
+  - "src/main/schedules/*.js"
+  - "src/main/terminals/composer-state.js"
+  - "src/main/triggers/*.js"
+---
+
 # Automation
 
 Schedules run recurring headless Claude tasks, or, if you opt in,
@@ -357,7 +364,9 @@ Resume an exact local session ID, optionally delivering one prompt:
 ```
 
 Omit `prompt` to open alone. An already-open session is ensured open without
-spawning another CLI. In a session the trigger has just started, the prompt is
+spawning another CLI. When opening a closed Claude session, Switchboard passes
+its valid saved name to Claude Code as `--name`; sessions without one resume
+without that argument. In a session the trigger has just started, the prompt is
 typed only once Claude Code has finished starting and reads keystrokes (it
 turns bracketed paste on then) and its descriptor has read `idle` for a
 moment; keys typed earlier land in the composer without being submitted. If

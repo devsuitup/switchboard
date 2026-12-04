@@ -1,3 +1,9 @@
+---
+covers:
+  - "scripts/module-paths.js"
+  - "scripts/move-modules.js"
+---
+
 # Module-move tooling
 
 `scripts/move-modules.js` plans reference rewrites using `scripts/module-paths.js`.
@@ -28,9 +34,14 @@ to `slice` or `substring` preserves a full load; unknown `extract*` helpers rema
 unless their result is demonstrably excerpted at the call site.
 Full evaluations and unknown uses keep conservative ambiguity checking. This is syntactic
 inference, not lexical scope or interprocedural analysis; computed loaders and separate VM
-contexts still need review. Strings, regex patterns (with escaped punctuation decoded), and
-cooked template elements containing quoted moved references warn without changing their
-embedded assertions.
+contexts still need review. Strings, regex patterns and cooked template elements containing
+quoted moved references warn without changing their embedded assertions. Regex patterns are
+tokenised (`regexText`): `'`, `"`, `\'`, `\"`, `\x27`, `\x22` and classes made only of those
+forms become one canonical quote, so mixed delimiters still pair; escaped non-word characters
+read as themselves. Other classes (ranges, negation, any non-quote member) and other escapes
+(`\s`, `\\`, `'`) are opaque and contribute no literal text. References resolve
+from the test and the root only, so an assertion on a moved module's require of a module that
+stays put does not warn.
 
 `test/move-modules.test.js` uses synthetic sources and disposable fixture trees so a migration
 cannot rewrite its own fixture maps into identity maps. Run it after repeated apply/check in

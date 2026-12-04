@@ -1,3 +1,17 @@
+---
+covers:
+  - "main.js"
+  - "harnesses/claude.js"
+  - "harnesses/codex.js"
+  - "harnesses/contract.js"
+  - "harnesses/index.js"
+  - "jsonl-scan.js"
+  - "read-session-file.js"
+  - "scripts/launcher-env.js"
+  - "session-cache.js"
+  - "src/main/usage/codex-usage.js"
+---
+
 # CLI harness port
 
 ## Isolated developer launchers (#1314)
@@ -174,13 +188,18 @@ Requiring an adapter starts no watchers, processes or database connections.
 changing global state. Filesystem methods read only when called. Job and
 live-state readers retain their existing module initialization requirements.
 
-`main.js` calls the pure `buildLaunchArgs({sessionId, isNew, options})` after
+`main.js` calls the pure `buildLaunchArgs({sessionId, isNew, options, name})` after
 resolving whether a transcript exists and filtering worktree requests for a
-non-git spawn directory. `isNew` here is the resolved `startsFresh` decision,
+non-git spawn directory. On resume, `name` comes from `session_meta.name`;
+the Claude adapter validates it before emitting `--name`, and the Codex adapter
+does not emit `--name`. `isNew` here is the resolved `startsFresh` decision,
 including the existing fork precedence. Git detection, actual cwd selection,
 attach, sandbox wrapping, pre-launch shell prefix, shell quoting and MCP/IDE
 startup stay in main. Characterization tests run the shipped argv block with
 the same golden arrays before and after extraction.
+Claude forks include `--session-id <tabId>` alongside `--resume <sourceId>`
+and `--fork-session`. Transcript identity and fallback invariants live in
+[cli-session-state.md](cli-session-state.md#fork-tab-identity).
 The sandbox bind list delegates to the adapter's shared `parseAddDirs()` so
 the two consumers keep identical comma-splitting and whitespace handling.
 

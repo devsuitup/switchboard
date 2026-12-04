@@ -1,3 +1,20 @@
+---
+covers:
+  - "src/main/terminals/terminal-input.js"
+  - "src/main/terminals/stop-session.js"
+  - "src/main/terminals/input-attach.js"
+  - "src/main/terminals/composer-state.js"
+  - "src/main/triggers/session-status.js"
+  - "src/main/triggers/trigger-actions.js"
+  - "src/main/triggers/trigger-context.js"
+  - "src/main/triggers/trigger-launch.js"
+  - "src/main/triggers/trigger-name.js"
+  - "src/main/triggers/trigger-renderer-bridge.js"
+  - "src/main/triggers/trigger-watcher.js"
+  - "transcript-tail.js"
+  - "transcript-turn.js"
+---
+
 # Context: trigger-watcher
 
 **Purpose**: lets external harness scripts inject keyboard input into open PTY sessions without any Electron IPC.  The primary use case is the token-usage harness calling `/compact` on a session when it detects a high context-window fill. It also carries typed read-only requests (`session-status`), versioned open/new/stop actions, and the shared result namespace described below.
@@ -174,7 +191,7 @@ Main-process modules `trigger-watcher.js` and `trigger-context.js` live in
 | File | Role |
 |---|---|
 | `src/main/triggers/trigger-watcher.js` | The watcher core: directory setup, `fs.watch` listener, idle-wait logic, single + chained trigger processing, submit-with-verify busy-rise/fall polling, input validation, PTY write, result file. |
-| `src/main/triggers/trigger-name.js` | The new-session name rules: unpaired-surrogate test, `requestedName`/`actualName` result fields, marker naming provenance and its recovery validation (see "Naming a new session"). |
+| `src/main/triggers/trigger-name.js` | The new-session name rules: unpaired-surrogate test, `requestedName`/`actualName` result fields, marker naming provenance and its recovery validation (see "Naming a session through a trigger"). |
 | `src/main/triggers/trigger-context.js` | `createTriggerContext({ activeSessions, log, getCliStatus, projectsDir, lifecycle, sessionRequests, statusSources, getLiveDescriptor, resolveSessionId, remote })` — builds the whole `ctx` object out of `main.js`'s session map, including the pinned per-tab delivery binding (`pinDelivery`) and the descriptor fallback lookup (`lookupDeliveryFallback`). |
 | `src/main/triggers/trigger-actions.js` | Versioned (`version`/`action`) requests: `validateTrigger`, `resolveProject` (with its transient-conflict retry), the new-session limiter, open/new/stop execution (`createTriggerActions`). |
 | `src/main/triggers/trigger-launch.js` | `acquireOpen` (per-id open FIFO) and `validateTriggerOpen`, the main-process launch checks. |
@@ -284,7 +301,7 @@ Preload exposes the three named APIs and a per-subscription cleanup function.
 `launchNewSession` with activation disabled, exact IDs and current ordinary
 defaults. It adds grid cards without focusing them. Main persists only the new
 ID's trimmed name through the writer before delivery. No prompt enters CLI argv.
-The trimmed name does: see "Naming a new session" below.
+The trimmed name does: see "Naming a session through a trigger" below.
 `deliverSingle` is shared by legacy commands and v1 prompts. v1 supplies the
 absolute action deadline to verification and every write. A new launch requires
 fresh status at or after `launchStartedAt`, the CLI's input attached (see
@@ -294,14 +311,16 @@ The FIFO starts before resolution and the tab mutex covers ensure-open,
 delivery and result publication. A timed-out FIFO waiter releases its eventual
 lock. True created/resumed and partial submission evidence survive refusals.
 
-### Naming a new session (issue #1099)
+### Naming a session through a trigger (issue #1099)
 
 The canonical name (`new.name.trim()`) travels `operation.name` → the broker's
 record → `permitView` (new mode only, frozen) → `open-terminal`, which reads it
 from the consumed permit alone and hands it to `buildLaunchArgs({ name })`.
-Renderer options, defaults and placeholder labels cannot supply it. Only
-`harnesses/claude.js` turns it into `--name <name>`, on a fresh launch; resume
-and fork ignore it. The argv element is passed whole through the shell encoders
+Renderer options, defaults and placeholder labels cannot supply it. On resume,
+`open-terminal` reads `session_meta.name` for the session UUID.
+`harnesses/claude.js` validates it and turns a valid canonical name into
+`--name <name>` for fresh launches and resumes; forks ignore it. The argv
+element is passed whole through the shell encoders
 (`quoteArgForShell`: POSIX single quotes, fish single quotes with doubled
 backslashes, nushell double-quoted strings with `\\` and `\"` escapes, PowerShell
 and cmd.exe as described below) and the

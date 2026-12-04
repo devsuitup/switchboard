@@ -52,6 +52,10 @@ verifies claims with **executed evidence** — actually running the command, the
 `git log`/`git show`/`wc -l` check — rather than re-reading the diff and trusting the prose.
 Findings get fixed, then re-reviewed, until the loop is clean.
 
+Review checklist:
+
+- the docs touched describe what this PR changes
+
 ## 4. Shell pitfalls in an agent harness
 
 Commands that read fine to a human can silently misbehave or get blocked in an agent
@@ -118,3 +122,24 @@ the check). If it's stale, correct or delete it in the same pass rather than rep
 Fix exactly what was asked. When a task names N specific findings, apply N fixes — no
 unrelated cleanup, no rewriting adjacent prose "while you're in there". If you notice something
 else that's wrong, say so in the HANDOFF; don't fix it silently.
+
+## Doc verification audit
+
+Every week, an agent runs `node scripts/doc-staleness.js --limit 3` from the
+repository root and audits the listed docs against the current main commit.
+For each doc, inventory every statement as TRUE, FALSE or UNVERIFIABLE.
+Trace the whole flow, including callers and downstream effects, before calling
+a statement false. Describe current behaviour only; do not add historical notes.
+
+Search existing issues first with `gh issue list --repo devsuitup/switchboard --state all --search "<statement>"`.
+Open one issue per wrong statement with `gh issue create --repo devsuitup/switchboard`,
+or reuse the matching issue. Include the statement, the code evidence and the
+correct current behaviour. An UNVERIFIABLE statement needs evidence or corrected
+wording before the doc can be marked verified.
+
+Once every statement is verified or corrected, open a PR limited to the necessary
+doc fixes and advancing `verified: <sha> <YYYY-MM-DD>` in front matter. Use the
+main commit actually checked and its commit date, not the future PR commit.
+Keep unrelated docs unstamped. If the doc is already correct, change only its
+stamp. Have the other engine cross-review the audit and corrections (Claude for
+Codex work, Codex for Claude work). Repeat weekly, independently of releases.

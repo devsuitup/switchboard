@@ -1,3 +1,8 @@
+---
+covers:
+  - "src/main/integrations/mcp/*.js"
+---
+
 # IDE Emulation
 
 With IDE Emulation on, Switchboard presents itself to each Claude session as

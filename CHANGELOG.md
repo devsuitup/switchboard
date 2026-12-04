@@ -18,9 +18,15 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 - Quit and window close no longer ask for confirmation when only idle Claude sessions are open, startup restore is enabled and Switchboard tracks no running background work; unsaved file edits still ask, and Restart to update keeps its background option. (#1023)
 
 ### Fixed
+- The project deletion dialog now explains that worktree session metadata grouped under the project is discarded or archived with it, while independently owned worktree history is kept. (#1374)
+- The **Shell** button opens a shell again for a session whose shell you closed while it was still starting and whose session id then changed, as when a fork is re-keyed; it used to stay unable to open one until the window was reloaded. (#1384)
+- Forking a Claude session requests the tab’s allocated id and gives its transcript 10 seconds to appear before considering another file. The fallback also handles copied compacted history beyond 8 MiB, within a bounded search; identical foreign forks remain ambiguous after the grace period. (#1350)
 - Moving a session to the background after choosing **Stop the old job** now waits for evidence that the old job ended. If the worker is still running at the deadline, the session stays in the foreground; if its end cannot be confirmed, Switchboard explains that uncertainty. (#1340)
 - Double-clicking an ended job in Agents now offers **Respawn** when available and **Open transcript** when a transcript exists, instead of silently doing nothing. If an action becomes unavailable before you click, the notice explains why. (#1023)
+- Settings → Activity Reporting's **What is sent** now says that Codex sessions are counted in what ran and that remote sessions, and background jobs neither started by a schedule nor open in a terminal, are not, and names Agent Files, Stats and the Agents view among the views that stop your attention time; it used to name a Memory tab and only Claude sessions. (#1387)
+- Turning ActivityWatch reporting on or off in Settings no longer leaves Switchboard reporting in a state the setting did not save: when the choice cannot be saved, the switch goes back and reporting stays as it was. (#1386)
 - On Windows, a project you deleted no longer reappears in the sidebar when its sessions recorded its folder under a short spelling such as `C:\Users\JEAN-B~1\...`, and adding it back with **Add project** under that spelling shows it again. (#1304)
+- Resuming a named Claude session from a trigger or the sidebar keeps its saved name in Claude Code. (#1099)
 
 ## v0.1.0-beta.5 — 2026-11-28
 

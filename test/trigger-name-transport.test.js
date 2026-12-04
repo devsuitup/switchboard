@@ -1,6 +1,6 @@
 'use strict';
 
-// see .ai/contexts/trigger-watcher.md ("Naming a new session")
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger")
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -42,15 +42,15 @@ for (const shellPath of posix) {
     ['a resume', { isNew: false, transcript: true, options: { addDirs: 'C:\\space dir\\', appendSystemPrompt: 'two  spaces & $x' } },
       ['--resume', ID, '--add-dir', 'C:\\space dir\\', '--append-system-prompt', 'two  spaces & $x']],
     ['a fork', { isNew: true, options: { forkFrom: 'src id', permissionMode: 'plan' } },
-      ['--resume', 'src id', '--fork-session', '--permission-mode', 'plan']],
+      ['--resume', 'src id', '--fork-session', '--session-id', ID, '--permission-mode', 'plan']],
     ['a prefixed resume', { isNew: false, transcript: true, options: { preLaunchCmd: 'FOO=1', addDirs: 'C:\\space dir\\', appendSystemPrompt: 'safe$(printf MUTATED) `id` it\'s' } },
       ['--resume', ID, '--add-dir', 'C:\\space dir\\', '--append-system-prompt', 'safe$(printf MUTATED) `id` it\'s']],
     ['a prefixed fork', { isNew: true, options: { preLaunchCmd: 'FOO=1', forkFrom: 'src id', appendSystemPrompt: 'a; echo pwned', addDirs: '/a b' } },
-      ['--resume', 'src id', '--fork-session', '--add-dir', '/a b', '--append-system-prompt', 'a; echo pwned']],
+      ['--resume', 'src id', '--fork-session', '--session-id', ID, '--add-dir', '/a b', '--append-system-prompt', 'a; echo pwned']],
     ['a fresh launch with a worktree', { isNew: true, git: true, options: { worktree: true, worktreeName: 'topic$SUFFIX' } },
       ['--session-id', ID, '--worktree', 'topic$SUFFIX']],
     ['a fork with a worktree', { isNew: true, git: true, options: { forkFrom: 'src', worktree: true, worktreeName: 'a b`id`' } },
-      ['--resume', 'src', '--fork-session', '--worktree', 'a b`id`']],
+      ['--resume', 'src', '--fork-session', '--session-id', ID, '--worktree', 'a b`id`']],
   ];
   for (const [label, request, expected] of existing) {
     test(`${shellPath} parses ${label} with its existing options into the exact argv`, async t => {
@@ -216,7 +216,7 @@ for (const shell of ['pwsh.exe', 'powershell.exe']) {
     assert.equal(shorter.args[2], baseline(prompt.slice(0, -1)));
   });
 }
-// see .ai/contexts/trigger-watcher.md ("Naming a new session"): PowerShell re-serializes the plain form itself
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger"): PowerShell re-serializes the plain form itself
 const LOSSY = [['a quote', 'say "hi"'], ['a trailing backslash after whitespace', 'C:\\space dir\\']];
 const BATCH_LOSSY = [['a cmd metacharacter', 'a&b'], ['a percent sign', '100%'], ['a line break', 'first\nsecond']];
 const REFUSAL = /too long for PowerShell to pass its arguments exactly.*shorten the system prompt/;
@@ -346,7 +346,7 @@ test('a wrapped cmd.exe resume and fork escape every existing option once', asyn
     addDirs: 'C:\\space dir\\', appendSystemPrompt: 'safe & echo MUTATED' } });
   assert.equal(resume.args, `/s /c "wrapper.exe claude ^"--resume^" ^"${ID}^" ^"--add-dir^" ^"C:\\space^ dir\\\\^" ^"--append-system-prompt^" ^"safe^ ^&^ echo^ MUTATED^""`);
   const fork = await launch('cmd.exe', { isNew: true, env, options: { preLaunchCmd: 'wrapper.exe', forkFrom: 'src id', appendSystemPrompt: 'a|b %PATH%', addDirs: 'C:\\x' } });
-  assert.equal(fork.args, '/s /c "wrapper.exe claude ^"--resume^" ^"src^ id^" ^"--fork-session^" ^"--add-dir^" ^"C:\\x^" ^"--append-system-prompt^" ^"a^|b^ ^%PATH^%^""');
+  assert.equal(fork.args, `/s /c "wrapper.exe claude ^"--resume^" ^"src^ id^" ^"--fork-session^" ^"--session-id^" ^"${ID}^" ^"--add-dir^" ^"C:\\x^" ^"--append-system-prompt^" ^"a^|b^ ^%PATH^%^""`);
 });
 test('WSL receives the POSIX encoding through the distribution shell', async () => {
   const wsl = await launch('wsl.exe', { name: "it's" });

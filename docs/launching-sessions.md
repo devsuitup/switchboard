@@ -1,3 +1,11 @@
+---
+covers:
+  - "harnesses/*.js"
+  - "public/dialogs.js"
+  - "src/main/terminals/plain-terminal-shell.js"
+  - "src/main/terminals/shell-profiles.js"
+---
+
 # Launching Sessions
 
 A Claude Code or Codex session started, resumed or forked from this machine's sidebar is a
@@ -137,10 +145,11 @@ is appended only when nonempty.
 
 - A new Claude session gets `--session-id <uuid>`, so its row and its transcript share
   an id from the start.
-- Opening an existing session runs `claude --resume <id>` in the directory
-  recorded in its transcript. For a session started in a worktree, that is the
-  worktree, not the repository. Resume and fork refuse if that directory no
-  longer exists.
+- Opening an existing session runs `claude --resume <id> --name <name>` when
+  Switchboard has a valid saved name, or `claude --resume <id>` otherwise. It
+  starts in the directory recorded in its transcript. For a session started in
+  a worktree, that is the worktree, not the repository. Resume and fork refuse
+  if that directory no longer exists.
 - A session whose row exists but whose transcript was never written (a launch
   that failed at once) is started with `--session-id` and the same id, rather
   than resumed — and, like any start, gets `--worktree` when the effective
@@ -170,19 +179,20 @@ own configuration.
 The model list comes from Codex's local model cache; a configured model absent
 from that list remains selectable.
 
-Resume runs `claude --resume <id>` or `codex resume <id>` according to the
-session. Codex controls never add Claude permission, browser or bubblewrap
+Resume runs `claude --resume <id>` (with `--name <name>` when Switchboard has a
+valid saved name) or `codex resume <id>` according to the session. Codex controls
+never add Claude permission, browser or bubblewrap
 flags; Claude controls never add Codex sandbox or approval flags. For Codex,
 Additional Directories is passed only with Workspace write or Full access.
 
 ## Fork
 
 **Fork session** on a Claude row starts a new session with
-`claude --resume <id> --fork-session`, using the project's effective settings —
+`claude --resume <id> --fork-session --session-id <new-id>`, using the project's effective settings —
 including Worktree, which adds `--worktree [name]`: the fork then runs in a new
-worktree (see [Worktree sessions](worktrees.md)). The CLI copies the conversation into a new session id; the original is left
-as it was. The new row appears at once and takes the new id when the CLI
-writes the forked transcript.
+worktree (see [Worktree sessions](worktrees.md)). The CLI copies the conversation into the new session; the original is left
+as it was. The new row appears at once with its allocated id. If the CLI ignores the requested id,
+a very long or still-growing source may leave the new tab unlinked.
 
 For Codex, see [Codex sessions](#codex-sessions). For a first session on an SSH
 host, use **New session…** on a saved, enabled host in
@@ -199,18 +209,21 @@ The panel shell gets the same function.
 
 For bash, zsh and fish on Linux and macOS, the function is defined without
 being typed into the shell, so it appears neither after the prompt nor in the
-shell's history:
+shell's history. If the generated files cannot be written, bash and zsh get
+the typed definition instead, as the other shells do:
 
 | Shell | How |
 |---|---|
 | bash (Linux, macOS) | `bash --rcfile <data dir>/shell-init/bashrc -i`: a non-login shell whose rcfile reads what a login shell would (`/etc/profile`, then the first of `~/.bash_profile`, `~/.bash_login`, `~/.profile`), then defines the function. Being non-login, `logout` refuses (use `exit`) and `~/.bash_logout` does not run |
 | zsh (Linux, macOS) | `ZDOTDIR=<data dir>/shell-init/zsh`; the generated files source yours, then define the function |
 | fish | `--init-command` |
-| sh, dash, ksh and other POSIX shells, WSL, bash on Windows (Git Bash, MSYS2) | the definition is typed into the shell 300 ms after it starts, led by a space and followed by `clear`. It stays out of the history only where the shell ignores space-led lines (bash's `HISTCONTROL=ignorespace`/`ignoreboth`, Ubuntu's default; zsh's `HIST_IGNORE_SPACE`) |
+| every other shell (sh, dash, ksh, tcsh, csh…), WSL, and on Windows every shell but PowerShell, cmd, nushell and fish (Git Bash, MSYS2 bash or zsh) | the definition is typed into the shell 300 ms after it starts, led by a space and followed by `clear`. It stays out of the history only where the shell ignores space-led lines (bash's `HISTCONTROL=ignorespace`/`ignoreboth`, Ubuntu's default; zsh's `HIST_IGNORE_SPACE`) |
 | PowerShell, cmd, nushell | no function |
 
 The generated files live in `shell-init/` in the data directory, next to
-`switchboard.db`; nothing under `$HOME` is written.
+`switchboard.db` (`~/.switchboard` for the installed app, `~/.switchboard-dev`
+when run from source, or `SWITCHBOARD_DATA_DIR`); none of your shell start-up
+files is written or changed.
 
 When a terminal's shell exits, its view closes and its row leaves the sidebar;
 **+** → **Terminal** starts a new one.

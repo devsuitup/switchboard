@@ -209,4 +209,4 @@ function askContinuationChoice({ ipcMain, window, sessionId, jobs, signal, timeo
   });
 }
 
-module.exports = { askContinuationChoice, backgroundRefusal, createContinuationReader, findHandoff, cancellationIn, holdBackgroundExit, sendToBackground, BG_HANDOFF_TIMEOUT_MS, BG_HANDOFF_EXIT_TIMEOUT_MS };
+module.exports = { askContinuationChoice, backgroundRefusal, createContinuationReader, cancellationIn, holdBackgroundExit, sendToBackground };

@@ -88,9 +88,7 @@ function topFolderOf(rel) {
 }
 
 module.exports = {
-  FOLDER_SEP,
   MIN_REFRESH_MS,
-  DEFAULT_REFRESH_MS,
   isValidAlias,
   joinFolderKey,
   parseFolderKey,
@@ -98,7 +96,6 @@ module.exports = {
   normalizeHosts,
   enabledHosts,
   normalizeRefreshMs,
-  mirrorDirFor,
   mirrorProjectsDirFor,
   manifestPathFor,
   isSafeRelPath,

@@ -1,3 +1,8 @@
+---
+covers:
+  - "public/grid-view.js"
+---
+
 # Grid Overview
 
 The grid shows every session open in Switchboard as a card holding its live

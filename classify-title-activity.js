@@ -30,4 +30,4 @@ function classifyTitleActivity(title, options) {
   return none;
 }
 
-module.exports = { classifyTitleActivity, IDLE_GLYPH, SPINNER_RANGES };
+module.exports = { classifyTitleActivity };

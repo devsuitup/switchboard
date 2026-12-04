@@ -1,3 +1,13 @@
+---
+covers:
+  - "classify-title-activity.js"
+  - "public/activity-trace-panel.js"
+  - "public/activity-trace.js"
+  - "src/main/app/ui-notice-log.js"
+  - "src/main/shared/activity-trace.js"
+  - "src/main/shared/redact-log-text.js"
+---
+
 # Activity Trace
 
 Notices and question dialogs are also recorded in `main.log`, even with Debug
