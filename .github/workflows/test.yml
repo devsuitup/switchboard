@@ -35,6 +35,28 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
+  deadcode:
+    # see docs/development.md ("Dead-code report")
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Check for unused files, exports and dependencies
+        shell: bash
+        run: npx --no-install knip --no-progress --reporter markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
   changelog:
     # see docs/changelog.md ("The CI check")
     if: github.event_name == 'pull_request'

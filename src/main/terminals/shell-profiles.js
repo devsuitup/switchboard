@@ -164,7 +164,7 @@ function isWslShell(shellPath) {
 
 const psLiteral = text => "'" + text.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&') + "'";
 
-// see .ai/contexts/trigger-watcher.md ("Naming a new session")
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger")
 const PS_PREAMBLE = "function __switchboard_launch{$__sbCmd=$args[0];$args=@($args|Select-Object -Skip 1);"
   + "$c=Get-Command $__sbCmd -ErrorAction Stop|Select-Object -First 1;$f=$c.Source;$t='';"
   + "if($c.CommandType -eq 'ExternalScript'){"
@@ -339,4 +339,4 @@ function shellArgs(shellPath, cmd, extraArgs, { pty = false, windows = isWindows
   return [];
 }
 
-module.exports = { isCmdShell, discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, claudeCommand, codexCommand, customArgsForLaunch, headlessClaudeLaunch };
+module.exports = { discoverShellProfiles, getShellProfiles, resolveShell, isWindows, isWslShell, windowsToWslPath, shellArgs, quoteArgForShell, quoteArgvForShell, claudeCommand, codexCommand, customArgsForLaunch, headlessClaudeLaunch };

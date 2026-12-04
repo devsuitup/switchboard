@@ -439,4 +439,4 @@ function createUnsavedGuard({ ipcMain, timeoutMs = DEFAULT_TIMEOUT_MS, probeMs =
     committedToken: attempts.token, launchAllowed: attempts.launchAllowed, capture: attempts.capture, invalidate: attempts.invalidate };
 }
 
-module.exports = { createUnsavedGuard, DEFAULT_TIMEOUT_MS, DEFAULT_PROBE_MS, DEFAULT_DIALOG_CEILING_MS, LOGOFF_CANCEL_MS };
+module.exports = { createUnsavedGuard, LOGOFF_CANCEL_MS };

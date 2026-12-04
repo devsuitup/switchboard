@@ -78,4 +78,4 @@ function readHead(filePath, maxBytes) {
   }
 }
 
-module.exports = { scanLines, readHead, CHUNK_BYTES, MAX_LINE_BYTES };
+module.exports = { scanLines, readHead, MAX_LINE_BYTES };

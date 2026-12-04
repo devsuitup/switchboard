@@ -1,5 +1,5 @@
 'use strict';
-// see .ai/contexts/trigger-watcher.md ("Naming a new session")
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger")
 const { fixture, ID } = require('./trigger-main-open.cjs');
 const profiles = require('../../src/main/terminals/shell-profiles');
 const { validatePreLaunchCmd } = require('../../src/main/terminals/pre-launch-cmd-guard');

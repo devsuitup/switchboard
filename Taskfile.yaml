@@ -100,6 +100,11 @@ tasks:
       - node scripts/check-doc-refs.js
       - node scripts/check-docs.js --validate
 
+  deadcode:
+    desc: "Check for unused files, exports and dependencies with knip (CI fails on any finding; see docs/development.md)"
+    cmds:
+      - npx --no-install knip {{.CLI_ARGS}}
+
   ci:
     desc: CI gate — runs test then lint, verbose, exits on first failure
     cmds:

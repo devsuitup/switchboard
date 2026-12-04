@@ -80,4 +80,4 @@ function createSessionSearch(db) {
   };
 }
 
-module.exports = { FTS_QUERY_MAX_CHARS, FTS_MIN_TERM_CHARS, searchTerms, buildFtsMatch, idLookupTerm, createSessionSearch };
+module.exports = { FTS_QUERY_MAX_CHARS, searchTerms, buildFtsMatch, idLookupTerm, createSessionSearch };

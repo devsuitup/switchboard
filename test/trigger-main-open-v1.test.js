@@ -177,10 +177,27 @@ test('a launch without a trigger permit never acquires a name', async () => {
   const r = await f.open(null, true, { name: 'renderer' }); assert.equal(r.ok, true);
   assert.doesNotMatch(f.spawns[0].args[0], /--name/);
 });
-test('a resume permit carrying a name does not pass it', async () => {
-  const f = fixture(); f.permit.name = 'Task one'; f.authorize();
+test('a resumed session launches with its stored name', async () => {
+  const f = fixture(); f.context.getMeta = id => (id === ID ? { name: 'Task one' } : null); f.permit.name = 'Other name'; f.authorize();
   const r = await f.open(); assert.equal(r.ok, true);
-  assert.doesNotMatch(f.spawns[0].args[0], /--name/);
+  assert.ok(f.spawns[0].args[0].endsWith(`claude --resume ${ID} --name Task one`), f.spawns[0].args[0]);
+});
+test('a resumed session without a stored name keeps its launch arguments', async () => {
+  const f = fixture(); f.permit.name = 'Other name'; f.authorize();
+  const r = await f.open(); assert.equal(r.ok, true);
+  assert.ok(f.spawns[0].args[0].endsWith(`claude --resume ${ID}`), f.spawns[0].args[0]);
+});
+test('a resumed session with an invalid stored name omits it', async () => {
+  for (const name of ['', 'Task\none', ' Task one', 'x'.repeat(257), '\ud800']) {
+    const f = fixture(); f.context.getMeta = () => ({ name }); f.authorize();
+    const r = await f.open(); assert.equal(r.ok, true);
+    assert.ok(f.spawns[0].args[0].endsWith(`claude --resume ${ID}`), f.spawns[0].args[0]);
+  }
+});
+test('an interactive resume also launches with its stored name', async () => {
+  const f = fixture(); f.context.getMeta = id => (id === ID ? { name: 'Task one' } : null); f.context.sessionTranscriptExists = () => true;
+  const r = await f.open(null); assert.equal(r.ok, true);
+  assert.ok(f.spawns[0].args[0].endsWith(`claude --resume ${ID} --name Task one`), f.spawns[0].args[0]);
 });
 test('revocation during preparation of a named launch prevents the spawn', async () => {
   const f = named();

@@ -276,6 +276,22 @@ test('filter ignores dynamic values and statuses but keeps descriptive prose sea
   for (const [selector, text] of texts) assert.equal(h.q(selector).textContent, text);
 });
 
+test('What is sent names the current full-page views and both CLI runtimes', async t => {
+  const h = setup(t);
+  await h.open();
+  const summary = [...h.w.document.querySelectorAll('.settings-details summary')].find(el => el.textContent === 'What is sent');
+  assert.ok(summary, 'the What is sent explanation is rendered');
+  const text = summary.closest('.settings-details').querySelector('.settings-description').textContent;
+  const agentFilesTab = h.q('.sidebar-tab[data-tab="memory"]').title;
+  assert.ok(text.includes(`while Settings, ${agentFilesTab}, Stats, the Agents view or another full-page view replaces the terminals`), text);
+  assert.ok(text.includes('every Claude or Codex session Switchboard opens in a terminal on this machine, while that terminal runs, and the scheduled runs Switchboard starts, while it launches, runs and supervises them'), text);
+  assert.ok(text.includes('A background scheduled run can be counted before its job starts and after it ends.'), text);
+  assert.doesNotMatch(text, /every scheduled run|finished following/);
+  assert.ok(text.includes('Other background jobs are counted only while open in a terminal, and remote sessions are not counted.'), text);
+  assert.doesNotMatch(text, /from start to exit/);
+  assert.doesNotMatch(text, /\bMemory\b/);
+});
+
 test('filter beta leaves only its row under General and dims every other navigation item', async t => {
   const h = setup(t);
   await h.open();

@@ -84,6 +84,13 @@ test('idle time comes from the system, and cannot throw into the keepalive', () 
   assert.match(MAIN, /idleSeconds: \(\) => \{ try \{ return powerMonitor\.getSystemIdleTime\(\); \} catch \{ return 0; \} \}/);
 });
 
+test('the Settings toggle goes through the save-then-switch helper, never the reporter directly', () => {
+  const handler = block(MAIN, "ipcMain.handle('set-activity-reporting-enabled'");
+  assert.match(handler, /await setReportingEnabled\(\s*\{ reporter: activityReporter, save: on => writer\.patchGlobal\(\{ activityReporting: on \}\), log \},\s*enabled,\s*\);/);
+  assert.doesNotMatch(handler, /activityReporter\.setEnabled/);
+  assert.match(handler, /return activityReportingState\(\);/);
+});
+
 test('reporting starts from the stored setting, falling back to the one table of defaults', () => {
   assert.match(MAIN, /activityReporter\.setEnabled\(\s*\(getSetting\('global'\) \|\| \{\}\)\.activityReporting \?\? SETTING_DEFAULTS\.activityReporting\s*\)/);
 });

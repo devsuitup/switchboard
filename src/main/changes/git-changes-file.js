@@ -373,7 +373,6 @@ module.exports = {
   buildBlobRev,
   versionOf,
   resolveRepoDirs,
-  lineEndingsOf,
   soleEol,
   decodeUtf8,
   toLf,

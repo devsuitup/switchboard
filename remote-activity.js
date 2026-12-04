@@ -127,4 +127,4 @@ function createRemoteActivityTracker(opts = {}) {
   return { record, activeAt, stats, dispose };
 }
 
-module.exports = { createRemoteActivityTracker, sessionIdFromRel, SESSION_ID_RE };
+module.exports = { createRemoteActivityTracker, sessionIdFromRel };

@@ -128,7 +128,7 @@ const { createChangesWatchRegistry } = require('./src/main/changes/git-changes-w
 const { createViewerWatchRegistry } = require('./viewer-file-watch');
 const { createMainPanelSaves } = require('./viewer-save-guard');
 const { createActivityWatchClient, DEFAULT_BASE_URL: ACTIVITYWATCH_URL } = require('./src/main/integrations/activitywatch/activitywatch-client');
-const { createActivityWatchReporter } = require('./src/main/integrations/activitywatch/activitywatch-reporter');
+const { createActivityWatchReporter, setReportingEnabled } = require('./src/main/integrations/activitywatch/activitywatch-reporter');
 
 setPtyOpLogger(log);
 
@@ -248,7 +248,7 @@ app.on('before-quit', holdBootstrapQuit);
 await writer.ready;
 const {
   isCachePopulated, getAllCached, getCachedByParent, getCachedByFolder, getCachedFolder, getCachedSession,
-  getAllFolderMeta, getAllMeta, getSearchFileIds,
+  getAllFolderMeta, getAllMeta, getMeta, getSearchFileIds,
   searchByType, isSearchIndexPopulated, searchFtsRecreated,
   getSetting, listSettingKeys, isInitialScanComplete,
   getDailyMetrics, getDailyModelTokens, getModelUsage, getTotalCounts,
@@ -3559,8 +3559,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
           log.warn(`[open-terminal] ${spawnCwd} is not a git repository — launching without --worktree`);
           launchOptions = { ...sessionOptions, worktree: false };
         }
+        const storedName = !startsFresh && !sessionOptions?.forkFrom && launchHarness.id === 'claude'
+          ? getMeta(sessionId)?.name : null;
         claudeArgs.push(...launchHarness.buildLaunchArgs({ sessionId, isNew: startsFresh, options: launchOptions,
-          name: triggerPermit?.name }));
+          name: startsFresh ? triggerPermit?.name : storedName }));
       }
       const launchSandbox = !isAttach && !!sessionOptions?.sandbox && launchHarness.capabilities.sandbox;
 
@@ -3822,10 +3824,10 @@ async function activityReportingState() {
 ipcMain.handle('get-activity-reporting-state', () => activityReportingState());
 
 ipcMain.handle('set-activity-reporting-enabled', async (_event, enabled) => {
-  const on = !!enabled;
-  activityReporter.setEnabled(on);
-  await writer.patchGlobal({ activityReporting: on });
-  log.info(`[activitywatch] reporting ${on ? 'enabled' : 'disabled'} from the UI`);
+  await setReportingEnabled(
+    { reporter: activityReporter, save: on => writer.patchGlobal({ activityReporting: on }), log },
+    enabled,
+  );
   return activityReportingState();
 });
 

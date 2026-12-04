@@ -13,6 +13,7 @@ const { getCachedJobs } = require('../bg-agents/bg-agents');
 const { resolveWindowsClaude } = require('../../../claude-binary');
 const { classifyTitleActivity } = require('../../../classify-title-activity');
 const { normalizeBrowserSettings } = require('../../../public/setting-defaults');
+const { validCanonicalName } = require('../triggers/trigger-name');
 
 function parseAddDirs(value) {
   if (!value) return [];
@@ -31,11 +32,15 @@ function launchName(name) {
   return typeof name === 'string' && name ? ['--name', name] : [];
 }
 
+function resumeName(name) {
+  return validCanonicalName(name) ? ['--name', name] : [];
+}
+
 function buildLaunchArgs({ sessionId, isNew, options, name }) {
   const args = [];
   if (options?.forkFrom) args.push('--resume', String(options.forkFrom), '--fork-session', '--session-id', String(sessionId));
   else if (isNew) args.push('--session-id', String(sessionId), ...launchName(name));
-  else args.push('--resume', String(sessionId));
+  else args.push('--resume', String(sessionId), ...resumeName(name));
   if (options?.dangerouslySkipPermissions) args.push('--dangerously-skip-permissions');
   else if (options?.permissionMode) args.push('--permission-mode', String(options.permissionMode));
   if (isNew && options?.worktree) {

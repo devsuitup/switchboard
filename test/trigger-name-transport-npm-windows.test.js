@@ -56,7 +56,7 @@ for (const shell of shells) {
         assert.equal(fs.existsSync(output + '.cmd'), false, 'npm batch shim must not run');
         assert.equal(fs.existsSync(output + '.ps1'), false, 'npm PowerShell shim must not run');
       } finally {
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     });
   }
