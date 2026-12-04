@@ -17,7 +17,7 @@ const STOP_CHECK_REAP_GRACE_MS = 500;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (value, key) => object(value) && Object.hasOwn(value, key);
 
-function runStopCheck(command, args, deadline, now, launch = spawn, killTree = stopProcessTree) {
+function runStopCheck(command, args, deadline, now, launch = spawn, killTree = stopProcessTree, killGroup = process.kill) {
   return new Promise(resolve => {
     const remaining = deadline - now();
     if (remaining <= 0) return resolve({ timedOut: true });
@@ -35,10 +35,10 @@ function runStopCheck(command, args, deadline, now, launch = spawn, killTree = s
     const abort = () => {
       if (settled || aborting) return;
       aborting = true; clearTimeout(timer);
+      const isCurrent = () => child.exitCode === null && child.signalCode === null;
       if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
-        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+        if (isCurrent()) { try { killGroup(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
       } else if (Number.isInteger(child.pid) && child.pid > 0) {
-        const isCurrent = () => child.exitCode === null && child.signalCode === null;
         const fallback = () => { if (isCurrent()) child.kill('SIGKILL'); };
         void killTree(child.pid, { isCurrent }).then(stopped => { if (!stopped) fallback(); }, fallback);
       } else child.kill('SIGKILL');
@@ -616,7 +616,7 @@ async function executeStop(trigger, execution) {
         const common = ['--session-id', checkedId, '--note', trigger.finalCheck.notePath];
         const launch = deps.spawnStopCheck || spawn;
         const runCheck = async args => {
-          const result = await runStopCheck(command, args, deadline, now, launch, deps.killStopCheckTree);
+          const result = await runStopCheck(command, args, deadline, now, launch, deps.killStopCheckTree, deps.killStopCheckGroup);
           if (result.timedOut) reject('stop check timed out');
           if (result.unavailable) reject('stop check unavailable', { detail: String(result.error || '').slice(0, 256) });
           if (result.overflow) reject('stop check failed', { detail: 'validator output exceeded limit' });

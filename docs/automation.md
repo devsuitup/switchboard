@@ -503,14 +503,19 @@ unset or invalid command or a spawn failure returns `stop check unavailable`.
 These results do not request a stop and retain any completed `before` delivery
 evidence. The check observes the note and transcript before the stop request;
 later writes to those files are outside that observation.
-On POSIX, an expired or overproducing validator terminates its process group.
+On POSIX, an expired or overproducing validator terminates its process group,
+but only while the validator itself has not exited; if it exited and a
+descendant that left the group keeps its output streams open, nothing is
+signalled (the group id may have been reused) and that descendant can survive.
 On Windows, termination kills the validator's process tree by PID
 (`taskkill /T /F`) only while the validator itself is still running, falling
 back to the direct child if that fails. If the validator already exited and a
 descendant keeps its output streams open, nothing is killed by PID (the PID
 may have been reused), so such a descendant can survive; its inherited output
-streams cannot delay the stop result, which can be published about 500 ms
-before the kill finishes.
+streams cannot delay the stop result. The exit check runs right before the
+kill but is not atomic with it. On both platforms the result is published when
+the validator closes or at most 500 ms after the abort, without waiting for the
+kill to complete or succeed (`taskkill` has its own 2 s limit and can fail).
 The `<target id>` is the session's effective id (the continuation currently
 owning the tab), not necessarily the id the trigger named. It is read before
 the sample, before the verification and after the final recheck; if it changed
