@@ -90,8 +90,7 @@ from it.
   release branch first: every commit a PR brings into `release/*` must
   already be on `main`, unless it is a verified two-parent merge, the version and
   changelog bump, or a cherry-pick whose `-x` trailer and patch or changed
-  file set match a commit on `main` (see [Release provenance](#release-provenance)); this is enforced by the PR mode of `scripts/check-release-provenance.js`, run by the `release-provenance` job of `.github/workflows/release-provenance.yml` on every PR into `release/*` (not yet a required check, and
-  not yet on `release/0.1`, #1318). The line's next beta is then a
+  file set match a commit on `main` (see [Release provenance](#release-provenance)); this is enforced by the PR mode of `scripts/check-release-provenance.js`, run by the `release-provenance` job of `.github/workflows/release-provenance.yml` on every PR into `release/*`, a required check of `release-protection`. The line's next beta is then a
   maintenance beta:
 
   ```bash
@@ -493,16 +492,13 @@ Git. Both block the job. Full checkout history and the explicit fetch of
 main and release refs supply the merge parents and reachable cherry-pick
 sources; no shallow fetch is used.
 
-Only items 2 and 3 of #1318 are addressed here. Items 1, 4 and 5 remain open:
-workflow trust, requiring the provenance check, and getting the workflow onto
-the existing release line are not solved by these content checks.
+Item 1 of #1318 remains open: workflow trust is not solved by these content
+checks.
 
 Release PRs use merge commits, preserving the checked commits and their
 `-x` lines. The maintainer configured `release/*` as merge-commit only and
-creation, update and deletion of `v*` tags as admin-only. `release-provenance` is not yet a required check, and `release/0.1` gets the workflow only at its next cut from `main` (#1318):
-making it required is a separate repository setting, and until that cut a PR
-into `release/0.1` runs it only if the PR itself carries the workflow (a cut
-from `main` does). Local tests do not verify these GitHub settings or runs.
+creation, update and deletion of `v*` tags as admin-only. `release-provenance` is a required check of `release-protection`, and
+`release/0.1` carries the workflow. Local tests do not verify these GitHub settings or runs.
 
 ## Update channels
 

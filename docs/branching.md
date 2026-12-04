@@ -92,11 +92,10 @@ A `-x` commit must have the source's stable patch ID, or, for an adapted
 cherry-pick, change only a subset of the source's files. The latter checks
 paths, not semantic equivalence; a forged trailer can still pass if it only
 changes those same paths. Details and diagnostics are in
-[Release provenance](releasing.md#release-provenance). This addresses #1318
-items 2 and 3; items 1, 4 and 5 (workflow trust, required-check settings and
-workflow availability on the existing release line) remain open.
+[Release provenance](releasing.md#release-provenance). Of #1318, item 1
+(workflow trust) remains open.
 
-`release-provenance` is not yet a required check, and `release/0.1` gets the workflow only at its next cut from `main` (#1318). Both jobs run the checker from `main`'s copy, so editing the checked-out script does not bypass it. The workflow files themselves are not protected that way: `pull_request` reads the workflow from the PR's merge ref, so a PR into `release/*` can edit `release-provenance.yml` or `build.yml` to remove or replace the invocation. Moving the PR check to `pull_request_target` once `release/*` carries the workflow is tracked in #1318.
+`release-provenance` is a required check of `release-protection`, and `release/0.1` carries the workflow. Both jobs run the checker from `main`'s copy, so editing the checked-out script does not bypass it. The workflow files themselves are not protected that way: `pull_request` reads the workflow from the PR's merge ref, so a PR into `release/*` can edit `release-provenance.yml` or `build.yml` to remove or replace the invocation. Moving the PR check to `pull_request_target` once `release/*` carries the workflow is tracked in #1318.
 
 `test.yml` (PR and push) and `build.yml` and `pr-title.yml` (PR) run for
 `main` and `release/*`. A tag push runs `build.yml` whatever the branch; only
@@ -303,8 +302,7 @@ The patch and path checks run in the PR mode of
 `scripts/check-release-provenance.js`, through the `release-provenance` job
 of `.github/workflows/release-provenance.yml` on every PR into `release/*`.
 Review adapted content: the file-set fallback does not prove semantic equivalence
-([Protection](#protection): not yet a required check, and not yet on
-`release/0.1`, #1318).
+([Protection](#protection)), a required check of `release-protection`.
 
 ```bash
 git fetch origin
