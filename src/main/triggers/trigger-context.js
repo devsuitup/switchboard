@@ -101,6 +101,7 @@ function createTriggerContext(deps) {
     },
   };
   if (deps.lifecycle) ctx.lifecycle = deps.lifecycle;
+  if (deps.getStopCheckCommand) ctx.getStopCheckCommand = deps.getStopCheckCommand;
   ctx.sessionRequests = deps.sessionRequests;
   ctx.sessionStatus = deps.sessionStatus || createSessionStatus({ activeSessions, ...deps.statusSources,
     getPtyStart: pid => source.deliveryPtyStart(pid),

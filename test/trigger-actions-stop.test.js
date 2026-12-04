@@ -7,7 +7,398 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const os = require('node:os');
-const { fixture, ID } = require('./fixtures/trigger-stop.cjs');
+const { fixture, checkFixture, ID } = require('./fixtures/trigger-stop.cjs');
+
+const NOTE = path.resolve('final-note.md');
+const TOKEN = { noteCommit: 'a'.repeat(40), transcriptTurn: 'b'.repeat(64) };
+test('final check command construction', async t => {
+  const f = fixture(t);
+  const calls = checkFixture(f, number => ({ stdout: number === 1 ? JSON.stringify(TOKEN) + '\n' : '' }));
+  f.start({ finalCheck: { notePath: NOTE } }); await f.flush();
+  assert.deepEqual(calls.map(call => [call.file, ...call.argv]), [
+    [process.execPath, path.resolve('lifecycle_stop.py'), '--sample-final', '--session-id', ID, '--note', NOTE],
+    [process.execPath, path.resolve('lifecycle_stop.py'), '--check-final', '--session-id', ID, '--note', NOTE,
+      '--expected-note-commit', TOKEN.noteCommit, '--expected-transcript-turn', TOKEN.transcriptTurn],
+  ]);
+  assert.ok(calls.every(call => call.options.shell === false));
+  assert.ok(calls.every(call => call.options.detached === (process.platform !== 'win32')));
+  assert.equal(f.kills(), 1);
+  f.session.exited = true; assert.equal((await f.finish()).outcome, 'closed');
+});
+
+function continuation(t, chain) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-continuation-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'folder'));
+  chain.forEach((id, index) => fs.writeFileSync(path.join(dir, 'folder', id + '.jsonl'), index + 1 < chain.length
+    ? JSON.stringify({ type: 'continued-in', sessionId: id, continuedInSessionId: chain[index + 1] }) + '\n' : '\n'));
+  return dir;
+}
+const B = 'b1234567-89ab-cdef-0123-456789abcdef';
+const C = 'c1234567-89ab-cdef-0123-456789abcdef';
+
+test('final check commands receive the effective session id of a continued session', async t => {
+  const f = fixture(t, { projectsDir: continuation(t, [ID, B]) });
+  f.writerSession(B);
+  const calls = checkFixture(f, number => ({ stdout: number === 1 ? JSON.stringify(TOKEN) : '' }));
+  f.start({ finalCheck: { notePath: NOTE } }); await f.flush();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(call => call.argv[call.argv.indexOf('--session-id') + 1]), [B, B]);
+  assert.equal(f.kills(), 1);
+  f.session.exited = true; assert.equal((await f.finish()).outcome, 'closed');
+});
+
+test('final check refuses a stop when the effective session changes after the sample', async t => {
+  const f = fixture(t, { projectsDir: continuation(t, [ID, B, C]) });
+  f.writerSession(B);
+  const calls = checkFixture(f, number => { if (number === 1) f.writerSession(C); return { stdout: number === 1 ? JSON.stringify(TOKEN) : '' }; });
+  f.start({ finalCheck: { notePath: NOTE } });
+  const result = await f.finish();
+  assert.equal(result.reason, 'session target changed');
+  assert.equal(calls.length, 1);
+  assert.equal(f.kills(), 0);
+});
+
+test('final check refuses a stop when the effective session changes during the verification', async t => {
+  const f = fixture(t, { projectsDir: continuation(t, [ID, B, C]) });
+  f.writerSession(B);
+  const calls = checkFixture(f, number => { if (number === 2) f.writerSession(C); return { stdout: number === 1 ? JSON.stringify(TOKEN) : '' }; });
+  f.start({ finalCheck: { notePath: NOTE } });
+  const result = await f.finish();
+  assert.equal(result.reason, 'session target changed');
+  assert.equal(calls.length, 2);
+  assert.equal(f.kills(), 0);
+});
+
+test('final check ordering', async t => {
+  let f;
+  f = fixture(t, { onObserve: () => f.events.push(['sample']) });
+  const saveMarker = f.execution.saveMarker;
+  f.execution.saveMarker = marker => { f.events.push(['marker', marker.phase]); saveMarker(marker); };
+  const calls = checkFixture(f, number => ({ stdout: number === 1 ? JSON.stringify(TOKEN) : '' }));
+  const spawnCheck = f.lifecycle.spawnStopCheck;
+  f.lifecycle.spawnStopCheck = (...args) => { f.events.push(['check', calls.length + 1]); return spawnCheck(...args); };
+  f.start({ finalCheck: { notePath: NOTE } }); await f.flush();
+  const events = f.events.map(event => event[0]);
+  assert.equal(calls.length, 2);
+  assert.ok(events.lastIndexOf('sample', events.indexOf('check') - 1) > events.indexOf('marker'));
+  assert.ok(events.lastIndexOf('sample') > events.lastIndexOf('check'));
+  assert.ok(events.indexOf('stop') > events.lastIndexOf('sample'));
+  f.session.exited = true; assert.equal((await f.finish()).outcome, 'closed');
+});
+
+test('legacy stop unchanged', async t => {
+  const f = fixture(t); const calls = checkFixture(f);
+  f.start(); await f.flush();
+  assert.equal(calls.length, 0); assert.equal(f.kills(), 1);
+  f.session.exited = true;
+  assert.equal((await f.finish()).outcome, 'closed');
+});
+
+test('final check refusal', async t => {
+  for (const [mode, reason] of [[1, 'note commit changed'], [2, 'transcript turn changed']]) {
+    const f = fixture(t);
+    const calls = checkFixture(f, number => number === 1
+      ? { code: mode === 1 ? 1 : 0, stdout: mode === 1 ? reason + '\nsecond line' : JSON.stringify(TOKEN) }
+      : { code: 1, stdout: reason + '\nsecond line' });
+    f.start({ finalCheck: { notePath: NOTE } }); const result = await f.finish();
+    assert.equal(result.reason, 'stop check refused'); assert.equal(result.detail, reason);
+    assert.equal(result.outcome, 'refused'); assert.equal(result.uncertain, undefined);
+    assert.equal(calls.length, mode); assert.equal(f.kills(), 0);
+    t.mock.timers.reset();
+  }
+});
+
+test('final check refusal keeps before evidence', async t => {
+  const f = fixture(t, { onEnter: () => setTimeout(() => { f.session._cliBusy = false; f.setStatus('idle'); }, 10) });
+  checkFixture(f, number => number === 1 ? { stdout: JSON.stringify(TOKEN) } : { code: 1, stdout: 'note commit changed\n' });
+  f.start({ before: 'Save a note', finalCheck: { notePath: NOTE } });
+  const result = await f.finish();
+  assert.equal(result.reason, 'stop check refused'); assert.equal(result.detail, 'note commit changed');
+  assert.equal(result.wrote, true); assert.notEqual(result.submitted, 'no');
+  assert.equal(result.delivery?.ok, true); assert.equal(result.uncertain, undefined);
+  assert.equal(f.kills(), 0);
+});
+
+test('final check post verification state', async t => {
+  for (const [change, reason] of [['busy', 'session busy'], ['input', 'session has unsubmitted input'],
+    ['quiet', 'session input not quiet'], ['target', 'session target changed'],
+    ['composer', 'session composer unavailable']]) {
+    const f = fixture(t);
+    const calls = checkFixture(f, number => {
+      if (number === 2) {
+        if (change === 'busy') f.setStatus('busy');
+        if (change === 'input') f.input('draft');
+        if (change === 'quiet') f.input('x\x7f');
+        if (change === 'target') f.session.generation++;
+        if (change === 'composer') f.session.composerState = null;
+      }
+      return { stdout: number === 1 ? JSON.stringify(TOKEN) : '' };
+    });
+    f.start({ finalCheck: { notePath: NOTE } }); const result = await f.finish();
+    assert.equal(result.reason, reason); assert.equal(result.uncertain, undefined);
+    assert.equal(calls.length, 2); assert.equal(f.kills(), 0);
+    t.mock.timers.reset();
+  }
+  const late = fixture(t, { timeout: 40 });
+  const calls = checkFixture(late, number => {
+    if (number === 2) t.mock.timers.setTime(late.execution.deadline + 1);
+    return { stdout: number === 1 ? JSON.stringify(TOKEN) : '' };
+  });
+  late.start({ finalCheck: { notePath: NOTE } });
+  const result = await late.finish();
+  assert.equal(result.reason, 'stop check timed out');
+  assert.equal(result.uncertain, undefined);
+  assert.equal(calls.length, 2);
+  assert.equal(late.kills(), 0);
+});
+
+test('final check exit error', async t => {
+  for (const code of [3, 7]) {
+    const f = fixture(t);
+    checkFixture(f, number => number === 1 ? { stdout: JSON.stringify(TOKEN) } : { code, stderr: 'validator error\nmore' });
+    f.start({ finalCheck: { notePath: NOTE } }); const result = await f.finish();
+    assert.equal(result.reason, 'stop check failed'); assert.equal(result.detail, 'validator error');
+    assert.equal(result.uncertain, undefined); assert.equal(f.kills(), 0);
+    t.mock.timers.reset();
+  }
+  const overflow = fixture(t);
+  checkFixture(overflow, () => ({ code: 1, stdout: 'x'.repeat(5000) }));
+  overflow.start({ finalCheck: { notePath: NOTE } });
+  const result = await overflow.finish();
+  assert.equal(result.reason, 'stop check failed'); assert.equal(overflow.kills(), 0);
+  t.mock.timers.reset();
+  const signaled = fixture(t);
+  checkFixture(signaled, number => number === 1 ? { stdout: JSON.stringify(TOKEN) } : { signal: 'SIGTERM' });
+  signaled.start({ finalCheck: { notePath: NOTE } });
+  assert.equal((await signaled.finish()).reason, 'stop check failed');
+  assert.equal(signaled.kills(), 0);
+});
+
+test('final check malformed sample', async t => {
+  const f = fixture(t); const calls = checkFixture(f, () => ({ stdout: JSON.stringify({ noteCommit: TOKEN.noteCommit }) }));
+  f.start({ finalCheck: { notePath: NOTE } }); const result = await f.finish();
+  assert.equal(result.reason, 'stop check failed'); assert.equal(calls.length, 1); assert.equal(f.kills(), 0);
+});
+
+test('final check timeout', async t => {
+  const f = fixture(t, { timeout: 40 }); let killed = false;
+  const calls = checkFixture(f, () => ({ hang: true }));
+  const spawnCheck = f.lifecycle.spawnStopCheck;
+  f.lifecycle.spawnStopCheck = (...args) => {
+    const child = spawnCheck(...args); const kill = child.kill;
+    child.kill = () => { killed = true; return kill(); };
+    return child;
+  };
+  const pending = f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush(); await f.tick(40);
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    const result = await pending;
+    assert.equal(result.reason, 'stop check timed out'); assert.equal(result.uncertain, undefined);
+    assert.equal(calls.length, 1); assert.equal(killed, true); assert.equal(f.kills(), 0);
+  } finally { clearInterval(keepAlive); }
+});
+
+test('final check inherited stream deadline', async t => {
+  const { EventEmitter } = require('node:events');
+  const f = fixture(t, { timeout: 40 });
+  const groupKills = [], treeKills = [];
+  f.lifecycle.killStopCheckTree = async (pid, { isCurrent }) => { if (isCurrent()) treeKills.push(pid); return false; };
+  if (process.platform !== 'win32') t.mock.method(process, 'kill', (...args) => { groupKills.push(args); return true; });
+  let child;
+  f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
+  f.lifecycle.spawnStopCheck = () => {
+    child = new EventEmitter();
+    child.pid = 424242; child.exitCode = null; child.signalCode = null;
+    child.stdout = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
+    child.stderr = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
+    child.kill = () => { child.killed = true; return true; };
+    queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0); });
+    return child;
+  };
+  f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush(); await f.tick(40);
+  assert.equal(f.done(), false, 'the deadline must allow child close before settling');
+  await f.tick(499);
+  assert.equal(f.done(), false, 'the grace period must remain available');
+  await f.tick(1);
+  assert.equal(f.done(), true, 'the grace period must settle without close');
+  assert.equal(f.result().reason, 'stop check timed out');
+  assert.equal(f.kills(), 0);
+  assert.deepEqual(f.events.slice(-3).map(event => event[0]), ['result', 'release-mutex', 'release-fifo']);
+  assert.equal(child.stdout.destroyed, true);
+  assert.equal(child.stderr.destroyed, true);
+  if (process.platform !== 'win32') assert.deepEqual(groupKills, [], 'an exited leader must never be group-killed by its stale PGID');
+  else { assert.deepEqual(treeKills, [], 'an exited check must never be tree-killed by its stale PID'); assert.notEqual(child.killed, true); }
+});
+
+test('final check tree-kills a live validator by PID at the deadline', { skip: process.platform !== 'win32' }, async t => {
+  const { EventEmitter } = require('node:events');
+  const f = fixture(t, { timeout: 40 });
+  const treeKills = [];
+  f.lifecycle.killStopCheckTree = async (pid, { isCurrent }) => { if (isCurrent()) treeKills.push(pid); return true; };
+  f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
+  f.lifecycle.spawnStopCheck = () => {
+    const child = new EventEmitter();
+    child.pid = 424242; child.exitCode = null; child.signalCode = null;
+    child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+    child.stderr = Object.assign(new EventEmitter(), { destroy() {} });
+    child.kill = () => { child.killed = true; return true; };
+    return child;
+  };
+  f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush(); await f.tick(40); await f.tick(500);
+  assert.equal(f.result().reason, 'stop check timed out');
+  assert.deepEqual(treeKills, [424242]);
+});
+
+for (const [name, exited, expected] of [['a live leader', false, [[-424242, 'SIGKILL']]], ['an exited leader', true, []]]) {
+  test(`final check POSIX group kill with ${name}`, async t => {
+    const { EventEmitter } = require('node:events');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    const f = fixture(t, { timeout: 40 });
+    const groupKills = [];
+    f.lifecycle.killStopCheckGroup = (...args) => { groupKills.push(args); return true; };
+    f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
+    f.lifecycle.spawnStopCheck = () => {
+      const child = new EventEmitter();
+      child.pid = 424242; child.exitCode = null; child.signalCode = null;
+      child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+      child.stderr = Object.assign(new EventEmitter(), { destroy() {} });
+      child.kill = () => { child.killed = true; return true; };
+      if (exited) queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0); });
+      return child;
+    };
+    f.start({ finalCheck: { notePath: NOTE } });
+    await f.flush(); await f.tick(40); await f.tick(500);
+    assert.equal(f.result().reason, 'stop check timed out');
+    assert.deepEqual(groupKills, expected);
+  });
+}
+
+test('final check inherited stream overflow', async t => {
+  const { EventEmitter } = require('node:events');
+  const f = fixture(t);
+  let child;
+  f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
+  f.lifecycle.spawnStopCheck = () => {
+    child = new EventEmitter();
+    child.stdout = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
+    child.stderr = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
+    child.kill = () => { child.killed = true; return true; };
+    queueMicrotask(() => { child.emit('exit', 0); child.stdout.emit('data', Buffer.alloc(5000, 120)); });
+    return child;
+  };
+  f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush();
+  assert.equal(f.done(), false, 'overflow must allow child close before settling');
+  await f.tick(500);
+  assert.equal(f.done(), true, 'overflow must settle without close after the grace period');
+  assert.equal(f.result().reason, 'stop check failed');
+  assert.equal(f.kills(), 0);
+  assert.deepEqual(f.events.slice(-3).map(event => event[0]), ['result', 'release-mutex', 'release-fifo']);
+  assert.equal(child.stdout.destroyed, true);
+  assert.equal(child.stderr.destroyed, true);
+});
+
+test('final check overflow keeps its reason past the deadline', async t => {
+  const { EventEmitter } = require('node:events');
+  const f = fixture(t, { timeout: 40 });
+  if (process.platform !== 'win32') t.mock.method(process, 'kill', () => true);
+  let child;
+  f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
+  f.lifecycle.spawnStopCheck = () => {
+    child = new EventEmitter();
+    child.pid = 424243;
+    child.stdout = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
+    child.stderr = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
+    child.kill = () => { child.killed = true; return true; };
+    return child;
+  };
+  f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush(); await f.tick(20);
+  child.stdout.emit('data', Buffer.alloc(5000, 120));
+  await f.tick(30);
+  assert.equal(f.done(), false, 'overflow must allow child close before settling');
+  await f.tick(500);
+  assert.equal(f.done(), true, 'overflow must settle without close after the grace period');
+  assert.equal(f.result().reason, 'stop check failed');
+  assert.equal(f.kills(), 0);
+});
+
+test('final check reaps child on timeout', async t => {
+  const { spawn } = require('node:child_process');
+  const f = fixture(t, { timeout: 40 }); let pid, closed = false;
+  f.ctx.getStopCheckCommand = () => [process.execPath, '-e', 'setInterval(() => {}, 1000)', '--'];
+  f.lifecycle.spawnStopCheck = (file, argv, options) => {
+    const child = spawn(file, argv, options);
+    pid = child.pid;
+    child.once('close', () => { closed = true; });
+    return child;
+  };
+  const pending = f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush(); await f.tick(40);
+  const result = await pending;
+  assert.equal(result.reason, 'stop check timed out');
+  assert.ok(pid > 0);
+  assert.equal(closed, true, 'child close must precede the published result');
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal(f.kills(), 0);
+});
+
+test('final check timeout kills the validator process tree on Windows', { skip: process.platform !== 'win32' }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-tree-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pidFile = path.join(dir, 'grandchild.pid');
+  const script = [`const g = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });`,
+    `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid)); setInterval(() => {}, 1000);`].join(' ');
+  const real = ms => new Promise(resolve => setImmediate(resolve)).then(() => ms);
+  const waitFor = async (predicate, limitMs) => {
+    const start = process.hrtime.bigint();
+    while (!predicate()) {
+      if (Number(process.hrtime.bigint() - start) / 1e6 > limitMs) return false;
+      await real();
+    }
+    return true;
+  };
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const f = fixture(t, { timeout: 40 });
+  f.ctx.getStopCheckCommand = () => [process.execPath, '-e', script, '--'];
+  f.lifecycle.spawnStopCheck = require('node:child_process').spawn;
+  const pending = f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush();
+  assert.ok(await waitFor(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8') !== '', 15000), 'grandchild must start');
+  const grandchild = Number(fs.readFileSync(pidFile, 'utf8'));
+  t.after(() => { if (alive(grandchild)) try { process.kill(grandchild, 'SIGKILL'); } catch {} });
+  assert.equal(alive(grandchild), true);
+  await f.tick(40); await f.tick(500);
+  assert.equal((await pending).reason, 'stop check timed out');
+  assert.ok(await waitFor(() => !alive(grandchild), 10000), 'grandchild must be gone after the deadline');
+  assert.equal(f.kills(), 0);
+});
+
+test('final check unavailable', async t => {
+  for (const command of [null, [], ['relative']]) {
+    const f = fixture(t); const calls = checkFixture(f);
+    f.ctx.getStopCheckCommand = () => command;
+    f.start({ finalCheck: { notePath: NOTE } }); const result = await f.finish();
+    assert.equal(result.reason, 'stop check unavailable'); assert.equal(calls.length, 0); assert.equal(f.kills(), 0);
+    t.mock.timers.reset();
+  }
+  const f = fixture(t); checkFixture(f);
+  f.lifecycle.spawnStopCheck = () => { throw new Error('spawn denied'); };
+  f.start({ finalCheck: { notePath: NOTE } }); const result = await f.finish();
+  assert.equal(result.reason, 'stop check unavailable'); assert.equal(f.kills(), 0);
+  t.mock.timers.reset();
+  const unreadable = fixture(t); checkFixture(unreadable);
+  unreadable.ctx.getStopCheckCommand = () => { throw new Error('settings unreadable'); };
+  unreadable.start({ finalCheck: { notePath: NOTE } });
+  assert.equal((await unreadable.finish()).reason, 'stop check unavailable');
+  assert.equal(unreadable.kills(), 0);
+});
 
 test('bare stop calls the shared sidebar backend once and reports closed only after pinned exit', async t => {
   const f = fixture(t); f.start(); await f.flush();
