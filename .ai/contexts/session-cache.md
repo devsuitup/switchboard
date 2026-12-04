@@ -2073,394 +2073,250 @@ usable" and "dispose() is terminal", in `test/remote-index.test.js`.
 
 ## Project Archive and Delete
 
-Optional `global.hiddenProjectScopes[entry] = { alias }` restricts a hidden
-entry to the local host (`null`) or a named remote host. Existing Delete Project
-and Archive operations write no scope and retain their existing matching.
-Supplying a scope must never narrow an existing unscoped entry. No settings
-migration or new deletion flow is introduced. `isProjectHidden` in
-`public/worktree-nesting.js` is shared by Node
-and the renderer: bare unscoped paths match every host, qualified entries match
-their alias, and scoped entries additionally require the same alias. Callers
-that already normalize local paths pass their existing normalizer; scope lookup
-uses the original stored entry so Windows path normalization cannot lose it.
-Only prefixes satisfying the remote folder-key alias syntax are qualified;
-paths such as `/a::b` stay bare. `projectHiddenMatcher` parses and normalizes
-stored entries once per policy call. Descriptor filtering and local admission
-reuse that matcher for the project and its worktree parent, and empty hidden
-lists bypass path normalization.
+Project visibility separates persistent Project Archive, folder reappearance and selective deletion; the contracts below govern host/path matching and restoration.
 
-Local admission normalizes its target once and compares the derived worktree
-parent as-is, preserving the existing comparison when the worktree is missing
-but its repository exists. The matcher accepts a separate target normalizer for
-callers that already normalized their query. A project-cache pass shares one
-matcher across cached rows, empty groups, terminals and the background merge;
-each Memory list call builds one matcher for all its folders.
-
-The cache, archive projection, pending groups, working-set reload, worktree
-nesting, background descriptors, file lists and trigger resolver all use this
-matcher. Working-set fallback uses the persisted local project identity.
-File-list worker policy/version, archive retirement snapshots and sidebar
-invalidation include scopes. Writer hide accepts an optional third `{ alias }`
-argument; unhide/re-add remove the matching entry's scope. Re-add removes every
-local entry whose `visibilityPath` equals the added path's and whose scope
-admits the local host, with its kind, scope and archive time under the stored
-key, not only an entry spelled exactly like it: deletion stores the canonical
-spelling (lowercase on Windows), and an exact-string removal left a re-added
-Windows project hidden (#1188). Only equality counts: a hidden worktree group
-that hides the added path as a descendant stays, so adding one child does not
-reveal its siblings or the group. Worktree cleanup
-keeps its existing path-wide cache deletion and, with the same helper, removes
-every local hide entry whose `visibilityPath` equals the removed path's,
-whatever its scope, with its kind, scope and archive time under the stored key
-(#1304); a hide entry spelled differently from the path no longer outlives the
-worktree.
-
-On Windows, hidden matching also resolves 8.3 short spellings (`JEAN-B~1`,
-`RUNNER~1`) to their long form before comparing (#1304 item 2, decided
-2026-11-28). Linux and macOS make no new filesystem call: both helpers in
-`src/main/shared/long-path.js` return `null` there.
-
-Where realpath runs, and never on main's event loop:
-
-- **Projects query worker** (`workers/projects-query.js`, a worker thread):
-  one `createLongPathResolver()` per request, shared by its two
-  `buildProjectsFromCache(showArchived, { longPath })` builds, calling
-  `fs.realpathSync.native`. `buildProjectsFromCache` without `longPath` (the
-  writer's `compute` on main, for example Archive folder) keeps the plain
-  comparison and resolves nothing.
-- **Writer worker** (`session-index-commands.js`, run by
-  `workers/session-index-writer.js`): re-add, unhide and worktree cleanup each
-  build a fresh synchronous resolver.
-- **Main, asynchronously**: `writer.applyAndPersistArchived`
-  (`session-index-writer.js`), at the start of each of its retry attempts,
-  awaits `settleLongPathForms` (`fs.promises.realpath`, libuv threadpool) over
-  the local hide entries, each local project path, its worktree parent and its
-  sessions' `cwd`/`recordedCwd`. Settling works in at most three rounds per
-  attempt: each round rereads the current settings and resolves every
-  candidate not yet resolved with at most four `realpath` calls in flight, and retries once,
-  in the next round, a candidate whose resolution failed. It stops early at a
-  round with nothing left to resolve, and returns only the forms of paths in
-  its last read. After the await, the writer reads the
-  candidates once more, keeps only the forms of paths in that read, and runs
-  the synchronous filter; there is no await between that final read and the
-  filter, which reads the settings itself in the same turn. So a hide entry
-  added while an earlier round was pending is resolved in a later round, and an
-  alias that appears while another resolution is pending is caught by its
-  retry, within the three rounds. A path still unresolved after the last round,
-  or first seen in the final read, compares as typed, so a short spelling may stay visible until the next
-  pass. The synchronous pass `archive.applyAndPersistArchived` gets a lookup
-  over the kept forms (`longPathLookup`), which never touches the filesystem; a
-  path missing from them keeps the plain comparison.
-  `delete-worktree` (`main.js`) awaits `longPathForms` before Git removes the
-  directory, over the path being deleted and every local hide entry containing
-  `~` (not only those under the deleted path's parent, whose spelling may
-  itself differ), and passes the map to `writer.cleanupWorktree(path, log,
-  longForms)`; the worker looks it up first and falls back to its own resolver.
-  A hide entry stored under the worktree's short leaf therefore clears when the
-  deletion uses the long spelling.
-  Main's archive-workflow identity (`archiveProjectIdentity` through
-  `normalizeProjectPath`) already called `fs.realpathSync.native` per project
-  before this change and still does; this matching adds no synchronous call
-  there.
-
-Each resolver or precomputed map lives for one call (one projects request, one
-writer command, one assembly attempt, one deletion) and is never reused by a
-later call, so a folder created or removed between calls is seen by the next
-one. Within a call it resolves each distinct path once, or twice for a failed
-resolution during an assembly attempt. Its size is bounded by the distinct
-paths of that call; an assembly attempt also caps its rounds at three and
-retains only forms of paths in its latest candidate read, so settings that keep
-gaining new short paths cannot extend it. Keys are the spelling with
-separators, trailing slash and case normalized. Only a path containing `~` is
-resolved. A missing path is resolved through its deepest existing ancestor
-that still contains `~`, keeping the missing tail as spelled, so a removed
-worktree under a short-spelled home still expands; a path that cannot be
-resolved keeps its current normalization and is never an error. Remote
-(`alias::`) paths are never resolved.
-
-`visibilityPath` takes the resolver as an optional third argument;
-`longVisibilityPath(resolver)` wraps it for `projectHiddenMatcher`, which hands
-it to `sessionUnderPath` for hidden worktree groups and keeps bare entries
-matching remote hosts. A Claude worktree folder grouped under its repository
-carries the repository as `cwd` (the cache pass now passes `row.projectPath`
-for Claude rows as the assembled sessions already did) and the worktree only in
-its encoded folder name. When the folder name extends the encoded `cwd`,
-`sessionUnderPath` swaps that encoded prefix for the encoded long form of the
-`cwd` and compares the result with the encoded long form of the hide entry,
-under the same worktree-suffix rule as the plain comparison.
-
-What is not covered:
-
-- **Short names without `~`.** Windows generates `NAME~N` aliases, but
-  `SetFileShortNameW` can assign any 8.3 name; such a name is not resolved.
-- **Links.** `realpath` also follows junctions and symbolic links. A path that
-  contains `~` and crosses a junction collapses to the junction's target, so
-  it no longer matches a hide entry spelled through the junction; a path
-  without `~` is never resolved, so its links are untouched.
-- **A removed short segment with nothing carried.** When a worktree whose own
-  directory name is the short segment is gone and no long form was captured
-  before removal, the ancestor walk keeps that segment short. `delete-worktree`
-  captures the deleted path and every stored `~` hide entry; other removals do
-  not.
-- **Plain comparisons kept:** the renderer's pending-session reinjection
-  (`public/app.js` `isProjectHidden` while reinserting pending sessions) and
-  its other checks, which cannot touch the filesystem; `file-lists.js`
-  (Memory lists); `trigger-actions.js`; the projection diagnostics after
-  assembly (`main.js` get-projects); `buildProjectsFromCache` run on main;
-  background descriptors built outside the project-cache pass, which hands
-  them its own matcher; and encoded transcript folder names whose prefix is
-  not the session's `cwd`. `main.js`'s settings-archive and schedule checks
-  compare `normalizeProjectPath` (realpath) results already.
-
-`test/visibility-long-path.test.js` feeds a fake short-to-long map on every OS
-and, on Windows, real 8.3 spellings of directories under `os.tmpdir()`
-(skipped when the volume has 8.3 names disabled): the cache pass with the row
-shape the cache stores, main's assembly with no synchronous realpath from the
-matching modules, cleanup after removal, and the `delete-worktree` handler.
-`test/long-path.test.js` covers both helpers with injected realpath functions.
-
-Global Settings already rereads and spreads the latest global
-record on Save, preserving scopes alongside archive state without a new form
-field.
-
-Project Settings offers **Archive Project** and **Delete Project** (#568).
-Archive writes only the existing `global.hiddenProjects` array through
-`archive-project-settings`. Bare paths keep their historical all-host matching;
-`alias::path` entries match only that host. There is no key migration. Old Hide
-entries remain listed in Global Settings → **Archived**; entries marked
-as deleted are excluded. Folder archives share this manager, with separate badges
-and restore semantics described below. A combined row clears the project archive
-first; that existing writer operation also clears its folder archive and preserves
-the disabled schedules as an offer.
-
-Archive keeps `project:<path>`, cache metadata, session rows, search rows and
-`scheduleProjects`. `buildProjectsFromCache` already filters hidden entries;
-`applyAndPersistArchived` also filters them after merging remote placeholders,
-before any folder-archive reappearance logic. `loadProjects` excludes exact
-hidden projects when reinserting pending sessions, and retains the existing
-worktree-parent filtering. Archive does not stop running processes.
-
-`unarchive-project(entry)` refuses entries marked `delete` before any effects
-with `{ error, code: 'DELETED' }`; a missing hidden entry returns
-`{ error, code: 'NOT_ARCHIVED' }`.
-For an archived or legacy entry, it refreshes its encoded local
-or mirrored folder, clears any folder-archive entry for the same group and
-removes its hidden entry. `global.hiddenProjectKinds` records how each entry
-got there (`archive` or `delete`); an entry without a mark is a legacy Hide.
-A local restore adds the schedule registration only for a legacy entry whose
-folder exists, and resets the project's catch-up record; Archive never touches
-the registry, and a deleted entry is never registered again. Refresh is
-needed to rebuild legacy caches and pick up transcript changes made
-while archived; an ordinary Archive requires no cache deletion. Missing
-project settings fall through to global settings and `SETTING_DEFAULTS`.
-Folder-archive schedule files remain under their separate re-enable-offer flow.
-
-The legacy `remove-project` implementation writes the hidden
-entry, deletes that folder's cache and search rows, deletes `project:<path>` and
-removes its schedule registration. `removeProjectLegacy` names this bridge; neither
-current Delete entry point calls it. Both use selective token-based deletion as
-documented in [project-delete.md](project-delete.md). The legacy implementation's directory, transcripts, schedule files
-and session metadata are not deleted. This is separate from Delete worktree
-from disk (#474). Adding the project again later rebuilds defaults.
-
-Delete also marks the entry `delete`, and the Settings list leaves marked-deleted
-entries out, since a deleted project is gone rather than archived. The list
-escapes entries and invokes Unarchive directly; Save rereads
-global settings to retain current archive state. Archive Project in Settings
-and the worktree header runs without asking and shows a 10-second Undo notice.
-`archive-project-settings` returns `{ ok: true, entry }`; both surfaces pass
-that exact stored entry to `showProjectArchiveUndo` in `public/sidebar.js`.
-Undo calls `unarchiveProject(entry)` and reloads projects; it never reconstructs
-the host-qualified key in the renderer. Failed Undo shows a persistent error
-notice, except that `code: 'NOT_ARCHIVED'` means Undo is already done,
-independently of the error text. `showAppNotice` returns the notice element so
-the project helper can stamp it with the current `loadProjects.state.started`
-generation. Accepted `loadProjects` snapshots clear project Undo notices whose
-entries are no longer hidden or are marked `delete`, including changes from
-other paths, only if their job started after the notice's generation stamp.
-An older job that read settings before Archive cannot clear the fresh Undo.
-After worktree Archive removes its button, focus returns to the surviving
-project header, or the sidebar when that header is gone, if focus is on the body.
-This edits `hiddenProjects`, separate from folder Archive and its
-`undo-archive-project` reverse path. Delete keeps `showChoiceDialog`, with a
-destructive confirm and cancel focus. The former worktree Hide control passes
-its host-qualified folder key. Tests: `project-settings-archive.test.js`.
+- `global.hiddenProjectScopes[entry] = { alias }` restricts a stored hide entry to local (`null`) or one remote host;
+  scope lookup uses the original key, before normalization.
+- Project Archive writes no scope. Token-based Delete scopes a new hide entry to the deleted host, preserves an existing
+  matching entry's scope and never narrows an existing unscoped entry. Legacy `remove-project` still writes no scope.
+- Supplying `{ alias }` to `hideProject` must never narrow an existing unscoped hide.
+- Reuse `isProjectHidden`/`projectHiddenMatcher` in Node and renderer: bare unscoped paths match every host, qualified
+  entries only their alias, and scopes additionally require alias equality. Only valid remote-folder alias prefixes
+  qualify; `/a::b` stays bare. No key migration.
+- `projectHiddenMatcher` parses/normalizes entries once per policy call; empty lists bypass normalization. Pass existing
+  normalizers and, for pre-normalized queries, the separate target normalizer.
+- Descriptor filtering and local admission reuse the matcher for project/worktree parent. Admission normalizes its
+  target once and compares the derived parent as-is, including missing worktrees with an existing repository.
+- One project-cache pass shares its matcher across rows, empty groups, terminals and background merging; one Memory list
+  call shares it across folders. Archive projection, pending groups, working-set reload, worktree nesting, descriptors,
+  file lists and trigger resolution use the same policy; working-set fallback uses persisted local identity.
+- Scopes participate in file-list policy/version, archive retirement snapshots and sidebar invalidation. Writer
+  `hideProject(entry, kind, scope)` accepts third argument `{ alias }`; unhide/re-add remove the corresponding stored
+  scope.
+- Re-add removes every local hide entry with equal `visibilityPath` whose scope admits local, plus its kind, scope and
+  archive time under the original key. Equality only: adding a descendant never reveals a hidden worktree group or its
+  siblings.
+- Deletion stores canonical paths, lowercase on Windows; re-add compares normalized equality, never only the original
+  spelling (#1188).
+- Worktree cleanup (#1304) retains path-wide cache/search deletion and removes every equal local hide entry regardless of scope,
+  with its stored kind, scope and archive time.
+- Windows hidden matching resolves `~`-bearing 8.3 spellings before comparing (decided 2026-11-28, #1304 item 2; pinned
+  by `test/visibility-long-path.test.js`). Non-Windows resolvers return null without filesystem calls.
+- `workers/projects-query.js` creates one `createLongPathResolver()` per request for both archive views; re-add, unhide
+  and cleanup create fresh writer-worker resolvers using `fs.realpathSync.native`. `buildProjectsFromCache` without
+  `longPath`, including main's `compute`, performs plain matching.
+- Each main archive-assembly attempt awaits `settleLongPathForms` over local hide entries, project paths, worktree
+  parents and session `cwd`/`recordedCwd`. Its defaults are `rounds = 3`, `concurrency = 4`; failed candidates get at
+  most two resolution attempts.
+- Each settling round rereads candidates, resolves new paths and retries failures once in a later round; stop when none
+  remain. Keep only the latest read's forms, then prune against one final read immediately before synchronous filtering,
+  with no intervening await.
+- Paths still unresolved or first seen in that final read compare as typed until a later pass. `longPathLookup` performs
+  no filesystem I/O; newly added entries/aliases are caught only within the bounded settling rounds.
+- Before Git removes a worktree, `delete-worktree` awaits `longPathForms` for the target and all local `~` hide entries,
+  including different parent spellings. Pass the map to `writer.cleanupWorktree(path, log, longForms)`; worker lookup
+  precedes its resolver fallback, preserving short-leaf cleanup after removal.
+- Visibility matching adds no synchronous realpath on main. Archive-workflow identity through
+  `archiveProjectIdentity`/`normalizeProjectPath` retains its existing synchronous realpath per project.
+- Resolvers/maps live for one request, command, assembly attempt or deletion, never across calls. Cache normalized
+  separator/trailing-slash/case keys once per distinct path (twice after an assembly failure); distinct candidates and
+  bounded rounds bound memory/work, even if settings keep gaining paths.
+- Resolve only paths containing `~`, walking the deepest existing ancestor still containing `~` and retaining the
+  missing tail. Failure keeps ordinary normalization without error; remote `alias::` paths are never resolved by
+  visibility callers.
+- `visibilityPath` accepts a third resolver argument; `longVisibilityPath(resolver)` passes it through the matcher to
+  `sessionUnderPath`, retaining bare-entry remote matching. Claude rows pass `row.projectPath` as `cwd`; grouped
+  worktree ownership may exist only in the encoded source folder.
+- When a Claude source folder extends encoded `cwd`, `sessionUnderPath` substitutes encoded long `cwd` and compares with
+  the encoded long hide entry under the same worktree-suffix rule; never guess a different prefix.
+- External Windows assumption (UNVERIFIABLE): custom 8.3 aliases assigned by `SetFileShortNameW` may lack `~`; this
+  matcher does not resolve them.
+- Pitfall: realpath follows junctions/symlinks for `~` paths, potentially collapsing away a junction spelling used by a
+  hide entry. Paths without `~` retain their links.
+- A removed short leaf cannot expand without a form captured before removal. `delete-worktree` captures target and
+  stored short hides; other removal paths do not.
+- Plain matching remains in renderer checks/pending reinjection, Memory lists, triggers, post-assembly diagnostics, main
+  cache builds, separately built background descriptors and encoded folders without the `cwd` prefix. Main's
+  settings-archive/schedule checks already compare `normalizeProjectPath` results.
+- Tests: `test/visibility-long-path.test.js` covers fake mappings on all OSes, stored Claude row shape, assembly without
+  matching-module sync realpath, cleanup after removal and the delete handler; real Windows `os.tmpdir()` 8.3 cases skip
+  if disabled. `test/long-path.test.js` injects realpath into both helpers.
+- Global Settings Save uses serialized `saveGlobalSettings` and writer `mergeGlobal` to merge the latest global record,
+  preserving scopes/archive state without a scope form field.
+- Project Settings (#568) offers Archive Project and Delete Project. `archive-project-settings` writes `global.hiddenProjects`,
+  `hiddenProjectKinds: 'archive'` and `hiddenProjectArchivedAt`; bare paths retain all-host matching, qualified entries
+  match their host.
+- Settings → Archived lists legacy Hide and project/folder archives, excluding `delete` entries, with separate badges. A
+  combined entry restores Project first; that operation clears its folder archive and retains disabled schedules as an
+  offer.
+- Project Archive keeps `project:<path>`, cache/folder metadata, sessions, search and `scheduleProjects`; it stops no
+  process. Hidden filtering runs in cache and after remote placeholders, before folder reappearance; pending reinjection
+  also filters exact hides and hidden worktree parents.
+- `unarchive-project(entry)` returns `DELETED` for marked-deleted entries or `NOT_ARCHIVED` if absent, before effects.
+  Otherwise refresh its encoded local/mirror folder, clear the matching folder archive and remove the hide. No kind
+  means legacy Hide; only an existing local legacy directory regains schedule registration.
+- Local unarchive resets schedule catch-up; Archive keeps the registry and deleted entries never regain registration
+  through Unarchive. Refresh repairs legacy caches/archived transcript changes; missing project settings fall through to
+  global and `SETTING_DEFAULTS`. Folder schedules use their separate offer flow.
+- `removeProjectLegacy` invokes legacy `remove-project`: hide, delete that folder's cache/search, `project:<path>` and
+  schedule registration; retain directory, transcripts, schedule files and session metadata. Re-add rebuilds defaults.
+  Current Delete surfaces use selective token-based deletion ([project-delete.md](project-delete.md)), separate from
+  Delete worktree from disk.
+- Project Archive runs without confirmation in Settings/worktree header and passes the exact returned `{ ok: true, entry
+  }` to `showProjectArchiveUndo`, never reconstructing host keys. Undo uses `unarchiveProject(entry)` then reloads;
+  `NOT_ARCHIVED` means already undone, other failures show a persistent error.
+- Settings → Archived escapes displayed entries and invokes `unarchiveProject` directly; deleted entries carry
+  `hiddenProjectKinds[entry] = 'delete'`.
+- Undo uses `showAppNotice`'s inline `10_000` ms undo duration. Its returned element records
+  `loadProjects.state.started`; only a newer accepted load may clear `archive-project:` notices for entries no longer
+  hidden or now deleted. Old loads cannot clear fresh Undo.
+- After the worktree Archive button disappears, restore body focus to its surviving project header or sidebar. The
+  control passes the host-qualified folder key. Project Undo edits `hiddenProjects`; folder Undo uses
+  `undo-archive-project`. Delete retains `showChoiceDialog`, destructive confirm and cancel focus. Test:
+  `test/project-settings-archive.test.js`.
 
 ## Archived projects (issue #473)
 
-**Archive folder** on a project header hides the folder, and its nested
-worktree folders, until a session it did not hold at archive time appears in
-it. The state is the `archivedProjects` settings row:
-`{ [entry]: { archivedAt, knownSessionIds, disabledSchedules, disabledByArchive, priorOffer } }`.
+Folder Archive snapshots known sessions and disabled schedules so reappearance and Undo preserve user state.
 
-`get-projects` filters these groups on main using the acknowledged settings
-mirror. Unchanged archive state does not enter the writer queue. Reappearance
-sends only archive keys and a revision to the writer, which atomically validates
-the snapshot, removes those entries and merges schedule re-enable offers.
-Conflicts refresh the mirror and recompute, with three attempts maximum; project
-lists never cross the writer transport. See `session-index-writer.md` for ordering.
-
-- **Entry.** `archivedEntry(alias, projectPath)` in `archived-projects.js`:
-  `path.resolve(projectPath)` for a local group,
-  `<alias>::<posix-normalised path without trailing slash>` for a remote one.
-  A bare entry matches the local group only, unlike a bare `hiddenProjects`
-  entry, which matches every host.
-- **Rule.** `applyArchivedProjects(projects, archived, showArchived)` is pure
-  and runs in `get-projects` (through `applyAndPersistArchived`) on the output
-  of `mergePlaceholderSessions(buildProjectsFromCache(showArchived))`:
-  1. a group whose entry is stored comes back when it holds a session with no
-     `parentSessionId`, not archived, and not in `knownSessionIds`; its entry
-     is cleared;
-  2. a visible worktree group (`worktreeParentPath`, same alias) clears its
-     parent's entry, so the parent header comes back to hold it. A cleared
-     parent does not clear its children;
-  3. a group whose entry remains is dropped unless `showArchived`, so Show
-     archived and search (which renders from `cachedAllProjects`) still see it.
-  The setting is written back only when an entry was cleared.
-- **Main-process side.** `archive-project`, `undo-archive-project`,
-  `reenable-project-schedules` and `dismiss-schedule-reenable-offer` use the
-  session-index writer with effects supplied by `archiveDeps()` in `main.js`.
-  Synchronous setting changes run in `session-index-commands.js` on the worker;
-  schedule file effects stay on main, outside SQLite transactions. The injectable
-  helpers in `archived-projects.js` also exercise the reverse path directly.
-- **Folder Undo (#565 PR5a).** Archive returns its `archivedAt`. Each record
-  preserves the consumed `scheduleReenableOffers[entry]` as `priorOffer` (or null),
-  and records only this Archive's successful disables as `disabledByArchive`.
-  `disabledSchedules` still includes earlier offered files that remain off.
-  `undoArchiveProjectFolders(groups, archivedAt)` checks every group's current
-  timestamp before any mutation; a missing or changed record refuses the whole
-  Undo. The writer removes the entries without retiring them into new offers,
-  restores each prior offer, then acknowledges the exact file lists to main.
-  Main calls `reenableScheduleFiles` with each group's own root and reports
-  `enabled`/`failed`; files already changed or deleted are skipped. Undo does not
-  alter session archive flags or restart processes. `showFolderArchiveUndo` calls it with the returned timestamp, then clears archive flags only for rows successfully archived by that click. It offers ten-second Undo after an actual stop or an empty-options Archive; an idle configuration dialog has no Undo. The notice names archived worktree paths and successfully disabled schedules. Its `archive-folder:` identity is outside `loadProjects` project-Undo reconciliation, so pre-Archive loads cannot clear it and no load-generation stamp is needed. A stale reverse-path refusal leaves session flags untouched.
-- **Snapshot.** `archiveProjectFolders` computes `knownSessionIds` per group,
-  after `refreshFolder` of every folder of the group (the `row.folder` of its
-  cached rows with the same alias and entry, plus its encoded folder, kept when
-  the directory exists): the top-level ids of the group in
-  `mergePlaceholderSessions(buildProjectsFromCache(true))` (archived rows, plain
-  terminals, remote placeholders), the `activeSessions` keys of the group and
-  their `realSessionId`, and the `*.jsonl` basenames on disk. A running
-  session belongs to the group when `archivedEntry(session.host, projectPath)`
-  equals the group's entry: a local entry is an absolute path and a remote one
-  starts with `<alias>::`, and an alias holds no `:`, so the entry comparison
-  already separates hosts.
-- **Order.** The snapshot is taken and the entries written before any schedule
-  is disabled, so a failure while taking it disables nothing; each disabled
-  file is then added to its entry and the entries written again. If that second
-  write fails, the error response carries `disabled` and the renderer's alert
-  names the schedules that were turned off.
-- **Refusal while indexing.** `get-project-archive-plan` and `archive-project`
-  refuse while `!isInitialScanComplete()`: a snapshot taken from a partial cache
-  would miss sessions and the folder would reappear on its own.
-- **Schedules.** `archivePlanForGroups` lists the enabled schedules of the
-  local groups in the schedule registry; `archive-project` re-scans and disables
-  only the ones the renderer confirmed — see
-  [schedule-runner.md](schedule-runner.md) ("Disabling a schedule file").
-- **Clearing by hand.** Settings → Archived lists the keys of `archivedProjects`
-  alongside non-deleted `hiddenProjects`, merging an exact entry into one row with
-  Project and Folder badges. `unarchive-folder(entry)` calls the writer's
-  `clearArchivedEntry` and sends one `projects-changed('archive')` notification on
-  success; missing entries return `NOT_ARCHIVED`. The own-key check precedes
-  writer normalization: `vps::/srv/x/` cannot restore stored `vps::/srv/x`.
-  `add-project` and
-  `delete-worktree` retain their existing clearing paths. A plain folder restore
-  keeps session archive flags and schedule file bytes unchanged. The existing
-  clearing helper moves disabled schedules into a re-enable offer, preserving
-  unrelated offers. Folder Undo remains the separate timestamp-checked path.
-  Recovery notices for a failed Undo or partial Archive expose **Open Archived**.
-  Partial Archive notices also explain that retrying Archive folder requires
-  restoring the folder in Archived first, with either Schedules tab setting.
-  Folder rows show disabled schedule counts only above zero, using singular
-  "1 schedule off" for one file.
-- **Re-enable offers.** An entry records `disabledSchedules`, the files the
-  archive actually disabled. When an entry leaves `archivedProjects` (a
-  reappearance in `get-projects`, or `clearArchivedEntry`), a non-empty list
-  moves to the `scheduleReenableOffers` setting, `{ [entry]: { disabledSchedules,
-  archivedAt, failed? } }`, in the same synchronous step. `get-projects` marks
-  each listed project holding an offer with `reenableOffer: { names, failed? }`,
-  names read from the files still present. The sidebar shows it as an inline
-  notice in the group (`buildReenableNotice`); **Turn back on** calls
-  `reenable-project-schedules`, which turns back on the files still reading
-  `enabled: false` and keeps only the failures in the offer, so the notice
-  stays and reports them; **Dismiss** calls `dismiss-schedule-reenable-offer`.
-  Archiving the folder again deletes its offer and carries the offered files
-  that still read `enabled: false` into the new entry's `disabledSchedules`,
-  so they are offered again on the next reappearance. A group holding an offer
-  is never auto-collapsed, so the notice stays in view.
-- **Differences from project Archive.** `archive-project` deletes no setting,
-  cache row, search row or schedule registration, and a new session brings the
-  folder back. Project Archive uses `global.hiddenProjects`, suspends schedules
-  without editing their files, and needs explicit Unarchive or Add Project.
-- **Renderer.** `archiveProjectFolder` (`public/sidebar.js`) reads the groups
-  and sessions from `cachedAllProjects`, never from the rendered list, which is
-  a search projection during a search; with no matching cached group it only
-  reloads. Every stop is attempted first; one refusal leaves
-  everything unarchived, and the sessions already stopped stay stopped. The dialog is `showChoiceDialog`
-  (`public/choice-dialog.js`). Each Archive planning pass checks every local
-  part's background job once and reuses that result for its stop plan. After
-  confirmation a new pass refreshes those checks; execution with that fresh
-  plan skips its own background refusal scan, retaining local and remote
-  stop-time liveness checks. The sessions checkbox updates its stop wording
-  and danger state from its remembered value and whenever it is toggled.
-  Empty folders with no disableable schedules skip the dialog and keep the
-  schedule stays-enabled reasons in their Undo notice. A stale folder Undo
-  says nothing was undone because the folder was archived or restored again,
-  without retry advice.
-- **Worktree nesting.** `renderProjects` nests a worktree group only under a
-  listed group of the same alias and repository path
-  (`public/worktree-nesting.js`, a classic `<script>` in the renderer that
-  `archived-projects.js` also `require()`s, so both sides follow the same
-  regex). A worktree whose repository is hidden on its host (`hiddenProjects`,
-  bare or `<alias>::` entry, matched exactly as `isProjectHidden` does) carries
-  `hiddenRepository`, set in `applyAndPersistArchived`, and is drawn nowhere:
-  `isProjectHidden` hides exact paths only, so hiding a repository has to hide
-  its worktree groups this way. The rule is `isHiddenRepositoryWorktree`
-  (`public/worktree-nesting.js`); `loadProjects` (`public/app.js`) applies it
-  too to the group it builds for a pending session, reading
-  `global.hiddenProjects` only when that session is in a worktree. Any other
-  worktree whose repository is not listed is drawn at top level.
-- **Cold scan.** A folder not yet in `cache_meta` during the initial scan shows
-  empty under its decoded path, which does not match its entry; it hides again
-  once indexed. Matching on the folder key instead would break the remote and
-  merged-folder cases.
+- Archive folder hides a group and nested worktree groups until a previously unknown eligible session appears.
+  `archivedProjects[entry]` holds `{ archivedAt, knownSessionIds, disabledSchedules, disabledByArchive, priorOffer }`.
+- Main filters `get-projects` using acknowledged settings; unchanged archive state never enters the writer queue.
+  Retirement sends keys, a snapshot of archive/hide/scope/offer settings and workflow epoch proof. Project lists never
+  cross that transport. The writer validates the snapshot and atomically retires entries into offers.
+- `WRITER_STALE` recomputes against refreshed mirrored settings, with at most three attempts (inline `attempt === 2`
+  limit). See [session-index-writer.md](session-index-writer.md) for ordering.
+- `archivedEntry(alias, projectPath)` uses local `path.resolve` or `<alias>::<posix-normalised path without trailing
+  slash>`. Bare folder-archive entries match local only; bare `hiddenProjects` entries match all hosts.
+- Pure `applyArchivedProjects` follows `mergePlaceholderSessions(buildProjectsFromCache(showArchived))`: an unarchived
+  top-level ID outside `knownSessionIds` clears its entry, subject to regrouped-worktree compatibility under "Repository
+  grouping for harness worktrees (#1137)".
+- A visible worktree group clears the same-alias parent's archive so its header can contain it; clearing a parent does
+  not clear children. Remaining archived groups disappear unless `showArchived`; search uses `cachedAllProjects`. Write
+  settings only when clearing entries.
+- `archive-project`, `undo-archive-project`, `reenable-project-schedules` and `dismiss-schedule-reenable-offer` use the
+  writer and main's `archiveDeps()`. Worker commands own SQLite settings; schedule-file effects stay on main outside
+  transactions. Injectable `archived-projects.js` helpers also cover the reverse path.
+- Archive returns `archivedAt`, stores the consumed offer as `priorOffer` (or null), and records only this Archive's
+  successful disables in `disabledByArchive`; `disabledSchedules` also retains prior offered files still off.
+- Folder Undo (#565 PR5a): `undoArchiveProjectFolders(groups, archivedAt)` validates all current timestamps before mutation: any missing/changed
+  record refuses all Undo. Writer removes entries without making new offers, restores prior offers and ACKs exact file
+  lists; main re-enables using each group's root and reports `enabled`/`failed`, skipping deleted/changed files.
+- Backend Folder Undo neither changes session archive flags nor restarts processes; after success,
+  `showFolderArchiveUndo` clears only rows archived by that click. A stale refusal leaves flags intact.
+- Offer Folder Undo after an actual stop or an empty-options Archive, never for an idle configuration dialog; use the
+  shared inline `10_000` ms undo duration. Name archived worktrees and disabled schedules. Its `archive-folder:`
+  identity bypasses project-Undo reconciliation and needs no load-generation stamp.
+- Before snapshotting, refresh every existing encoded folder and cached `row.folder` for the same project/alias.
+  `knownSessionIds` unions top-level IDs from the all-archive view plus placeholders (including archived rows/plain
+  terminals), matching `activeSessions` keys/`realSessionId`, and disk `*.jsonl` basenames. A running session belongs to the group when
+  `archivedEntry(session.host, projectPath)` equals the group's entry (local = absolute path, remote starts `<alias>::`,
+  an alias holds no `:`), which separates hosts.
+- Persist the snapshot/entries before disabling schedules: snapshot failure disables nothing. Record successful disables
+  afterward; if completion persistence fails, return `disabled` so the renderer names files already turned off.
+- Both plan and Archive refuse while `!isInitialScanComplete()`; a partial known-ID snapshot must not make an archive
+  reopen itself.
+- `archivePlanForGroups` lists enabled schedules of registered local groups. Archive rescans and disables only
+  renderer-confirmed, disableable files; see [schedule-runner.md](schedule-runner.md), "Disabling a schedule file".
+- Settings → Archived merges exact Project/Folder entries into one row, excluding deleted projects.
+  `unarchive-folder(entry)` checks the stored own key before writer normalization, returns `NOT_ARCHIVED` if absent,
+  otherwise clears via `clearArchivedEntry` and sends one `projects-changed('archive')`; `vps::/srv/x/` cannot restore
+  `vps::/srv/x`.
+- Add Project/worktree deletion retain their clearing paths. Plain folder restore preserves session flags and schedule
+  bytes, moving disabled files into an offer without disturbing unrelated offers. Folder Undo is the separate
+  timestamp-checked reverse path.
+- Failed Undo/partial Archive notices offer **Open Archived**. Partial Archive explains that retry needs restoration
+  there first, with either Schedules-tab setting. Folder rows show only positive disabled counts, with `1 schedule off`
+  for one.
+- Retiring an archive with disabled files synchronously moves them to `scheduleReenableOffers[entry] = {
+  disabledSchedules, archivedAt, failed? }`. Listed projects receive `reenableOffer: { names, failed? }` from files
+  still present.
+- `buildReenableNotice` offers **Turn back on** (`reenable-project-schedules`) for files still `enabled: false`,
+  retaining/reporting only failures; **Dismiss** calls `dismiss-schedule-reenable-offer`. Re-archive consumes the offer
+  and carries still-disabled files forward. Offers prevent auto-collapse.
+- Folder Archive deletes no settings/cache/search/registration and reopens for a new session. Project Archive suspends
+  schedules through `global.hiddenProjects` without editing files and needs explicit Unarchive/Add Project.
+- `archiveProjectFolder` reads groups/sessions from `cachedAllProjects`, never the search-filtered DOM. If its cached
+  group is absent, show the index-unavailable failure notice and reload without archiving.
+- Attempt all planned stops before archiving; one stop refusal leaves all rows/folders unarchived and already-stopped
+  sessions stopped. Each planning pass checks every local part's background job once; recheck after confirmation, reuse
+  that fresh plan at execution, retaining local/remote stop-time liveness checks.
+- `showChoiceDialog` updates the sessions checkbox's stop wording/danger from remembered and toggled values. Empty
+  folders without disableable schedules skip it and retain stays-enabled reasons in Undo. Stale Undo says nothing was
+  undone because the folder was archived/restored again, without retry advice.
+- `renderProjects` nests worktrees only under a listed same-alias repository. Node `require()` and the renderer classic
+  script share `public/worktree-nesting.js`/its regex; other worktrees stay top-level.
+- A hidden repository's separate worktree groups get `hiddenRepository` and are not rendered; pending worktree groups
+  use `isHiddenRepositoryWorktree` too. `isProjectHidden` matches exact paths plus worktree-entry descendants/source
+  membership, so repository hiding still needs the parent check. Pending reinjection applies the repository rule only to
+  worktree paths.
+- During initial scan, an uncached folder may show empty under a decoded path that does not match its archive entry,
+  then hide after indexing. Do not substitute folder-key matching: remote and merged-folder identities differ.
 
 ## If you change this, also check
 
-- `archived-projects.test.js` — covers the archived-folder rule, the snapshot sources, the worktree step, the archive plan and the re-enable offers
+- `archived-projects.test.js` — covers the archived-folder rule, the snapshot sources, the worktree step, the archive
+  plan and the re-enable offers
 - `dom-project-archive-folder.test.js` — covers the **Archive folder** flow and the alias-aware worktree nesting
 - `dom-choice-dialog.test.js` — covers `showChoiceDialog`
 - `archive-project-wiring.test.js` — covers the `main.js`, `preload.js` and `dialogs.js` wiring of archived folders
-- `archive-project-assembly.test.js` — covers `archiveProjectFolders`, `reenableOfferedSchedules` and `dismissReenableOffer` with their effects injected
+- `archive-project-assembly.test.js` — covers `archiveProjectFolders`, `reenableOfferedSchedules` and
+  `dismissReenableOffer` with their effects injected
 - `app-pending-hidden-repository.test.js` — covers the pending-session group of a hidden repository's worktree
 - `remote-hosts.test.js` — covers folder-key parsing, alias validation and the `isSafeRelPath` guard
-- `remote-mirror.test.js` — covers the inventory diff, the no-op second pull, deletions, and both failure modes, against a fake transport
-- `remote-transport.test.js` — covers the ssh/scp argv, inventory parsing, the timeout kill and `dispose()`, with `spawn` injected; also covers `LIST_COMMAND`'s exact text (issue #211's `.key`-exclusion and single-ssh-call pins), `splitListOutput()` and `parseSessions()`; and (issue #278) `listFiles()` marking a live descriptor `descriptorOnly` against the same call's own inventory, keeping a descriptor-only entry while still dropping a dead (`ALIVE:0`) one
-- `remote-transport-shell.test.js` — runs `LIST_COMMAND` through a real `sh -c`, not a fake stdout fixture: a missing `.claude/projects` must yield a non-zero exit status, a failing `find` in an existing directory must retain its non-zero status, a missing `.claude/sessions` must still exit 0 with the marker present, a `.key` file, a directory and a symlink named like a descriptor must all be excluded from what reaches stdout (counted by ALIVE markers, so the check does not depend on whether the valid descriptor's pid is alive), and (F9) the ALIVE marker follows the presence of the pid's directory — decided on every host by pointing the command's `/proc/$pid` check at a directory the test creates, and against the real `/proc` on Linux only, with the test runner's own pid as the live one
-- `remote-index.test.js` — covers "no host declared: no timer, no ssh call", the 60 s floor, per-host failure isolation and alias pruning, and that `getRemoteSessions()` is cleared (not left stale) after a cycle whose `sync()` throws; and (issue #278) `getPlaceholderSessions()`/`getAllPlaceholderSessions()` synthesizing and then dropping a placeholder once its transcript is indexed, and `findSessionAlias()`
-- `remote-indexing-e2e.test.js` — covers the `<alias>::` prefix reaching session rows, the search entries, the metrics and the sidebar
-- `merge-placeholder-sessions.test.js` — covers `main.js`'s `mergePlaceholderSessions()` (issue #278): appending to an existing project group, creating a new one, and never duplicating a session id a real row already won
+- `remote-mirror.test.js` — covers the inventory diff, the no-op second pull, deletions, and both failure modes, against
+  a fake transport
+- `remote-transport.test.js` — injected `spawn`: ssh/scp argv, inventory parsing, timeout kill, `dispose()`, exact
+  `LIST_COMMAND` (`.key` exclusion, issue #211, single SSH call), `splitListOutput()`, `parseSessions()`, and `listFiles()` marking
+  live `descriptorOnly` against the same inventory while dropping `ALIVE:0`.
+- `remote-transport-shell.test.js` — real `sh -c`/`LIST_COMMAND`: missing `.claude/projects` or failed `find` exits
+  nonzero; missing `.claude/sessions` exits 0 with marker. Exclude `.key`, directories and symlink descriptors; count
+  ALIVE markers independently of PID liveness. (F9) Verify PID-directory existence using an injected `/proc/$pid` path on all
+  hosts and the runner PID in real `/proc` on Linux.
+- `remote-index.test.js` — no-host/no-timer/no-SSH, `MIN_REFRESH_MS` (60,000), per-host isolation/pruning and retained
+  `getRemoteSessions()` after `sync()` throws (issue #278). `getPlaceholderSessions()`/`getAllPlaceholderSessions()` add placeholders
+  until indexed; cover `findSessionAlias()`.
+- `remote-indexing-e2e.test.js` — covers the `<alias>::` prefix reaching session rows, the search entries, the metrics
+  and the sidebar
+- `merge-placeholder-sessions.test.js` — covers `main.js`'s `mergePlaceholderSessions()`: appending to an existing
+  project group, creating a new one, and never duplicating a session id a real row already won (issue #278)
 - `dom-sidebar-remote-session.test.js` — covers the remote badge and the read-only click routing
-- `dom-sidebar-remote-placeholder.test.js` — covers the placeholder row (issue #278): renders `.is-alive`, a stop control and status/age, has no transcript affordance, and an attachable placeholder opens a terminal rather than the transcript viewer
+- `dom-sidebar-remote-placeholder.test.js` — covers the placeholder row: renders `.is-alive`, a stop control and
+  status/age, has no transcript affordance, and an attachable placeholder opens a terminal rather than the transcript (issue #278)
+  viewer
 - `derive-project-path.test.js` — covers the worktree-collapse + cwd extraction paths
 - `read-session-file.test.js` — covers header parsing
 - `read-session-file-slash-command.test.js` — covers the `/clear` bookkeeping transcript and slash-command titles
 - `db-purge-command-summaries.test.js` — covers migration v9's surgical purge
 - `main-ctx-db-wiring.test.js` — covers the `ctx.db` allow-list ⊇ session-cache.js usage invariant above
-- `read-session-file-bridge-session.test.js` — covers `bridgeSessionId`/cutoff extraction and `mergeBridgeGroups()`'s grouping/re-derivation/re-parenting rules
-- `bridge-divergent-history.test.js` — covers divergent UUID/legacy histories across full, incremental and worker indexing.
-- `bridge-history-refresh.test.js` — covers three-member continuation ownership, header-only synchronous flushes, one-time repaired-folder worker indexing, incremental recovery after write failure, remote repair pruning, running-row retention, promotion/deletion, lazy mixed UUID payload exclusion, complete-UUID signature re-reads and the dormant remote repair race.
-- `db-bridge-uuid-repair.test.js` — covers one-time UUID invalidation of cache/metrics/FTS/folder gates, preservation of user state and subagents, persisted repaired-folder keys, no-op reopen, rollback and retry in separate top-level tests with independent timeouts.
-- `db-bridge-session-migration.test.js` — covers the schema-reconciliation path that adds `bridgeSessionId`/`mergedIntoSessionId`, forces a re-index, and `getTotalCounts()`'s exclusion
-- `session-cache-bridge-dedup.test.js` — covers the compaction-mirror union merge through `refreshFolder()`, `readFolderFromFilesystem()` and `buildProjectsFromCache()`'s rollup, using the real fixture's shape
-- `db-session-metrics.test.js` — covers the `getTotalCounts` pure-JS mirror's `mergedIntoSessionId` exclusion (kept in sync with the real SQL by the SQL-level test above)
-- IPC consumers of cached payloads: `get-projects`, `get-active-sessions`, `search`, `get-stats-from-db`, `list-subagents`, `read-session-jsonl`
-- Renderer: `public/sidebar.js` (consumes `buildProjectsFromCache` output), `public/stats-view.js` (consumes `get-stats-from-db`, built from `getDailyMetrics` and the other `session_metrics` queries)
-- If you add a new `session_cache` column, add its `ALTER TABLE` repair and add it to `cacheUpsert`'s explicit column list (and its `ON CONFLICT` update) in `session-index-store.js`. Reads such as `getCachedByFolder` are `SELECT *`, so they return it without change, but the renderer needs to know about it.
+- `read-session-file-bridge-session.test.js` — covers `bridgeSessionId`/cutoff extraction and `mergeBridgeGroups()`'s
+  grouping/re-derivation/re-parenting rules
+- `bridge-divergent-history.test.js` — covers divergent UUID/legacy histories across full, incremental and worker
+  indexing.
+- `bridge-history-refresh.test.js` — covers three-member continuation ownership, header-only synchronous flushes,
+  one-time repaired-folder worker indexing, incremental recovery after write failure, remote repair pruning, running-row
+  retention, promotion/deletion, lazy mixed UUID payload exclusion, complete-UUID signature re-reads and the dormant
+  remote repair race.
+- `db-bridge-uuid-repair.test.js` — covers one-time UUID invalidation of cache/metrics/FTS/folder gates, preservation of
+  user state and subagents, persisted repaired-folder keys, no-op reopen, rollback and retry in separate top-level tests
+  with independent timeouts.
+- `db-bridge-session-migration.test.js` — covers the schema-reconciliation path that adds
+  `bridgeSessionId`/`mergedIntoSessionId`, forces a re-index, and `getTotalCounts()`'s exclusion
+- `session-cache-bridge-dedup.test.js` — covers the compaction-mirror union merge through `refreshFolder()`,
+  `readFolderFromFilesystem()` and `buildProjectsFromCache()`'s rollup, using the real fixture's shape
+- `db-session-metrics.test.js` — covers the `getTotalCounts` pure-JS mirror's `mergedIntoSessionId` exclusion (kept in
+  sync with the real SQL by the SQL-level test above)
+- IPC consumers of cached payloads: `get-projects`, `get-active-sessions`, `search`, `get-stats-from-db`,
+  `list-subagents`, `read-session-jsonl`
+- Renderer: `public/sidebar.js` (consumes `buildProjectsFromCache` output), `public/stats-view.js` (consumes
+  `get-stats-from-db`, built from `getDailyMetrics` and the other `session_metrics` queries)
+- If you add a new `session_cache` column, add its `ALTER TABLE` repair and add it to `cacheUpsert`'s explicit column
+  list (and its `ON CONFLICT` update) in `session-index-store.js`. Reads such as `getCachedByFolder` are `SELECT *`, so
+  they return it without change, but the renderer needs to know about it.
 
 ## Schema reference
 
-Created and migrated in `session-index-store.js` (by the writer only).
+Only the writer creates and migrates this schema in `session-index-store.js`.
 
 ```
 session_cache(sessionId PK, folder, projectPath, summary, firstPrompt,
@@ -2498,270 +2354,181 @@ project_delete_units(operationId, ordinal, category, targetJson, status,
 
 ## Continuation rows (#564)
 
-`continuationRollup(rows)` in `session-continuations.js` reads cached local top-level rows only. It returns a map from rolled representatives to the chain root. `buildProjectsFromCache` computes it once after bridge grouping and before SDK hiding; it adds each rolled representative and its mirrors to the root's children. Counts, newest-modified head, own-part dates, search, subagents and the Parts menu then use the existing merged-row paths. `conversationGroups` receives the same map for metadata; its default computes it for the shared main-side `conversationMemberIds` resolver used by Delete, Archive, Pin and Rename. Indexed and cached-identity proof extend the same current operation member set, with canonical project/folder/host checks on every path.
+Cached continuation proof groups linear parts for sidebar display and shared operations.
 
-The graph rules are:
-
-1. Prefilter serialized indexes: no non-empty ids means no id map or graph work. Empty canonical `"ids":[]` indexes are parsed only if an interior node needs their proof.
-2. Edges require format 3, complete, resolved indexes matching the row's `fileMtime`.
-3. A target sharing the source's non-null `bridgeSessionId` is ignored, including for branch counting.
-4. A mirror's edges lift to its representative; edges within that representative are ignored.
-5. A sole dangling target ends a chain; dangling siblings remain branches until `isInitialScanComplete()` is explicitly true. After that bound, dangling siblings are ignored only beside exactly one present successor, after mirror edges lift to their representative; every interior part still needs its proven index (#789). Two present successors, or multiple dangling targets without a present successor, remain branches. `initial_scan_complete` is a persisted marker, not a per-launch absence proof, and "present" means a local, non-subagent cache row with a project path: a successor not indexed yet (created while the app was closed, or a respawned job before its first record) can briefly let a branch group until its row is written; click-time resolution still inventories the disk and live descriptors, so it shows the chooser rather than opening the wrong head.
-6. Walk from a root without incoming edges, with one successor and one predecessor per next node, in the same folder and project, at most 32 hops. Branches and convergence stay separate.
-7. Every part of an interior node, mirrors included, needs a proven index. A final node may have a null or stale index, including one naming a sole missing target; rule 9 still blocks any raw target present in the chain.
-8. Cycles have no root; rho shapes fail the single-predecessor rule. There is no redundant cycle-membership guard.
-9. An unproven index blocks any chain containing one of its raw target ids, including a target's mirror. Malformed JSON retains recoverable ids for this conservative check.
-
-Remote and cross-project rows remain separate. `/clear` creates no link and remains a new row. A change between proven multi-id indexes now changes `sidebarContinuation`, making `refreshFolder` request `projects-changed` rather than an activity-only update. The notification projection sorts ids, so reordering the same ids does not rebuild the sidebar.
-
-No transcript reads, stats or DB writes are added. `scripts/bench-continuation-rows-564.cjs [baseline-ref] [output-file]` compares 20 warm build medians on 5,000 rows under Node 22, including a no-edge fixture; the baseline defaults to `git merge-base HEAD origin/main` and is printed in the result. The added-cost budget is 10 ms. Each projects reload builds both archived views, so the work can run twice. This measures build cost, not first paint or resolution of #674.
-
-Click checks liveness across every part and opens the row's head, chosen by last conversation time (see "Row head: last conversation time (#1282)"). Automatic restore resolves the saved part with the row's complete member list and head (#722), reusing `rowHeadSession(row, savedId)` for saved members. Same-row candidates, including same-bridge-group targets, do not count as branches. With no external candidate restore opens the row's head and rewrites the saved working-set entry to that id; otherwise its existing continuation and indexing rules apply. Several saved parts of one row reuse one tab, and the final open checks liveness across every member. Open-time index rescans persist without notifying projects; membership changes appear on the next reload. `mergedRowSnapshot` still ORs activity across all members (#563), so an older busy part makes the row busy. General session totals still count rolled parts. A later branch can split a row again; #567 owns its chooser.
-
-Remembered branching choices (#567) are settings records keyed by this row's representative, not its latest head. Restore and reload load those records before opening; each resolved graph revalidates the candidate set and opens the chosen candidate's current row head with its complete member list. A proven linear continuation of the choice updates the record; new candidates or a vanished choice require a fresh manual choice. No external candidate deletes the stale record. See `.ai/contexts/cli-session-state.md` for the record and write-failure contract.
-
-The representative row's menu offers **Choose part to open…** while its choice is in the renderer map. Delete removes each confirmed deleted part's choice, excluding subagents; settings failures log a warning without interrupting cache and search cleanup. Startup population is followed by a sweep of choices whose ids are no longer cached top-level rows. The sweep requires `isInitialScanComplete()`; an incomplete initial scan preserves all records. Cleanup is restricted to `continuationChoice:` settings. Coverage: `test/continuation-choice-menu.test.js`, `test/continuation-choice-sweep.test.js` and the Delete suites.
-
-Coverage: `test/continuation-rows-564.test.js` (graph and bounds), `test/continuation-rows-build-564.test.js` (build, metadata, shared Delete members and notification), plus the existing bg, search, subagent, resume and merged-row suites.
+- `continuationRollup(rows)` reads cached local top-level rows and maps rolled representatives to chain roots. Build it
+  once after bridge grouping, before SDK hiding; add representatives/mirrors as root children so counts, own-part dates,
+  search, subagents and Parts share merged-row paths.
+- Rolled heads use `lastConversationAt` (counted-message time, falling back to `modified`), not newest metadata
+  modification; see "Row head: last conversation time (#1282)".
+- `conversationGroups` uses the same rollup for metadata; its default serves main's `conversationMemberIds` for
+  Delete/Archive/Pin/Rename. Indexed and cached-identity proofs extend the same current member set with canonical
+  project/folder/host checks.
+- Prefilter serialized indexes: no nonempty IDs means no ID map/graph; parse canonical `"ids":[]` only if an interior
+  node needs its proof.
+- Edges need `format: 3`, complete, resolved indexes matching row `fileMtime`.
+- Ignore a target sharing the source's non-null `bridgeSessionId`, even for branch counting. Lift mirror edges to their
+  representative and ignore intra-representative edges.
+- A sole dangling target ends a chain. Dangling siblings remain branches unless `isInitialScanComplete()` is explicitly
+  true; then ignore them only beside exactly one present successor after mirror lifting, with every interior part still
+  proven. Two present successors or multiple dangling-only targets stay branches.
+- `initial_scan_complete` is persisted, not per-launch absence proof. Present means local, non-subagent cache row with
+  project path; a not-yet-indexed successor can temporarily group a branch. Click-time disk/descriptor resolution still
+  offers a chooser rather than trusting that grouping.
+- Walk roots without incoming edges, one successor/one predecessor per next node, same folder/project and at most 32
+  hops (inline limit). Keep branches/convergence separate.
+- Every interior part, mirrors included, needs a proven index. A final node may be null/stale or name one missing
+  target, provided no unproven raw target points into the chain.
+- Cycles have no root; rho shapes fail single-predecessor, without a redundant cycle guard. Unproven indexes block
+  chains containing raw targets or their mirrors; recover IDs conservatively even from malformed JSON.
+- Remote/cross-project rows stay separate; `/clear` alone creates no link. Changed proven multi-ID membership changes
+  `sidebarContinuation` and requests structural `projects-changed`; sorting IDs makes reorder-only changes inert.
+- Rollup adds no transcript read, stat or DB write. `scripts/bench-continuation-rows-564.cjs [baseline-ref]
+  [output-file]` compares 20 warm medians over 5,000 rows, including no-edge, under Node 22; default baseline is printed
+  `git merge-base HEAD origin/main`. Keep the 10 ms added-cost budget; both archive views can run it twice. This
+  measures builds, not first paint or #674.
+- Click checks every part's liveness and opens the head. Restore resolves the saved part with complete row members/head
+  via `rowHeadSession(row, savedId)`; same-row/same-bridge candidates are not branches. Without external candidates,
+  open the head and rewrite the saved working-set ID; otherwise retain continuation/indexing rules.
+- Several saved parts reuse one tab; final opening checks every member. Open-time index rescans persist without Projects
+  notification, so membership changes wait for reload. `mergedRowSnapshot` takes busy/turn state from the head, ORs
+  attention/agentsBusy/backgroundWork and retains alive liveness from any member; an older busy part alone does not
+  animate the row. General totals still count rolled parts; later branches can split rows again.
+- Remembered choices (#567) use the representative, not latest head. Restore/reload load records first, revalidate candidate
+  sets, and open the choice's current row head with all members. Proven linear continuation updates the record; new
+  candidates/vanished choice need manual choice; no external candidate removes stale choice. See
+  [cli-session-state.md](cli-session-state.md) for record/write-failure rules.
+- The representative menu shows **Choose part to open…** while its choice is in the renderer map. Delete clears each
+  confirmed top-level part's choice, not subagents; settings failure warns without interrupting cache/search cleanup.
+- After population, sweep choices absent from cached top-level IDs only when `isInitialScanComplete()`; incomplete scans
+  preserve all records. Restrict cleanup to `continuationChoice:` settings.
+- Tests: `test/continuation-rows-564.test.js` (graph/bounds), `test/continuation-rows-build-564.test.js` (build,
+  metadata, Delete membership, notification), `test/continuation-choice-menu.test.js`,
+  `test/continuation-choice-sweep.test.js`, plus bg, search, subagent, resume, merged-row and Delete suites.
 
 ## Continuation index (#518B)
 
-An unparsable unterminated tail remains unresolved until its leading complete
-`type` value proves it is an ordinary record. A cut before the type is known
-cannot establish that no continuation exists. Completing the same tail clears
-this transient uncertainty; sealed malformed continuation records remain invalid.
+Continuation indexes provide bounded, race-checked discovery and conservative click/restore resolution.
 
-Changed cached local parent rows with format/version 3 and known links receive
-`prepareContinuationRefresh` before synchronous refresh. The shared yielded
-scanner uses at most 1 MiB per chunk, exact BigInt stamps, persisted identity/head
-resume guards and the parser's tail witness, without a total file-size cap or
-graph traversal. This work has a separate budget from the ordinary shared 1 MiB.
-An unchanged linked legacy row without stamp/head/snapshot is skipped using its
-stored fileMtime; missing stamp alone never selects it. Its next mtime change
-upgrades the cursor. Remote rows, subagents and unknown links are not selected.
-
-Prepared proof is consumed before the unchanged/budget branches only if both the
-previous serialized index and final stat still match. Header work records that
-version for the final pre-write stamp check. A changed known linked row which
-cannot reach verified EOF defers its entire row and related effects;
-parser-level partial/malformed tails and new
-branches are published as observed. No old proof is attached to fresh fileMtime.
-
-Issue #879 removes the redundant stat immediately after the display-header read.
-Both successful headers and the null-header fallback register the original stamp
-in `linkedVersions` before collecting effects. No database write occurs between
-that registration and the final stamp check. That check removes raced rows from
-upserts, names, metrics, search and deletions; touches and file-size adoption also
-exclude them, and the collector retains their retry scope with folder mtime zero.
-It also catches changes while later files and bridge merges are read. Removing
-only the intermediate check passes the continuation refresh suite; removing both
-checks fails the header-race and later-file-race row assertions. The later-file
-test triggers on reading OTHER after OLD, independently of the number of stats.
-
-The readonly-worker D2 tests gate the first preparation yield and assert that no
-progress or result escapes it, then release the gate and check the completed
-index and both views. Their deadline matches the 120-second test process cap,
-also bounding the cases when CI invokes its runner without a process timeout,
-rather than imposing a separate 9-second scheduling assumption. A real-file
-ENOENT injected after the yield logs a warning, returns a null preparation, completes reconciliation
-and the reply, and admits the next request. The two-attempt refresh loop is
-bounded; the missing file is accounted/deleted by refresh rather than leaving an
-unresolved promise. This path uses no SQLite or Node-22-only API. Node 22 load
-loops with both Windows TEMP spellings did not reproduce the reported CI timeout,
-and its cause is not established. A plausible cause is the continuation-scan
-loop of #891: when the stored `index.mtime` and `stat.mtime` round to different
-milliseconds, the cursor is never reused and the scan never ends. The CI stack
-stopped inside that scan. The ENOENT warning itself does not hang.
-The VM fixture evaluates unwrapped production modules with their real filenames
-and isolated module globals so coverage keeps the shipped source locations.
-
-The cache owns `deferredContinuationFiles`; targeted preparation and raw refresh
-union it into their scope, including an OTHER-only request. Writer computations
-retain deferrals immediately and remove accounted paths only after effects ACK;
-stale/rejected attempts retain scope and recompute preparation. Standalone raw
-callers apply their collector only at successful return. One preparation retry
-per request is allowed; a second race logs `continuation-refresh-raced` and
-leaves the committed row intact. Outstanding deferrals write exactly
-`setFolderMeta(folder, projectPath, 0)`, retaining the project path. That marker
-survives restart and forces the next admitted filesystem reconciliation; without
-another watcher/get-projects request there is no proactive retry. Main retains
-its five-second reconciliation admission interval.
-
-Projects uses `reconcileCacheFromFilesystemAsync`: prepare/retry each eligible
-folder before progress and both views, inside the readonly snapshot/overlay.
-The synchronous reconciliation API remains available. Worker build and its
-message handler await completion and return asynchronous errors with request id.
-The existing client admits one active request and coalesces pending requests;
-timeouts terminate the old worker. Overlay effects still pass relay revision,
-liveVersion and writer admission checks before persistence.
-
-`session_cache.continuationIndex` is nullable JSON with `format:3`, `ids`,
-`bytes`, `complete`, `mtime` and `unresolved`, plus `head` (the hexadecimal
-first at most 64 bytes, recorded with the stamp) and an additive `stamp` object
-whose `dev`, `ino`, `birthtimeNs`, `mtimeNs` and `size` are decimal strings from
-the BigInt stat around the scan (#656). Schema reconciliation adds the
-column without wiping old rows. Full transcript scans collect links while
-already parsing the file, including worker scans. Missing or older-format
-indexes are rebuilt lazily, including format-2 indexes that marked a mere
-`continued-in` mention in an unrelated malformed or oversized record unresolved.
-
-Header-only refresh skips subagent continuation indexes and shares a 1 MiB
-synchronous continuation budget across all changed parent files in that refresh.
-Each changed file also has the separate bounded 256 KiB head and 256 KiB tail
-display read; subagents receive only these display reads.
-An unchanged file keeps its persisted index without an upsert even when its
-caller-local snapshot is absent after restart, worker population or eviction.
-After the scan budget is spent, a changed index without a known link may be
-cleared. Known linked sources instead defer their whole row until a coherent
-current observation is available. Issue #656 compares BigInt dev/ino/birthtime and
-nanosecond mtime, following the NTFS identity/tunnelling rationale in
-[session-state.md (#648)](session-state.md). These snapshots cap at 128 entries
-and retain BigInts only inside the module; persisted stamps contain strings,
-so DB rows and IPC remain JSON-safe. Full scans in `readSessionFile`, including
-`workers/scan-projects.js` through `populateCacheViaWorker`, compare the exact
-stamp before and after reading and attach it to the index only when unchanged;
-otherwise the index is null. Incremental refresh and resolve scans also attach
-the verified stamp. Refresh derives its ISO mtime from the same BigInt stat as
-`continuationMtime(stat)`, using
-`new Date(Number((stat.mtimeNs + 500000n) / 1000000n))`. The chunk parser uses
-the same BigInt-derived ISO value for both writing and comparing its cursor.
-Node's Number-stat date can round up when the nanosecond remainder is just
-below half a millisecond, so it must not decide cursor reuse (#891).
-Full transcript reads also derive the index mtime and the row's `fileMtime`
-from the saved BigInt stamp through `continuationMtime()`. Both values must
-agree before the first refresh as well as afterward: sidebar grouping validates
-their equality. A complete multi-chunk index then stays reusable through an
-ordinary refresh and `init()`, rather than being replaced with a partial scan.
-Every transcript `fileMtime` writer uses `continuationMtime()`: full subagent
-reads and both display-header variants derive it from a BigInt stat too (#907).
-Subagent full reads retain the BigInt stat taken before reading, so a same-size
-rewrite after the read remains stale for the next refresh (#913). Those reads
-and both display-header variants also reuse that stat's size and Date fields,
-without a second Number stat. Their display Dates are rounded half up to the
-millisecond like `continuationMtime()`, as the Number stat did, so `modified`
-equals `fileMtime` when no message timestamp exists.
-The legacy custom-title backfill compares the header's `fileMtime` with the
-cached row's `fileMtime`, keeping the same rounding as refresh. The header's
-`modified` remains a display timestamp and is not a freshness key.
-Legacy ISO cursors written with BigInt rounding remain reusable; a cursor
-written with a different rounding restarts once, then uses the canonical value.
-Converting nanoseconds to Number before rounding also loses precision (#656).
-Existing display-header and SDK-entrypoint reads keep their own budgets.
-
-When a scan has no matching in-memory snapshot after restart, a projects-query
-worker build or eviction, it reuses an exact persisted stamp match, as resolve
-does. Otherwise it resumes the persisted cursor only on same-identity growth
-(equal dev, ino and birthtimeNs, smaller saved size) when the saved hexadecimal
-head is a prefix of the current head; the tail at the cursor is then checked
-as for any reuse. Any other change, including equal size with another mtime,
-rescans from zero. A grown index persisted without head is rescanned once.
-
-`resolveSessionContinuations` trusts a complete format-3 index after stat only
-when its persisted stamp matches one BigInt stat, or when the exact serialized
-index has a matching in-memory identity, size and nanosecond mtime snapshot.
-A cold caller with a matching persisted stamp reads zero transcript bytes.
-An index without a stamp remains readable, but cold resolution rescans it once
-and persists a stamp: matching size and ISO mtime alone cannot rule out a
-replacement under #656. A legacy, incomplete or stale index is read in 1 MiB chunks, yielding
-with `setImmediate` between chunks, with no total scan cap. Identity and stamps
-are checked before/after each synchronous scan and after every yield.
-Identity changes and non-growth changes during a yield remain unresolved.
-If a pass still needs another chunk but its byte cursor does not advance,
-the scanner discards its in-memory snapshot and returns no proof. Preparation
-then defers the whole row through the existing folder marker and targeted
-retry scope; resolution remains unresolved until another lookup. This bounds
-stalled reads or repeated cursor resets without limiting progressing scans.
-Same-identity growth continues scanning, including after a previously final
-chunk, and reuses the cursor only with a matching head and tail. Equal-size
-changes restart from zero on the next lookup. Tests can inject smaller
-`chunkBytes`. Persistence uses
-`setCachedContinuationIndex`, which updates only that column, preserving display
-fields written by a concurrent refresh; it does not upsert an old row snapshot.
-
-Coverage for #891: `test/session-continuations-mtime-891.test.js` injects the
-Number/BigInt stat disagreement on disposable multi-chunk transcripts, checks
-legacy ISO cursors, preparation and resolution, and verifies bounded stalled
-read deferral and recovery. It also checks full reads followed by refresh on
-both sides of `init()`, retaining complete indexes and merged sidebar rows.
-Scanner-loop scenarios have iteration guards.
-
-The local-background sidebar still validates persisted indexes by ISO mtime.
-Its DB rows have no current filesystem stamp to compare, and acquiring one
-would add a synchronous stat per local parent row on every graph build. It
-therefore ignores the additive stamp; refresh and resolve validate it where a
-current stat is already available (#656).
-
-When a target has no cache row, resolution lazily inventories transcript filenames
-recursively under the source session's projects root (or that host's mirror root).
-This asynchronous directory inventory is shared within one resolution and reads
-no transcript contents. A file found anywhere in that root remains unresolved
-until indexed; resolution does not index it on demand. Directory read failures
-or symbolic links that may hide files also keep absence unconfirmed.
-For a local target without a cache row, an active local conversation terminal
-keeps it present before any disk inventory, matching its real session id when
-the terminal still has a temporary key. Exited, plain and remote terminals do
-not count. The IPC also supplies the existing
-CLI `liveElsewhereChecked` lookup. A live descriptor keeps the target as a terminal
-candidate even before its first transcript record exists; `known:false`, including
-an unreadable descriptor directory, keeps resolution unresolved. A confirmed
-`known:true, live:null` result permits the disk inventory to check absence.
-A known result without an explicit live descriptor or `live:null` is unresolved;
-it cannot prove a handoff target absent. Inventory filenames are compared
-case-insensitively, as continuation row membership is.
-Remote mirror targets never query local CLI descriptors.
-Only a target absent from the cache, liveness lookup and inventory is marked missing.
-The graph drops that target if its parent has another existing continuation.
-If every child is confirmed missing, a present non-root parent remains a candidate
-and resolution stays unresolved. The traversal also returns those parents in
-`missingAt`, or an empty list when any other uncertainty remains. The resume
-guard opens the row head with the short proven-missing notice only when every
-such parent belongs to the queried row and no candidate is outside it. A parent
-in another row still brings up the chooser on click and holds restore. A root
-whose targets are all proven missing, with no other uncertainty, continues to
-report `missing:true`. Cached rows with
-missing or unreadable transcripts retain the existing unresolved behaviour.
-
-Full-scan and persisted chunk indexes both carry `version:3`, `size`, `sealedIds`, a bounded base64
-`pending` line, the first at most 64 bytes as hexadecimal `head`, and the last
-64 indexed bytes as hexadecimal `tail`. The tail is
-verified before reusing a cursor after growth; mismatch, shrink or a same-size
-mtime change starts at byte zero. This is a local tail check, not a proof that
-an arbitrary rewrite preserved the entire prefix. Full reads retain the same
-cursor witness and tail state, so the first scan after an append reads only
-the appended bytes and the bounded witness. Unterminated valid records remain
-tentative until sealed by a newline; partial tails are reprocessed on append.
-
-Lines are retained up to 1 MiB. Oversized records are ignored by both continuation
-indexers; chunk scans carry `skipLine` until the newline, including across appends.
-Actual CLI continuation records are small bookkeeping records. Malformed lines
-only hold resolution when they match `"type"\s*:\s*"continued-in"`; an unrelated
-mention of the word does not. Valid continuation records with invalid targets
-also remain unresolved. Partial tails remain buffered for a
-later append; tail errors are recomputed rather than carried forward forever.
-Candidate title/count enrichment runs only when traversal found candidates.
-It uses the cached conversation groups and metadata; a failure logs one warning
-for that lookup and returns the original candidates with null titles and no
-counts, leaving traversal's unresolved and waiting-for-index evidence intact.
-
-No transcript content is sent through the IPC, only candidate ids and activity
-times.
-
-A disk-present target without a cache row returns `waitingForIndex` with the
-unresolved graph. Automatic restore uses this to show a waiting notice instead
-of a continuation-choice notice. `markRestoreIndexingDone` reloads projects and
-retries held continuation entries, including after the ordinary restore planner
-has settled. If completion arrived during an in-flight resolution before it could
-be held, that restore pass notices completion and performs the same retry when
-it returns. Passes starting after completion do not schedule another retry.
-It invalidates their startup lookup promises before resolving again,
-persists the resolved id and active state, and consumes each retry once. A failed
-project reload leaves retries available for the next completion event. A manual
-open cancels automatic retry through `continuationRetryCancelled`; a remembered
-automatic open does not. The separate `sessionOpenedOutsideRestore` guard keeps
-its original behaviour: any open outside working-set restore cancels the planner,
-including the automatic remembered open on a renderer reload. Entries still
-ambiguous after indexing retain the sidebar-choice notice. Entries still unindexed
-after the retry name that state and offer a manual sidebar retry.
+- A chunk-scanned unparsable tail stays unresolved until ordinary-record evidence exists: a first key other than `type`,
+  a `parentUuid`/`message` key, or a complete leading type other than `continued-in`. A cut before such evidence cannot
+  prove absence. Completion recomputes transient uncertainty; sealed malformed continuation records stay invalid.
+- `prepareContinuationRefresh` selects changed cached local parent rows with format/version 3 and known links before
+  synchronous refresh; never remote rows, subagents or unknown links. Unchanged linked legacy rows without
+  stamp/head/snapshot skip by `fileMtime`; missing stamp alone does not select them, the next mtime change upgrades the
+  cursor.
+- Preparation uses yielded chunks bounded by `CONTINUATION_BYTE_BUDGET` (1 MiB), exact BigInt stamps, persisted
+  identity/head and parser tail witnesses, with no total file cap or graph traversal. Its budget is separate from the
+  shared synchronous refresh budget.
+- Consume prepared proof before unchanged/budget decisions only if prior serialized index and final stat match. A
+  changed known linked row without verified EOF defers its entire row/effects; publish observed partial/malformed parser
+  tails and new branches. Never attach old proof to fresh `fileMtime`.
+- Successful and null-header paths register the original stamp in `linkedVersions` before collecting effects; no
+  database write precedes the final stamp check. Exclude raced rows from upserts, names, metrics, search, deletions,
+  touches and size adoption; retain retry scope and zero folder watermark. Check again after later-file/bridge reads,
+  not just after the header.
+- Issue #879: do not add a redundant stat immediately after the display-header read: `linkedVersions` and the final pre-write check
+  cover header and later-file races.
+- Keep header-race and later-file-race row assertions; the later-file race triggers on reading OTHER after OLD,
+  independently of stat count.
+- D2 tests in `test/continuation-refresh-writer-718.test.js` gate the first preparation yield: no progress/result may
+  escape; release checks completed indexes and both views. Their `timeout: 120000` bounds CI without a runner deadline.
+  Injected post-yield ENOENT warns, returns null preparation, completes reconciliation/reply and admits the next
+  request.
+- Keep the two-attempt refresh loop bounded; refresh accounts/deletes the missing file without an unresolved promise.
+  D2's VM fixture uses unwrapped production modules with real filenames/isolated globals, no SQLite or Node-22-only API.
+- Cache-owned `deferredContinuationFiles` unions into targeted preparation/raw refresh, even OTHER-only requests. Writer
+  computations retain deferrals immediately but remove accounted paths only after effects ACK; stale/rejected attempts
+  retain scope and recompute. Standalone raw calls apply the collector only on successful return.
+- Allow one preparation retry per request; the second race logs `continuation-refresh-raced` and preserves the committed
+  row. Outstanding deferrals set `setFolderMeta`'s watermark to 0 while retaining `projectPath`; restart then retries at
+  the next admitted watcher/get-projects reconciliation, with no proactive continuation timer.
+- Main's inline `5000` ms reconcile admission interval duplicates `RECONCILE_THROTTLE_MS`; keep both aligned and
+  revisable.
+- Projects awaits `reconcileCacheFromFilesystemAsync` preparation/retries before progress and both views in its readonly
+  snapshot/overlay; synchronous reconciliation remains available. Async errors retain request ID. Client allows one
+  active/coalesced pending request and terminates timed-out workers; effects still pass relay revision, `liveVersion`
+  and writer admission checks.
+- `session_cache.continuationIndex` is nullable JSON: `format:3`, `ids`, `bytes`, `complete`, `mtime`, `unresolved`,
+  hexadecimal `head` (up to 64 bytes), and `stamp` with decimal-string BigInt `dev`, `ino`, `birthtimeNs`, `mtimeNs`,
+  `size`. Column repair preserves old rows; missing/old formats rebuild lazily, including format-2 false unresolved
+  mentions.
+- Full transcript/worker scans collect continuation links during existing parsing, without a separate link scan.
+- Header refresh skips subagent continuation indexes. Changed parents share `CONTINUATION_BYTE_BUDGET` (1 MiB); display
+  reads separately use `MAX_BYTES` (256 KiB head + 256 KiB tail plus alignment byte) and `MAX_LINES` (500 head lines).
+  Subagents also refresh incremental message counts/refs and may require full reads; they do not receive only display
+  reads.
+- Unchanged files retain indexes without upsert despite restart, worker population or snapshot eviction. After budget
+  exhaustion, a changed index without known links may clear; known linked rows instead defer until coherent observation.
+- Identity uses BigInt dev/ino/birthtime and nanosecond mtime (NTFS rationale: [session-state.md](session-state.md),
+  #648). Module snapshots cap at the inline 128 entries; DB/IPC stamps use strings. Full reads attach indexes only after
+  equal before/after stamps, otherwise null; refresh/resolve also certify stamps.
+- Use `continuationMtime(stat)` for both cursor comparison and writing: `new Date(Number((stat.mtimeNs + 500000n) /
+  1000000n)).toISOString()`. Never round nanoseconds through Number first or use Number-stat dates for cursor reuse;
+  sub-half-ms values can disagree.
+- Full-read index `mtime` and row `fileMtime` must agree before the first refresh and after `init()`, preserving
+  complete multi-chunk indexes/merged rows. Canonically rounded legacy ISO cursors reuse; differently rounded ones
+  restart once.
+- Claude full/subagent and both display-header `fileMtime` paths use BigInt-derived `continuationMtime()`; Codex
+  `readSessionFile` uses its own stat mtime. Subagent full reads retain the pre-read stat, so a same-size later rewrite
+  stays stale (#913); subagent/header size and half-up display Dates reuse that stat without another Number stat.
+- Subagent/header `modified` equals `fileMtime` when no message timestamp exists. Custom-title backfill compares
+  header/cached `fileMtime`, never display `modified`; display-header and SDK-entrypoint reads retain their own budgets.
+- Without an in-memory snapshot (restart, Projects worker, eviction), reuse exact persisted stamps; otherwise resume
+  only same-identity growth (equal dev/ino/birthtime, smaller saved size), saved head prefix and valid cursor tail.
+  Equal-size mtime changes or other changes restart; grown indexes without head rescan once.
+- `resolveSessionContinuations` trusts a complete format-3 index only at observed EOF with matching persisted stamp or
+  an exact-serialized-index in-memory identity/size/nanosecond-mtime snapshot. A cold exact stamp reads zero transcript
+  bytes; legacy no-stamp indexes rescan/persist once because size/ISO time cannot rule out replacement.
+- Stale/incomplete/legacy resolution scans use `CONTINUATION_BYTE_BUDGET` chunks, `setImmediate` yields and no total
+  cap, checking identity/stamps before/after each scan and yield. Identity/non-growth changes yield no proof. A
+  nonadvancing cursor needing another chunk drops the snapshot and returns null: preparation defers, resolution stays
+  unresolved until another lookup.
+- Same-identity growth continues even after a previously final chunk, reusing only matching head/tail; equal-size
+  changes restart next lookup. Tests may inject smaller `chunkBytes`. Persist with `setCachedContinuationIndex`,
+  updating only that column, never upserting a stale row over concurrent display changes.
+- `test/session-continuations-mtime-891.test.js` injects Number/BigInt disagreement in disposable multi-chunk files,
+  covers legacy ISO cursors, prepare/resolve, bounded stalled-read deferral/recovery and full-read→refresh on both sides
+  of `init()`, preserving merged rows. Keep scanner iteration guards: the cause of the earlier D2 CI
+  timeout is not established; a plausible one is the #891 scan loop, where `index.mtime` and `stat.mtime` rounding
+  differently never reuse the cursor.
+- Local-background sidebar proof compares persisted ISO mtime, ignoring additive stamps: DB rows have no current stat.
+  Never add a synchronous stat per parent to graph builds; refresh/resolve validate stamps where stats already exist.
+- For uncached targets, lazily share one asynchronous recursive filename inventory of the source's projects root/host
+  mirror; read no bodies and never index on demand. A case-insensitive filename match waits for indexing; directory
+  failures or symlinks keep absence unknown. Remote targets never query local CLI descriptors.
+- Before disk inventory, a local active non-exited conversation terminal counts via `realSessionId` or temporary map
+  key; plain/remote/exited terminals do not. IPC injects `liveElsewhereChecked`: a live descriptor is a terminal
+  candidate before any transcript; only explicit `{ known:true, live:null }` permits absence checking, while
+  unknown/unreadable/omitted `live` remains unresolved.
+- Only absence from cache, liveness and inventory proves missing. Drop missing children beside existing successors; if
+  all children are missing, retain a present non-root parent as candidate and unresolved, reporting `missingAt` only
+  without other uncertainty. An all-missing root similarly reports `missing:true`; cached unreadable/missing files
+  remain unresolved.
+- Open the queried row's head with the proven-missing notice only if all `missingAt` parents belong to that row and no
+  external candidate remains. Parents in another row still require a click chooser and hold restore.
+- Full/chunk cursors carry `version:3`, `size`, `sealedIds`, bounded base64 `pending`, hexadecimal head (first ≤64
+  bytes) and tail (last ≤64 indexed bytes). Verify tail before growth reuse; mismatch/shrink/same-size mtime change
+  restarts. Witnesses cannot prove arbitrary prefix preservation. Full-read cursors let the next append read only added
+  bytes plus bounded witnesses.
+- Valid unterminated records remain tentative until newline; reprocess buffered partial tails on append and recompute
+  tail errors. Both indexers ignore records over their inline 1 MiB continuation-line cap; chunk `skipLine` persists
+  through newline, including across appends. Malformed sealed records hold resolution only on
+  `"type"\s*:\s*"continued-in"`, not unrelated mentions; invalid continuation targets stay unresolved.
+- External CLI assumption (UNVERIFIABLE): continuation records are small bookkeeping records fitting that 1 MiB cap.
+- Enrich only nonempty candidate sets from cached conversation groups/metadata. On enrichment failure, warn once per
+  lookup and retain candidates with null titles/no counts, preserving traversal uncertainty and `waitingForIndex`.
+- IPC sends candidate IDs/activity times, bounded display titles/message counts and graph flags (`unresolved`,
+  `continued`, `waitingForIndex`, `missing`, `missingAt`); no transcript body crosses this port.
+- Disk-present uncached targets return unresolved `waitingForIndex`; automatic restore shows a waiting notice.
+  `markRestoreIndexingDone` reloads Projects and retries held entries even after planner settlement; completion during
+  an in-flight lookup triggers the same retry on return. Passes starting after completion do not schedule another retry.
+- Invalidate startup lookup promises before retry, persist resolved ID/active state and consume each retry once. Failed
+  reload leaves retries available for the next completion event. Manual opening sets `continuationRetryCancelled`;
+  remembered automatic opening does not.
+- `sessionOpenedOutsideRestore` remains separate: any opening outside working-set restore cancels its planner, including
+  remembered automatic reload opening. Still-ambiguous entries keep the sidebar-choice notice; still-unindexed entries
+  name that state and offer manual sidebar retry.
 
 ## Exact project metadata effects (#474 A4b3)
 
