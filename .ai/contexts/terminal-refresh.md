@@ -423,9 +423,9 @@ these complete requests in one pass:
 - DECRQSS (`ESC P $ q` + selector + `ESC` + backslash), unknown selectors
   included, because xterm answers those with a negative status reply.
 
-The CLI polls DECXCPR and DA1; replaying them made xterm answer
-(`ESC[?73;3R`, `ESC[?1;2c`, and the DA2 answer `ESC[>0;276;0c`) about 60 s late,
-into the prompt. The other forms above are verified xterm.js 6.0.0 capabilities,
+The CLI polls DECXCPR and DA1; replaying them made xterm answer `ESC[?73;3R`
+and `ESC[?1;2c` about 60 s late, into the prompt. The DA2 answer
+`ESC[>0;276;0c` was also seen in the prompt. The other forms above are verified xterm.js 6.0.0 capabilities,
 not a capture of every query Claude Code emits. This xterm version does not
 answer XTVERSION; it is filtered anyway. Kitty keyboard detection (`ESC[?u`) is
 unhandled by this version and is preserved.
