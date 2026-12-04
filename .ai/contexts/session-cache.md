@@ -884,7 +884,8 @@ The Projects read path builds sidebar snapshots while the writer owns durable in
   without migration.
 - `session_meta.sessionId` and `session_cache.sessionId` are global primary keys, not host-qualified. A
   repeated ID across hosts shares star/title/archive metadata and lets one cached row shadow the other:
-  investigate this when stars or titles fight.
+  investigate this when stars or titles fight. This is an accepted risk, not an oversight: host-qualifying the
+  key would touch every table, IPC payload and renderer id, and is not worth it before a second host exists.
 - External CLI assumption (unverified): generated session IDs are UUIDv4; the schema does not enforce
   cross-host uniqueness.
 - Periodic pull remains reconciliation/ground truth even with the watch channel; hosts without push rely on
@@ -947,8 +948,8 @@ The Projects read path builds sidebar snapshots while the writer owns durable in
 - The Agents roster has no remote host-name field/display; the strip and terminal header show session
   names/paths without a host name, and context-menu action labels remain generic.
 - Tests: `test/dom-remote-host-labels.test.js` loads shipped functions with jsdom/`loadAppFunctions`, checks
-  DOM text and clicks through alias-bearing IPC. `test/remote-launch.test.js` and `test/remote-enrol.test.js`
-  cover refusal/attach/concurrent-check errors; `test/remote-stop-cold-cache.test.js` covers main archive
+  DOM text and clicks through alias-bearing IPC. `test/remote-host-label-errors.test.js`
+  covers the label in launch-refusal, attach-failure and concurrent-check errors; `test/remote-stop-cold-cache.test.js` covers main archive
   refusal and sidebar notices.
 
 ### Remote hosts — ssh and scp binaries (issue #359)
@@ -1014,7 +1015,9 @@ The Projects read path builds sidebar snapshots while the writer owns durable in
   retries preserve the original timeout diagnostic; no retry loop, unsupported clients use their default
   protocol on later fetches.
 - Tests: `test/remote-transport.test.js` covers fallback, learned mode, unsupported clients, cancellation,
-  exit/pipe settlement and mirror preservation.
+  exit/pipe settlement and mirror preservation; `test/remote-transport-legacy-memory.test.js` and
+  `test/remote-transport-process-tree.test.js` cover keeping the learned legacy mode across timeouts, and a timed-out scp tree starting legacy with no
+  descendant left running.
 
 ### Remote hosts — watch channel (issue #240)
 
