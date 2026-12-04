@@ -3226,8 +3226,8 @@ normalization follow their respective sections above.
 
 - `expectedCwd` is an optional non-empty string, compared with `sessionEntry.cwd` from
   `getPtyForSession`. Main records `session.cwd = spawnCwd`, rather than the collapsed
-  `projectPath`, so different worktrees can be distinguished. WSL plain terminals launch the host
-  PTY in `os.homedir()` and pass the converted `spawnCwd` through `--cd`; the guard compares the
+  `projectPath`, so different worktrees can be distinguished. WSL sessions (plain terminals and Claude
+  sessions) launch the host PTY in `os.homedir()` and pass the converted `spawnCwd` through `--cd`; the guard compares the
   recorded directory, not the host PTY's cwd.
 - Both sides use `normalizeCwd()` in `trigger-watcher.js`: platform-aware `path.normalize`, then
   trailing-separator removal. Windows alone folds case and the `\\?\` / `\\?\UNC\` prefixes; POSIX
@@ -3297,6 +3297,10 @@ For timing tests and host load, distinguish mocked wait clocks from real filesys
   final fall at 1200 ms plus 600 ms settle, with a 1700 ms assertion floor between the incorrect
   accumulated-idle result and the correct 1800 ms result. Preserve these margins, including at the
   default scale.
+- There is no general clock injection: `pollLoop`, `waitForIdle`, `waitForComposerFree`,
+  `submitWithVerify`, `waitForBusyFall` and the `fs.watch` debounce in `start()` use wall-clock
+  timers. A fixture's own `setTimeout` schedule and the poll that observes it are independent clocks,
+  so assertion floors keep a margin below the scheduled time.
 - Keep startup-scan and live-watcher dispatch tests on real filesystem observation and real timers
   when converting other wait assertions to fake clocks.
 
@@ -3322,8 +3326,10 @@ For timing tests and host load, distinguish mocked wait clocks from real filesys
 - Renaming `activeSessions` or changing the PTY field (for example `session.pty` to
   `session.ptyProcess`) requires updating `getPtyForSession` and `isSessionBusy` in
   `trigger-context.js` and `handleTerminalInput` in `src/main/terminals/terminal-input.js`.
-- Renaming `session.cwd` requires updating `getPtyForSession`: missing cwd makes the legacy target
-  guard refuse as indeterminate, without throwing.
+- Renaming `session.cwd` requires updating `getPtyForSession`, the pinned guard in
+  `trigger-context.js` and the versioned checks in `trigger-actions.js`, which read it directly:
+  missing cwd makes the legacy target guard refuse as indeterminate, without throwing. Those paths
+  share the exported `normalizeCwd`; changing it changes all of them.
 - Keep `session.projectFolder` and `session.realSessionId` aligned with `transcriptPath` and scoped
   `getTranscriptTurn` (`createTranscriptTurnReader`) in `trigger-context.js`. A missing
   `projectFolder` returns `null` and disables transcript fallback; absent `realSessionId` alone does
