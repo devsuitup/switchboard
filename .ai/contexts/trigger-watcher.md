@@ -923,7 +923,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
   probe, not proof of an edge.
 - Strict proof uses `promptMatches(..., { strict: true })` without the own-entry latch; structured slash arguments must
   match `<command-args>`. With no transcript or no `prompts` array, `busy`/`waiting` may confirm alone, but `idle` never
-  does. A readable empty prompt list is evidence of no match.
+  does (#1261). A readable empty prompt list is evidence of no match.
 - Recovery checks `cliForbidsRecoveryEnter` before the composer wait: raw `busy`/`waiting` with even an invalid
   timestamp sets `recoverySkipped`. Otherwise it waits for a free composer and writes at most one bare `\r`, never text,
   then repeats the verification window. This status check is not atomic with the later write.
@@ -950,10 +950,13 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
 
 - Every chain step, including step 0, waits after composer-free and liveness checks. Descriptor idle after `/compact`
   must be newer than that Enter; otherwise any idle stamp qualifies, held unchanged for `getBusyFallSettleMs()`
-  (`SWITCHBOARD_BUSY_FALL_SETTLE_MS` / `DEFAULT_BUSY_FALL_SETTLE_MS`). A new stamp or busy sample restarts settling.
+  (`SWITCHBOARD_BUSY_FALL_SETTLE_MS` / `DEFAULT_BUSY_FALL_SETTLE_MS`, 300 ms). A new stamp or busy sample restarts settling.
+- The cause of the 2026-10-02 lost Enter is NOT established: #360 shows a step written mid-turn can be enqueued and
+  submitted normally. The rule stops typing while the descriptor reads `busy`; it does not prove that state was the cause.
 - The step deadline is its `timeout_ms` capped by the chain deadline; there is no separate
   `SWITCHBOARD_CLI_READY_WAIT_MS` bound. Readiness, verification and non-final turn waits share that budget, rather than
-  adding settle time beyond it.
+  adding settle time beyond it. A parent session's descriptor stays `busy` while a delegated agent runs
+  (`cli-session-state.md`), so a shorter bound would write into that state.
 - Readiness expiry writes no step bytes: `ok:false`, `error:"not sent"` at step 0 or `"chain timeout"` later, a recorded
   `submitted:"no"` step and the weakest chain submission. Reasons distinguish dialog, detached input, busy, own-turn
   hold and not-idle (including `shell` without qualifying fallback). Recent `waiting` in the final settle window counts
@@ -961,7 +964,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
 - An ordinary edge-mode step with `recoverySkipped` stops with `step not confirmed` and no further text unless it
   qualifies for the pending-confirmation path below. Both descriptor refusal and a composer that never becomes free can
   withhold recovery; written text may remain in the composer.
-- **Unconfirmed steps never report ok.** A chain step still unconfirmed after its recovery Enter may continue, but the
+- **Unconfirmed steps never report ok** (#980). A chain step still unconfirmed after its recovery Enter may continue, but the
   final chain fold returns `ok:false`, `error:"step not confirmed"`, a reason naming the steps and `unconfirmed_steps`.
   Ordinary single delivery can retain `ok:true` with `submit_confirmed:false`; failed compact evidence cannot.
 - The readiness wait owns descriptor availability; never add a separate precheck. Before any usable read it can return
@@ -995,7 +998,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
 - `classifyTranscriptTail` needs a parseable timestamp on a closing main-thread message. Assistant `stop_reason`
   `end_turn`/`stop_sequence` requires a subsequent `system` `turn_duration`; `stop_hook_summary` alone never closes.
   Flagged `isApiErrorMessage:true` closes without that marker; a later `tool_result` reopens. Keep this aligned with
-  sidebar head-turn classification.
+  sidebar head-turn classification (#625).
 - User closure includes a recognized `[Request interrupted by user...]`, string content bounded by
   `<local-command-stdout>` tags, or `isCompactSummary:true` immediately preceded by a `compact_boundary` with
   `compactMetadata.trigger:"manual"`. Local output/manual summary needs no `turn_duration`. Keep compact fixtures in
@@ -1010,7 +1013,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
   below.
 - Fallback closure must be at/after the just-written Enter (busy-fall) or previous Enter (readiness; no anchor before
   step 0), with finite `closedAt`/`mtimeMs` and file quiet for `getTranscriptQuietMs()`
-  (`SWITCHBOARD_TRANSCRIPT_QUIET_MS` / `DEFAULT_TRANSCRIPT_QUIET_MS`). Quiet alone cannot replace `turn_duration`.
+  (`SWITCHBOARD_TRANSCRIPT_QUIET_MS` / `DEFAULT_TRANSCRIPT_QUIET_MS`, 3000 ms). Quiet alone cannot replace `turn_duration`.
 - Ordinary edge-mode `transcriptReaction` accepts an own entry at/after Enter while raw status remains `busy`/`shell`,
   even without a new status stamp (`transcriptReactedSince`). `collectPrompts` keeps `MAX_PROMPTS` (50) non-meta
   main-thread string `user` entries or string-content `enqueue` records; attachments/system/foreign text cannot match.
@@ -1025,13 +1028,13 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
 - Pending failure reports `step not confirmed` and types nothing more: no own entry by `min(stepDeadline, enterAt +
   getPendingOwnEntryMs())` uses `reasonNoOwnEntry` when the own-entry bound expires first; otherwise
   `REASON_UNCONFIRMED_BEFORE_DEADLINE`. The getter reads `SWITCHBOARD_PENDING_OWN_ENTRY_MS` /
-  `DEFAULT_PENDING_OWN_ENTRY_MS`. Once latched, wait for closure to the step deadline; sampled proof is checked before
+  `DEFAULT_PENDING_OWN_ENTRY_MS` (30 s). Once latched, wait for closure to the step deadline; sampled proof is checked before
   timeout.
 - `waiting`, remote targets or a missing transcript cannot enter pending confirmation; an edge-unconfirmed step with
   withheld recovery then fails immediately. After confirmation a non-final step still waits for busy fall. `/compact`
   uses only the boundary contract in [Compaction evidence](#compaction-evidence), polling to its step deadline even
   without descriptor/transcript, never the shorter own-entry bound. Long compaction may require `timeout_ms` up to
-  `MAX_TRIGGER_TIMEOUT`.
+  `MAX_TRIGGER_TIMEOUT` (600000).
 - Chain evidence names `ready_source` (`descriptor`/`transcript`, absent without a released readiness source),
   `confirm_source` (`descriptor`/`transcript` for ordinary edge proof), and non-final `idle_source` (`descriptor`,
   `transcript`, `busy_flag`, `no_rise`). Transcript busy-fall completion emits one info log.
@@ -1110,9 +1113,11 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
   `submitted:"no"`, with `REASON_DIALOG_OPEN` / `REASON_CLI_BUSY` / `REASON_CLI_NOT_IDLE` or `REASON_IDLE_UNSETTLED` for
   an idle that never settled.
 - Ordinary singles pass `trustIdleStamp:true`; the first qualifying idle starts settle at its timestamp, later stamps at
-  observation time. Chains and startup leave this off. Single settle is `max(0, min(getBusyFallSettleMs(),
-  commandDeadline - Date.now() - 1))`; poll granularity is `IDLE_POLL_INTERVAL`, so even a capped short wait can expire
-  unsettled.
+  observation time. Chains and startup leave this off: a stale idle after a step whose Enter drew no reaction must still pay the settle.
+  Non-startup single settle is `max(0, min(getBusyFallSettleMs(), commandDeadline - Date.now() - 1))`; startup uses the
+  full settle. Poll granularity is `IDLE_POLL_INTERVAL` (100 ms), so even a capped short wait can expire unsettled.
+- A session whose descriptor is held busy by background agents (#360, a CLI limit) fails at the deadline;
+  `wait:"none"` is the value for it.
 - Single `wait:"none"` still obeys composer/liveness/deadline guards, but `waitForNoDialog` holds only after usable
   `waiting`; descriptor loss keeps that hold. Any later usable non-waiting status releases with no settle; initial
   absence, busy or idle does not hold. Expiry is `not sent` with `REASON_DIALOG_OPEN`, even when `_cliBusy` is false.
@@ -1128,7 +1133,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
 
 ### Readiness of a freshly started CLI (issue #1261)
 
-- UNVERIFIABLE (external CLI): early-input capture can buffer CR as newline and seed a trimmed, unsubmitted prompt
+- UNVERIFIABLE (external CLI; bundle of CLI 2.1.302 read, the incident ran 2.1.332): early-input capture can buffer CR as newline and seed a trimmed, unsubmitted prompt
   (`startCapturingEarlyInput` / `consumeEarlyInput`); the assumed Ink handover ends capture on first raw-mode
   acquisition (`stopCapturingEarlyInput`, `setRawMode(true)`, `rawModeEnabledCount === 0`) attaches its `readable`
   listener and enables `CSI ?2004h`, `CSI ?2031h`, `CSI ?1004h`, with matching `l` on release. This is not a stable CLI
@@ -1150,7 +1155,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
   assumed not to emit their own misleading `?2004h`; the tracker cannot identify its writer. Any later `?2004l` clears
   the state.
 - `createInputAttachProbe` waits from readiness start for `getStartupInputWaitMs()` (`SWITCHBOARD_STARTUP_INPUT_WAIT_MS`
-  / `DEFAULT_STARTUP_INPUT_WAIT_MS`), never extending the trigger deadline. At the attach bound, fresh settled idle may
+  / `DEFAULT_STARTUP_INPUT_WAIT_MS`, 15000 ms), never extending the trigger deadline. At the attach bound, fresh settled idle may
   proceed with `input:"unobserved"` and a warning; ordinary edge proof/recovery still apply.
 - If deadline wins while fresh idle has no attachment, nothing is written and `REASON_CLI_STARTING` says the CLI had not
   finished starting. Startup without fresh usable descriptor evidence instead returns `session readiness unavailable`.
@@ -1170,7 +1175,7 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
   from queued notifications or peer messages; structured slash matching keeps arguments.
 - With a readable `prompts` list, `busy`/`waiting`/`idle` edge proof all require a strict own entry at/after Enter.
   Missing own proof keeps polling for `getSubmitVerifyMs()` (`SWITCHBOARD_SUBMIT_VERIFY_MS` /
-  `BUSY_OBSERVE_TIMEOUT_MS`); failure gives `confirmed:false`, `turn_observed:false`. Pending chains use the same
+  `BUSY_OBSERVE_TIMEOUT_MS`, 2000 ms); failure gives `confirmed:false`, `turn_observed:false`. Pending chains use the same
   helper; recovery remains at most one Enter with the guards above.
 - `classifyTranscriptTail.queueActivity` is true if whole-tail pending balance is positive or a dequeue occurred since a
   closing message. Each `dequeue`, `remove` or `popAll` consumes one enqueue, never below zero; a close does not consume
@@ -1191,7 +1196,8 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
   busy/waiting exception above.
 - UNVERIFIABLE (external CLI): enqueue/dequeue/user-entry ordering, queue consumption and Enter loss in the
   readiness-to-dequeue gap are not guaranteed. The classifier models observed record shapes; it cannot prove the CLI
-  accepted a particular Enter or when it will publish an own entry.
+  accepted a particular Enter or when it will publish an own entry. Why the CLI turned our Enter into a newline rather
+  than queueing the prompt is not established.
 - Tests: `test/trigger-own-turn-proof-1284.test.js` covers busy/waiting own-user and own-enqueue proof, strict slash
   arguments, single/open readiness, quiet/deadline bounds, whole-tail queue classification and a real-watcher chain.
 
