@@ -3219,223 +3219,115 @@ does not remove its data-directory-lifetime ownership tombstone.
 
 ## Target guard (`expectedCwd`)
 
-**The incident this closes.** An auto-compaction trigger named the session of
-a *different* agent — the writer chose its target by taking the session whose
-transcript had the most recent `ModTime`, across every project, which is a
-race: another session writing at the same instant is addressed instead. That
-correction belongs in the writer (in progress, tracked as harness card #85);
-what belongs here is a check the transport itself can make before it types
-anything, because a valid `sessionId` naming an open session is otherwise
-indistinguishable from a stale or racy one.
+See [automation](../../docs/automation.md) for the public contract. The local legacy guard catches a
+wrong-folder target before writing; the emitter still owns session selection. Two sessions in the
+same folder remain indistinguishable by this field. Versioned admission and remote socket
+normalization follow their respective sections above.
 
-**The field.** `expectedCwd` (optional, string) is what the writer believes
-the target session's cwd to be. It is compared against `sessionEntry.cwd` —
-`session.cwd` in `main.js` (the PTY's actual spawn cwd, set at session
-creation; see the comment above `spawnCwd`'s declaration in `open-terminal`),
-surfaced through `getPtyForSession` in `trigger-context.js`. This is an
-extension of `ctx`: before this field, `getPtyForSession` returned only
-`{ ptyProcess }`.
+- `expectedCwd` is an optional non-empty string, compared with `sessionEntry.cwd` from
+  `getPtyForSession`. Main records `session.cwd = spawnCwd`, rather than the collapsed
+  `projectPath`, so different worktrees can be distinguished. WSL plain terminals launch the host
+  PTY in `os.homedir()` and pass the converted `spawnCwd` through `--cd`; the guard compares the
+  recorded directory, not the host PTY's cwd.
+- Both sides use `normalizeCwd()` in `trigger-watcher.js`: platform-aware `path.normalize`, then
+  trailing-separator removal. Windows alone folds case and the `\\?\` / `\\?\UNC\` prefixes; POSIX
+  case is preserved. Keep the explicit `n !== path.sep` check and Windows drive-root exception:
+  never collapse a bare root to an empty string.
+- Normalization does not resolve 8.3 short names, `subst` drives, or symlink/junction aliases. Two
+  spellings of the same directory can therefore mismatch. Non-string or empty input, or a
+  normalization error, returns `null`.
+- Absent or matching `expectedCwd` proceeds without either refusal marker. A mismatch sets only
+  `targetMismatch: true`; an indeterminate target cwd sets only `targetCwdUnknown: true`.
+  Consumers check these booleans, never substrings of `reason`.
+- Mismatch and unknown-cwd refusals carry `ok: false`, `submitted: "no"`, `error: "not sent"` and
+  the detail in `reason`. They echo raw `expectedCwd` and raw `observedCwd` (or `null` when
+  unknown), and write no bytes. Missing cwd evidence must never waive the guard. Cleanup follows
+  successful publication; failures retain input for retry (see "Removing the entry").
+- `processTriggerFile` checks malformed `expectedCwd` during shape validation, before session
+  lookup, after the earlier `wait` and `timeout_ms` checks. The comparison runs once per trigger
+  after lookup, admission and liveness preflight, before single-command or chain delivery, not once
+  per step. A chain refused here has neither `steps` nor `partial`, like `session not found`.
+- Without `expectedCwd` the guard is not entered. A context returning bare `{ ptyProcess }` still
+  works without it; with it, the missing `cwd` is indeterminate and refused.
 
-**Why cwd, and why the PTY's spawn cwd rather than `projectPath`.** The field
-exists to catch exactly the shape of the incident: two agents, two sessions,
-open in two different folders (typically two worktrees of the same repo).
-`session.projectPath` is the *collapsed* project root — the same for every
-worktree of one repo — so it cannot tell two such sessions apart; it is
-literally useless for the case that motivated this guard. `session.cwd`
-(`spawnCwd`) is the directory the CLI process actually runs in, which does
-differ between worktrees. Two sessions open in the *same* folder remain
-indistinguishable by this field — stated in `docs/automation.md` so a reader
-does not credit it with more than it does.
-
-**Comparison: `normalizeCwd()` in `trigger-watcher.js`.** Both sides go
-through it before `!==`. It folds: separator style (`path.normalize`,
-platform-aware), a trailing separator (except a bare root), the `\\?\` and
-`\\?\UNC\` long-path prefixes, and — on Windows only — case (NTFS/ReFS are
-case-insensitive; POSIX is left case-sensitive, matching ext4). The bare-root
-exemption checks `n !== path.sep` rather than a length threshold: a length
-guard degrades silently the moment `path.sep` is a single character, which it
-always is on every platform this runs on, so a POSIX/UNC-style root would
-otherwise be one edit away from being stripped down to `""`. It does
-**not** fold: 8.3 short names (`JEAN-B~1`) against their long form, a
-substituted drive (`subst`) against its real target, or a junction/symlink
-against the real folder it points at — two spellings of the same real
-directory in any of those three shapes read as a mismatch. Returns `null` for
-anything that is not a usable non-empty string, which is also the "nothing to
-compare" signal the guard's indeterminate branch reads.
-
-**Three outcomes, and how a reader tells them apart without parsing text.**
-The result of a refusal carries a boolean set only on its own path — the same
-pattern `internal: true` uses elsewhere in this file — so a reader checks a
-key, never a substring of `reason`:
-
-| Outcome | `ok` | `targetMismatch` | `targetCwdUnknown` |
-|---|---|---|---|
-| absent, or present and concordant | (trigger proceeds normally) | — | — |
-| present, discordant | `false` | `true` | — |
-| present, target cwd indeterminate | `false` | — | `true` |
-
-Both refusal shapes also carry `expectedCwd` (the raw declared value) and
-`observedCwd` (the raw session cwd, or `null` when unknown) — the field
-neither side could otherwise read back, since the trigger file that carried
-`expectedCwd` is deleted like every other trigger (see "Removing the entry").
-Without echoing it in the result, only the transport's own log line records
-what was declared. Both refusals write `error: "not sent"` (the whole
-contract's "nothing was written" value) with the detail in `reason`.
-
-**Fails closed.** An `expectedCwd` the guard cannot check is refused exactly
-like one that disagrees — never waved through. This is the failure mode the
-guard exists to close: a session whose registry entry is not yet populated,
-or a `ctx` that predates the `cwd` field, must not silently degrade back to
-"any valid sessionId is trusted", which is the exact hole this guard closes.
-
-**Where it runs.** Right after the session lookup and liveness pre-flight
-(step 4), before either the single-`command` or the `chain` path — one check
-per trigger file, not per chain step, so a chain refused here reports no
-`steps` and no `partial` at all, the same shape as "session not found".
-Malformed `expectedCwd` (present, not a non-empty string) is refused earlier
-still, in shape validation (3c), before the session lookup — the same
-ordering `wait` and `timeout_ms` already use.
-
-**Unconditionally backward-compatible.** No `expectedCwd` in the trigger means the
-guard block is never entered; behaviour is byte-for-byte what it was before
-this field existed. A `ctx.getPtyForSession` that still returns bare
-`{ ptyProcess }` (an older or a test-only `ctx`) reads as `cwd: undefined`,
-which is the indeterminate case — refused only when `expectedCwd` is present,
-otherwise never consulted.
-
-Tests: `test/trigger-watcher.test.js` ("Target guard" section) and
-`test/trigger-context.test.js` (the `cwd` passthrough);
-`test/main-wiring-source-check.test.js` checks `main.js` still builds the
-session literal with `cwd: spawnCwd` (source-only, proves nothing at
-runtime).
+Tests: `test/trigger-watcher.test.js` (Target guard: normalization, refusal shapes, backwards
+compatibility and lock release), `test/trigger-context.test.js` (cwd passthrough), and
+`test/main-wiring-source-check.test.js` (`cwd: spawnCwd` in main's session literal). The last test
+reads source only; it proves no runtime wiring.
 
 ### midBusy gate test precondition
 
-**Symptom (issue #195)**: `test/trigger-watcher.test.js` — "submitted: busy
-observed between a step's text write and its own Enter must not confirm it
-(midBusy gate)" — failed intermittently on a loaded machine, always on its own
-precondition assertion (`steps[1].waited_ms === 0`), never on the gate
-behaviour it exists to test. Green on CI and on an idle machine every time.
+In `test/trigger-watcher.test.js`, the test "submitted: busy observed between a step's text write
+and its own Enter must not confirm it (midBusy gate)" uses these constraints:
 
-**Root cause**: `pollForBusyObserved()` samples `Date.now()` twice —
-`start` before the poll loop begins, `now` on the loop's first tick — with no
-`await` between them (the whole span is a handful of synchronous statements).
-The old test asserted `now - start === 0` as proof that step 1's busy state
-was already true on its very first poll. That arithmetic is not guaranteed:
-under real thread preemption or a GC pause landing between those two
-statements, the delta can read `1` (or more) even though zero meaningful
-"waiting" occurred — a measurement artefact of wall-clock precision, not a
-logic race in `trigger-watcher.js`. Confirmed by directly injecting a 2-3ms
-spin between the two `Date.now()` calls in a scratch copy of
-`pollForBusyObserved`: reproduces the exact reported assertion, same message,
-same line, only the numeric delta differs (`2 !== 0` / `3 !== 0` vs the
-reported `1 !== 0`). Reverted after confirming; not part of the shipped fix.
-Deliberate CPU oversubscription on sibling processes (up to 52 busy-loops on
-an 8-core machine, 100 runs total) did **not** reproduce it — this class of
-jitter needs a pause landing in a specific few-statement window, which
-external CPU contention alone does not reliably produce.
-
-**Fix**: stopped inferring the precondition from a clock delta. The test's
-`isSessionBusy` fake now records the boolean it returns on the first call
-made after step 1's text is written (`firstBusyReadAfterStep1Text`), and the
-precondition assertion checks that value directly. This relies only on JS's
-single-threaded, synchronous call ordering — write-then-poll is guaranteed to
-happen in that order by the language, never by timing — so no amount of
-scheduler jitter can change what gets recorded, only how long it takes to get
-there. `steps[1].waited_ms` was dropped from the precondition assertions,
-`steps[1].submit_retries === 0` was kept (it depends only on the `sawBusy`
-boolean, never flaky).
-
-**Gate coverage gap found and closed in the same pass**: the existing
-`assert.notEqual(result.submitted, 'confirmed', ...)` checks the whole
-chain's folded value (`weakestSubmitted` takes the minimum rank across
-steps). Mutating `submitWithVerify`'s `midBusy === false` to `midBusy ===
-true` flips step 1's `composerConfirmed` to `true` as expected, but it also
-flips step 0's (whose own `midBusy` is legitimately `false`) to `false` — and
-the fold's minimum reports `'activity'` for the whole chain regardless,
-silently passing. Added `assert.notEqual(result.steps[1].submitted,
-'confirmed', ...)` on the step's own field, which the fold cannot mask.
-Verified both mutations turn the test red: negating the comparison
-(`midBusy === true`) and deleting the clause entirely — both fail on the new
-step-level assertion with `actual: 'confirmed'`.
+- Record `firstBusyReadAfterStep1Text` in the `isSessionBusy` fake and assert it is true. Never
+  infer that first-poll precondition from `steps[1].waited_ms === 0`: the two synchronous
+  `Date.now()` reads in `pollForBusyObserved` can differ under preemption or GC.
+- Keep `steps[1].submit_retries === 0`; it depends on the busy observation, not an elapsed-time
+  equality.
+- Assert both the chain's `submitted` and `steps[1].submitted` are not `confirmed`.
+  `weakestSubmitted` can hide a falsely confirmed step behind another weaker step. The step-level
+  assertion must catch deleting or inverting `midBusy === false` in `submitWithVerify`.
 
 ## Timing tests and host load
 
-The i488 compaction fixture, the single-trigger recent-idle capped-settle
-case, and remote U7/U8 status-deadline cases use Node's mock Date and setTimeout.
-They await the real watcher reaching the composer or remote descriptor lookup
-before advancing time, yield between clock ticks for promise
-continuations, and keep result-file deadlines on performance.now() with real,
-ref'd timers. The watcher, transcript files, context and result path stay real;
-the 650 ms step budget and busy-fall settle assertions are not widened.
-The transcript files' mtimes stay on the real clock, so the transcript quiet
-window (`transcriptShowsTurnOver`) is not under the mock clock in this fixture.
+For timing tests and host load, distinguish mocked wait clocks from real filesystem observation:
 
-`test/trigger-watcher.test.js` uses real timers and real `fs.watch` against
-fixed wall-clock budgets outside that fixture. It measures the host,
-not only the code under test, so it is far more sensitive to CPU contention
-than the rest of the suite. `npm test` / `npm run coverage` (`scripts/run-tests.js`)
-run it alone, serially, after every other test file, specifically to remove
-the self-inflicted contention of ~150 sibling test-file processes running
-concurrently — that alone fixed most of what issue #260 measured. The ADR 0003
-delivery tests (`test/trigger-delivery.test.js`,
-`test/trigger-continuation-delivery.test.js`) also run against real delivery
-budgets and are in the same serial stage. What's left
-after serializing is contention from outside the suite (other agents,
-antivirus, a second `node --test` run): under a synthetic load of that kind
-(measured 2026-09-11 with 8 CPU-saturating processes on an 8-core machine),
-several timing-sensitive tests still failed:
-
-- `waitForFile`'s ceiling (`maxMs`) is a ceiling, not a measurement — it is
-  scaled by `SWITCHBOARD_TEST_TIME_SCALE` (env, default 1) inside the helper
-  itself, so every call site benefits without being touched individually.
-- A handful of assertions put a tight UPPER bound on elapsed time or
-  `waited_ms` (e.g. the chain instant-reply test's verify-window checks).
-  Those upper bounds are wrapped in the same `scaleUp()` helper. Lower bounds
-  that prove an ordering or a minimum wait happened are never scaled by this
-  factor — a mutation that breaks that ordering must still turn the test red
-  regardless of `SWITCHBOARD_TEST_TIME_SCALE`.
-- Two tests (`W7 dies during wait`, `waitForBusyFall settle window still
-  applies once a rise is observed`) and the shared `makeChainCtx` auto-turn
-  schedule had margins so tight that ordinary scheduling jitter under load
-  could produce a *smaller* measured value than the nominal minimum (e.g.
-  `waited_ms=128` against a `>=200` floor) — not because the code was slower,
-  but because the test's own local `setTimeout` schedule and the poll
-  detecting it are two independent clocks that can drift apart under
-  contention. These were widened **unconditionally** (not via
-  `SWITCHBOARD_TEST_TIME_SCALE`, since the pre-commit hook runs at the
-  default scale of 1) by multiplying every constant in the affected
-  schedule by the same factor — which is time-linear and so preserves the
-  exact margin between "the code is right" and "the code is wrong",
-  preserving mutation power.
-- `SWITCHBOARD_TEST_TIME_SCALE` is opt-in, for exceptionally loaded machines:
-  `SWITCHBOARD_TEST_TIME_SCALE=3 node --test test/trigger-watcher.test.js`.
-
-**What a real clock injection would take** (out of scope for issue #260;
-`trigger-watcher.js` had 29 `setTimeout`/`Date.now()` call sites across
-~1384 lines at the time): thread a clock object (`{ now(), setTimeout(), clearTimeout() }`,
-the pattern already used in `remote-watch.js`, `remote-index.js`, and
-`remote-activity.js`) through `pollLoop`, `waitForIdle`, `waitForComposerFree`,
-`submitWithVerify`, and `waitForBusyFall` — the five functions that own a
-wall-clock wait — plus the `fs.watch` debounce in `start()`. Every test that
-asserts a specific `waited_ms`/`elapsed` value (roughly 20 of the ~130 tests
-in the file, concentrated in the "submit-verify", "chain", and "waitForBusyFall
-settle window" sections) would then drive a fake clock instead of real
-`setTimeout`, making the pass/fail boundary exact instead of a tolerance
-band, and removing sensitivity to host load entirely. The tests that exercise
-real `fs.watch` (the startup-scan and live-watcher dispatch tests) would stay
-on real timers as smoke tests, per the issue's own suggested direction, since
-`fs.watch` itself cannot be faked without swapping the whole file-system
-observation layer.
+- The i488 compaction fixture (`runCompactEvidenceCase` in `test/trigger-watcher.test.js`), the
+  recent-idle capped-settle case in `test/trigger-single-readiness.test.js`, and the U7/U8
+  status-deadline cases in `test/trigger-remote.test.js` mock `Date` and `setTimeout`. Await the
+  real watcher reaching the composer or remote descriptor lookup before advancing time; yield
+  between ticks for promise continuations.
+- Result-file deadlines use `performance.now()` and real, ref'd timers. The watcher and result path
+  stay real; i488 also uses the real context and transcript files. Keep its 650 ms step budget and
+  busy-fall settle assertions. File mtimes remain on the real clock, so the transcript quiet window
+  in `transcriptShowsTurnOver` is not controlled by the mock clock.
+- Outside that fixture, `test/trigger-watcher.test.js` uses real timers and real `fs.watch`.
+  `scripts/run-tests.js` lists `trigger-watcher.test.js`, `trigger-delivery.test.js` and
+  `trigger-continuation-delivery.test.js` in `ISOLATED_FILES` and runs them serially after the other
+  files for both test and coverage runs. External CPU contention can still break wall-clock
+  assertions.
+- `TIME_SCALE` reads opt-in `SWITCHBOARD_TEST_TIME_SCALE` (default 1). `waitForFile` scales its
+  `maxMs` ceiling internally; tight upper elapsed-time or `waited_ms` assertions use `scaleUp()`.
+  Never scale lower bounds that prove ordering or a minimum wait: a broken ordering must remain
+  detectable at every scale.
+- Fixed fixture margins are independent of `SWITCHBOARD_TEST_TIME_SCALE`: `W7 dies during wait`
+  schedules death at 1000 ms but asserts a 300 ms minimum; `makeChainCtx` schedules rise/fall at
+  50/600 ms. The `waitForBusyFall settle window still applies once a rise is observed` test uses a
+  final fall at 1200 ms plus 600 ms settle, with a 1700 ms assertion floor between the incorrect
+  accumulated-idle result and the correct 1800 ms result. Preserve these margins, including at the
+  default scale.
+- Keep startup-scan and live-watcher dispatch tests on real filesystem observation and real timers
+  when converting other wait assertions to fake clocks.
 
 ## Change-also checklist
 
-- A new write-capable call must set `writeAttempted = true` before it. A later `wrote: false` requires byte-level proof that nothing was written.
-
-- If you rename `_cliBusy` on `session` in `main.js`, update `isSessionBusy` in `trigger-context.js`.
-- If you rename `session.composerState` or stop feeding it from `src/main/terminals/terminal-input.js`, `getComposerState` returns `null` and **every trigger renounces with `not sent`** — the safe direction, but the channel goes silent.  Tests for the model live in `test/composer-state.test.js`; the handler and the ctx are exercised in `test/terminal-input-handler.test.js` and `test/trigger-context.test.js`, and `test/main-wiring-source-check.test.js` reads `main.js` as text to check the remaining glue is still written down (source only — it proves nothing at runtime).
-- If you rename `session.inputAttach` or stop feeding it from `wireSessionPty` in `main.js`, `getInputAttachedAt` returns `undefined` and the startup path silently drops back to the descriptor-only readiness that #1261 showed is not enough.
-- If you rename `activeSessions` or change the structure (`session.pty` → `session.ptyProcess`), update `getPtyForSession` and `isSessionBusy` in `trigger-context.js`, and `handleTerminalInput` in `src/main/terminals/terminal-input.js`.
-- If you rename `session.cwd` in `main.js`, update `getPtyForSession` in `trigger-context.js` — the target guard silently falls back to "indeterminate" (refuses every guarded trigger) rather than throwing, so this one fails quiet, not loud.
-- If you rename `session.projectFolder` or `session.realSessionId` in `main.js`, update `transcriptPath` and the scoped `getTranscriptTurn` (built on `createTranscriptTurnReader`) in `trigger-context.js` — it returns `null` and the transcript fallback silently never fires (chains wait for the descriptor as before).
-- Tests live in `test/trigger-watcher.test.js`.  They use `SWITCHBOARD_TRIGGERS_DIR` env override — do not hardcode paths there.
+- Set `writeAttempted = true` before a new write-capable call. A later `wrote: false` requires
+  byte-level proof that nothing was written.
+- Renaming `_cliBusy` on main's session requires updating `isSessionBusy` in `trigger-context.js`.
+- Keep `session.composerState`, its `src/main/terminals/terminal-input.js` feed and
+  `getComposerState` together. Missing state returns `null` and blocks composer-gated writes; a
+  single command that reaches that wait refuses with `not sent` at its deadline. Stopping its feed
+  while retaining the object instead leaves stale state, potentially empty: it does not fail closed.
+  Escape skips composer waits, and a chain that already wrote can report `chain timeout`. Preserve
+  `test/composer-state.test.js`, `test/terminal-input-handler.test.js`,
+  `test/trigger-context.test.js` and the source-only `test/main-wiring-source-check.test.js` glue
+  checks.
+- Keep `session.inputAttach` and its per-PTY initialization/output feed in `wireSessionPty` aligned
+  with `getInputAttachedAt`. Absent tracking yields `undefined` and skips the attach wait. Stopping
+  the feed of an existing object leaves `null` or an old stamp; `null` waits until
+  `getStartupInputWaitMs()` (`SWITCHBOARD_STARTUP_INPUT_WAIT_MS` / `DEFAULT_STARTUP_INPUT_WAIT_MS`)
+  permits the unobserved-input fallback, or the action deadline refuses first. Descriptor-only
+  startup readiness does not prove input attachment.
+- Renaming `activeSessions` or changing the PTY field (for example `session.pty` to
+  `session.ptyProcess`) requires updating `getPtyForSession` and `isSessionBusy` in
+  `trigger-context.js` and `handleTerminalInput` in `src/main/terminals/terminal-input.js`.
+- Renaming `session.cwd` requires updating `getPtyForSession`: missing cwd makes the legacy target
+  guard refuse as indeterminate, without throwing.
+- Keep `session.projectFolder` and `session.realSessionId` aligned with `transcriptPath` and scoped
+  `getTranscriptTurn` (`createTranscriptTurnReader`) in `trigger-context.js`. A missing
+  `projectFolder` returns `null` and disables transcript fallback; absent `realSessionId` alone does
+  not: unpinned reads use `resolve(sessionId)`, while pinned reads use `binding.readId()`. Losing
+  or misrouting transcript evidence prevents its readiness/confirmation contribution.
+- `test/trigger-watcher.test.js` uses `SWITCHBOARD_TRIGGERS_DIR`; never hardcode trigger paths in
+  tests.
