@@ -896,6 +896,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - resolveWindowsClaude tries PATHEXT names only, not extensionless sh shims; native .exe/.com runs directly,
   recognized .cmd/.bat targets use their executable or Node + `cli.js`, otherwise escaped cmd.exe /d /s /c with
   multiline arguments refused. It returns {program,args,verbatim} or {error}.
+- How PowerShell resolves a .ps1 script before PATHEXT names, and the shim pattern trigger launches share with
+  resolveWindowsClaude: trigger-watcher.md, "Naming a session through a trigger".
 - Opaque cmd shim command path is escaped once, arguments twice because %* reparses them. Never double-escape the
   path or partially reproduce an invocation that adds behavior.
 - SHIM_INVOCATION recognizes an entire line only: optional npm endLocal & goto #_undefined_# 2>NUL || title

@@ -21,7 +21,7 @@ test('the transcript follower maps every record through the harness transform, o
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'rollout.jsonl');
   fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { cwd: '/p' } }) + '\n' + codexLines(['first', 'reply']));
-  const { toViewerEntry } = require('../harnesses/codex');
+  const { toViewerEntry } = require('../src/main/harnesses/codex');
   const follower = createTranscriptFollower();
   const opened = follower.open(ID, file, undefined, toViewerEntry);
   assert.deepEqual(opened.entries.map(e => [e.type, e.message.content[0].text]), [['user', 'first'], ['assistant', 'reply']]);
@@ -43,7 +43,7 @@ test('the transcript follower maps every record through the harness transform, o
 });
 
 test('deleting a session whose CLI does not allow it is refused before any live check', async () => {
-  const { getHarness } = require('../harnesses');
+  const { getHarness } = require('../src/main/harnesses');
   const rows = new Map([[ID, { sessionId: ID, runtime: 'codex', sessionFile: '/sessions/x.jsonl' }], ['c1', { sessionId: 'c1' }]]);
   const guard = makeDeleteSessionGuard({
     activeSessions: new Map(), sessionHasPty: () => false, ptyPids: new Set(),

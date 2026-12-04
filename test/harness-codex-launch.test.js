@@ -8,8 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const codex = require('../harnesses/codex');
-const { getHarness } = require('../harnesses');
+const codex = require('../src/main/harnesses/codex');
+const { getHarness } = require('../src/main/harnesses');
 
 test('Codex selection leaves launch ownership and resume IDs intact',
   { skip: !require('./fixtures/conversation-store.cjs').supported && 'SQLite requires native binding or Node 22' }, async t => {
@@ -160,7 +160,7 @@ test('open-terminal resumes a cached Codex row with codex argv and starts fresh 
     sessionId: ID, isNew: false, sessionOptions: Object.freeze({ permissionMode: 'plan' }), spawnCwd: '/p', isAttach: false,
     PROJECTS_DIR: '/unused', sessionTranscriptExists: () => { throw new Error('Claude lookup must not run for a Codex row'); },
     triggerPermit: null, launchMode: null, isGitRepo: () => true, log: { info() {}, warn() {} }, fs,
-    getHarness, launchHarness: getHarness('codex'), cachedRow: codexRow,
+    getHarness, getMeta: () => null, launchHarness: getHarness('codex'), cachedRow: codexRow,
   };
   withFixture({ [NAME]: rolloutHead({}) }, dir => {
     const present = { ...base, cachedRow: { ...codexRow, sessionFile: path.join(dir, NAME) } };

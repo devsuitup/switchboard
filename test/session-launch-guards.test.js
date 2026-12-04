@@ -67,8 +67,10 @@ test('main.js: a session with no transcript is started, not resumed', () => {
   assert.match(src, /const startsFresh = isNew/, 'launch path must decide start-vs-resume explicitly');
   assert.match(src, /sessionTranscriptExists\(PROJECTS_DIR, sessionId\)/,
     'the decision must be based on the transcript actually existing');
-  assert.match(src, /launchHarness\.buildLaunchArgs\(\{ sessionId, isNew: startsFresh, options: launchOptions,\s*name: triggerPermit\?\.name \}\)/,
-    'the characterized builder receives the resolved start-vs-resume decision, the options and only the permit name');
+  assert.match(src, /const storedName = !startsFresh && !sessionOptions\?\.forkFrom && launchHarness\.id === 'claude'\s*\? getMeta\(sessionId\)\?\.name : null;/,
+    'only a Claude resume receives its stored name');
+  assert.match(src, /launchHarness\.buildLaunchArgs\(\{ sessionId, isNew: startsFresh, options: launchOptions,\s*name: startsFresh \? triggerPermit\?\.name : storedName \}\)/,
+    'the builder receives the resolved launch mode and options, with the permit name on a fresh start or the stored name on resume');
 });
 
 test('main.js: --worktree is dropped in a non-git directory instead of failing the launch', () => {

@@ -102,7 +102,7 @@ The `changelog` job of `.github/workflows/test.yml` runs on every pull request.
 It is a required check of the `main-protection` and `release-protection`
 rulesets, so a PR to `main` or `release/*` that it fails cannot be merged. It fails when the PR changes app code and not
 `CHANGELOG.md`. App code is what electron-builder ships: the `*.js` files at
-the root (`eslint.config.js` excepted), `public/`, `workers/`, `src/`, `harnesses/` and
+the root (`eslint.config.js` excepted), `public/`, `workers/`, `src/` and
 `scripts/claude-sandbox.sh`.
 
 The PR is judged on its whole diff: `git diff <base>...<head>`, from the PR's
@@ -138,7 +138,7 @@ for the summary, changelog entry or `no-changelog` waiver, and test results.
 The PR-only `docs` job in `.github/workflows/test.yml` invokes
 `scripts/check-docs.js`. It shares the changelog check's app path classification:
 root JavaScript except `eslint.config.js`, `src/`, `public/`, `workers/`,
-`harnesses/`, and `scripts/claude-sandbox.sh`.
+and `scripts/claude-sandbox.sh`.
 
 Each eligible agent context and user page documenting code declares YAML front
 matter at the start of the file. For example:

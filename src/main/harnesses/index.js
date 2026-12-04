@@ -3,8 +3,8 @@
 const claude = require('./claude');
 const codex = require('./codex');
 const { assertHarness } = require('./contract');
-const { parseFolderKey } = require('../src/main/remote/remote-hosts');
-const { getTranscriptsIndexMtimeMs } = require('../folder-index-state');
+const { parseFolderKey } = require('../remote/remote-hosts');
+const { getTranscriptsIndexMtimeMs } = require('../../../folder-index-state');
 
 const HARNESSES = { [claude.id]: assertHarness(claude), [codex.id]: assertHarness(codex) };
 const DEFAULT_HARNESS = claude.id;
@@ -65,7 +65,7 @@ function readHarnessFolder(harness, folder) {
   const dir = harness.folderPath(folder);
   if (!dir) return null;
   const files = harness.listTranscripts(dir);
-  require('../src/main/session-index/read-counters').enumerateReads(files);
+  require('../session-index/read-counters').enumerateReads(files);
   const sessions = [];
   for (const file of files) {
     try {

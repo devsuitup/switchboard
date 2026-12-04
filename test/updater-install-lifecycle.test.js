@@ -45,6 +45,7 @@ function setup(behavior) {
     },
     exitOnce: () => calls.push('exit'),
     stopScheduler: () => calls.push('scheduler'), mainLoopMonitor: { stop: () => calls.push('monitor') },
+    mainHangWatchdog: { stop: () => calls.push('hang-watchdog') }, stopHarnessWatchers() {},
     shutdownAllMcp: () => calls.push('mcp'), localTranscriptTracker: { dispose() {} },
     unsubscribeTaskJobs() {}, taskRecords: { dispose() {} },
     projectsWatcher: { close: () => calls.push('watcher') }, cliSessionState: { stop() {} },
@@ -105,7 +106,7 @@ test('successful install stops services only on before-quit, once', async () => 
   ctx.nativeUpdater.emit('before-quit-for-update');
   ctx.quit();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(ctx.calls, ['drain', 'install', 'prevent', 'shutdown', 'scheduler', 'monitor', 'mcp', 'watcher', 'indexer', 'trace', 'exit']);
+  assert.deepEqual(ctx.calls, ['drain', 'install', 'prevent', 'shutdown', 'scheduler', 'monitor', 'hang-watchdog', 'mcp', 'watcher', 'indexer', 'trace', 'exit']);
   ctx.quit();
   assert.equal(ctx.calls.filter(call => call === 'mcp').length, 1);
   assert.equal(ctx.calls.filter(call => call === 'shutdown').length, 1);

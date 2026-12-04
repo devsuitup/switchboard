@@ -1,6 +1,6 @@
 ---
 covers:
-  - "harnesses/*.js"
+  - "src/main/harnesses/*.js"
   - "public/dialogs.js"
   - "src/main/terminals/plain-terminal-shell.js"
   - "src/main/terminals/shell-profiles.js"
@@ -145,10 +145,11 @@ is appended only when nonempty.
 
 - A new Claude session gets `--session-id <uuid>`, so its row and its transcript share
   an id from the start.
-- Opening an existing session runs `claude --resume <id>` in the directory
-  recorded in its transcript. For a session started in a worktree, that is the
-  worktree, not the repository. Resume and fork refuse if that directory no
-  longer exists.
+- Opening an existing session runs `claude --resume <id> --name <name>` when
+  Switchboard has a valid saved name, or `claude --resume <id>` otherwise. It
+  starts in the directory recorded in its transcript. For a session started in
+  a worktree, that is the worktree, not the repository. Resume and fork refuse
+  if that directory no longer exists.
 - A session whose row exists but whose transcript was never written (a launch
   that failed at once) is started with `--session-id` and the same id, rather
   than resumed — and, like any start, gets `--worktree` when the effective
@@ -178,8 +179,9 @@ own configuration.
 The model list comes from Codex's local model cache; a configured model absent
 from that list remains selectable.
 
-Resume runs `claude --resume <id>` or `codex resume <id>` according to the
-session. Codex controls never add Claude permission, browser or bubblewrap
+Resume runs `claude --resume <id>` (with `--name <name>` when Switchboard has a
+valid saved name) or `codex resume <id>` according to the session. Codex controls
+never add Claude permission, browser or bubblewrap
 flags; Claude controls never add Codex sandbox or approval flags. For Codex,
 Additional Directories is passed only with Workspace write or Full access.
 

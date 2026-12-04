@@ -1,6 +1,6 @@
 'use strict';
 
-// see .ai/contexts/trigger-watcher.md ("Naming a new session")
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger")
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fixture, ID } = require('./fixtures/trigger-main-open.cjs');

@@ -5,6 +5,7 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 ## Unreleased
 
 ### New
+- When Switchboard stops responding for more than 2 seconds, it now writes what it was doing and how long the freeze lasted to `main-hang.log`, next to `main.log`; with the activity trace on, clipboard copies and pastes also record how long they took. This helps find the cause of freezes. (#1351)
 - A trigger stop can ask for a final check before the session ends: with `"finalCheck":{"notePath":…}` and the new **stopCheckCommand** setting, Switchboard runs that command to confirm the note and the last turn just before stopping, and refuses the stop with `stop check refused`, `failed`, `timed out` or `unavailable` otherwise. Stops without `finalCheck` are unchanged. (#1405)
 - Moving a session to the background now asks whether to stop or keep an older job for the same conversation when Switchboard cannot tell if it is still running; Stop checks again before moving, and Cancel quietly keeps that session in the foreground while the rest of the batch continues. Cancellations from Claude and refusals after a choice still show their reason; Keep also checks for live jobs known only from the Agents list. Cancelled questions close, and waiting for a choice does not shorten the move’s confirmation time. (#1295)
 
@@ -26,6 +27,7 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 - Settings → Activity Reporting's **What is sent** now says that Codex sessions are counted in what ran and that remote sessions, and background jobs neither started by a schedule nor open in a terminal, are not, and names Agent Files, Stats and the Agents view among the views that stop your attention time; it used to name a Memory tab and only Claude sessions. (#1387)
 - Turning ActivityWatch reporting on or off in Settings no longer leaves Switchboard reporting in a state the setting did not save: when the choice cannot be saved, the switch goes back and reporting stays as it was. (#1386)
 - On Windows, a project you deleted no longer reappears in the sidebar when its sessions recorded its folder under a short spelling such as `C:\Users\JEAN-B~1\...`, and adding it back with **Add project** under that spelling shows it again. (#1304)
+- Resuming a named Claude session from a trigger or the sidebar keeps its saved name in Claude Code. (#1099)
 
 ## v0.1.0-beta.5 — 2026-11-28
 

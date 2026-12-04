@@ -1,6 +1,6 @@
 'use strict';
 
-// see .ai/contexts/trigger-watcher.md ("Naming a new session")
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger")
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -216,7 +216,7 @@ for (const shell of ['pwsh.exe', 'powershell.exe']) {
     assert.equal(shorter.args[2], baseline(prompt.slice(0, -1)));
   });
 }
-// see .ai/contexts/trigger-watcher.md ("Naming a new session"): PowerShell re-serializes the plain form itself
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger"): PowerShell re-serializes the plain form itself
 const LOSSY = [['a quote', 'say "hi"'], ['a trailing backslash after whitespace', 'C:\\space dir\\']];
 const BATCH_LOSSY = [['a cmd metacharacter', 'a&b'], ['a percent sign', '100%'], ['a line break', 'first\nsecond']];
 const REFUSAL = /too long for PowerShell to pass its arguments exactly.*shorten the system prompt/;

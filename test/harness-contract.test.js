@@ -7,9 +7,9 @@ const path = require('node:path');
 const os = require('node:os');
 
 test('every registered adapter conforms and invalid ports are rejected', () => {
-  assert.ok(fs.existsSync(path.join(__dirname, '../harnesses/contract.js')), 'harness contract must exist');
-  const { assertHarness, CAPABILITIES } = require('../harnesses/contract');
-  const { allHarnesses, getHarness, harnessForFolder, HARNESSES, availableHarnesses, transcriptPath } = require('../harnesses');
+  assert.ok(fs.existsSync(path.join(__dirname, '../src/main/harnesses/contract.js')), 'harness contract must exist');
+  const { assertHarness, CAPABILITIES } = require('../src/main/harnesses/contract');
+  const { allHarnesses, getHarness, harnessForFolder, HARNESSES, availableHarnesses, transcriptPath } = require('../src/main/harnesses');
   assert.ok(allHarnesses().length);
   for (const adapter of allHarnesses()) {
     assert.equal(assertHarness(adapter), adapter);
@@ -46,15 +46,15 @@ test('every registered adapter conforms and invalid ports are rejected', () => {
 
 for (const method of ['sessionIdFromPath', 'needsIdDetection']) {
   test(`the contract rejects a missing ${method} method`, () => {
-    const { assertHarness } = require('../harnesses/contract');
-    const claude = require('../harnesses/claude');
+    const { assertHarness } = require('../src/main/harnesses/contract');
+    const claude = require('../src/main/harnesses/claude');
     assert.throws(() => assertHarness({ ...claude, [method]: undefined }), new RegExp(method));
   });
 }
 
 test('the contract requires project grouping metadata and accepts an ungrouped store', () => {
-  const { assertHarness } = require('../harnesses/contract');
-  const claude = require('../harnesses/claude');
+  const { assertHarness } = require('../src/main/harnesses/contract');
+  const claude = require('../src/main/harnesses/claude');
   for (const groupsByProject of [undefined, null, 'true', 1]) {
     assert.throws(() => assertHarness({ ...claude, groupsByProject }), /groupsByProject/);
   }
@@ -65,7 +65,7 @@ test('the contract requires project grouping metadata and accepts an ungrouped s
 });
 
 test('Claude exposes project grouping, parent identity and launch detection semantics', () => {
-  const claude = require('../harnesses/claude');
+  const claude = require('../src/main/harnesses/claude');
   assert.equal(claude.groupsByProject, true);
   assert.equal(claude.sessionIdFromPath(path.join('project', 'parent.jsonl')), 'parent');
   assert.equal(claude.needsIdDetection({ isNew: true }), false);
@@ -79,14 +79,14 @@ for (const [layout, file] of [
   ['legacy', path.join('project', 'parent', 'agent-child.jsonl')],
 ]) {
   test(`Claude maps ${layout} subagent paths to cached session identity`, () => {
-    const { createClaudeHarness } = require('../harnesses/claude');
+    const { createClaudeHarness } = require('../src/main/harnesses/claude');
     const claude = createClaudeHarness({ projectsDir: path.resolve('.') });
     assert.equal(claude.sessionIdFromPath(file), 'sub:parent:child');
   });
 }
 
 test('Claude delegates fork transcript, continuation, state, job and binary contracts', () => {
-  const claude = require('../harnesses/claude');
+  const claude = require('../src/main/harnesses/claude');
   const transcripts = require('../read-session-file');
   const projects = require('../derive-project-path');
   for (const key of ['readSessionFile', 'enumerateSessionFiles']) assert.equal(claude[key], transcripts[key]);
@@ -97,7 +97,7 @@ test('Claude delegates fork transcript, continuation, state, job and binary cont
   assert.equal(claude.resolveWindowsLaunch, require('../claude-binary').resolveWindowsClaude);
   assert.equal(claude.classifyTitleActivity, require('../classify-title-activity').classifyTitleActivity);
   assert.deepEqual(claude.classifyTitleActivity('plain title'), { busy: false, idle: false, via: null });
-  const pending = [require.cache[require.resolve('../harnesses')]];
+  const pending = [require.cache[require.resolve('../src/main/harnesses')]];
   const seen = new Set();
   while (pending.length) {
     const module = pending.pop();
@@ -109,15 +109,15 @@ test('Claude delegates fork transcript, continuation, state, job and binary cont
 });
 
 test('harness modules ship in the package and remain visible to the layout guard', () => {
-  assert.ok(require('../package.json').build.files.includes('harnesses/**'));
+  assert.ok(require('../package.json').build.files.includes('src/**/*'));
   const files = require('../scripts/module-paths').appFiles(path.join(__dirname, '..'));
-  for (const file of ['harnesses/index.js', 'harnesses/claude.js', 'harnesses/contract.js']) assert.ok(files.includes(file), file);
+  for (const file of ['src/main/harnesses/index.js', 'src/main/harnesses/claude.js', 'src/main/harnesses/contract.js']) assert.ok(files.includes(file), file);
 });
 
 test('Claude store enumerates parent, preferred and legacy subagents under an isolated root', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const { createClaudeHarness } = require('../harnesses/claude');
+  const { createClaudeHarness } = require('../src/main/harnesses/claude');
   const claude = createClaudeHarness({ projectsDir: root });
   const folder = claude.folderForProject(root);
   const dir = claude.folderPath(folder);

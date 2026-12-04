@@ -17,7 +17,7 @@ function launchFixture() {
     require: require('node:module').createRequire(MAIN_FILENAME), fs, path, os: require('node:os'), process,
     mainWindow: {}, unsavedGuard: { launchAllowed: () => true }, activeSessions: new Map(),
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    getCachedFolder: () => null, getCachedSession: () => null, isRemoteFolder: () => false, remoteIndexer: { findSessionAlias: () => null },
+    getCachedFolder: () => null, getCachedSession: () => null, getMeta: () => null, isRemoteFolder: () => false, remoteIndexer: { findSessionAlias: () => null },
     resolveSessionRealCwd: () => root, PROJECTS_DIR: path.join(root, '.work-files', 'gate-transcripts'),
     encodeProjectPath: require('../encode-project-path').encodeProjectPath,
     normalizePtySize: require('../src/main/terminals/pty-size').normalizePtySize,
@@ -25,7 +25,7 @@ function launchFixture() {
     resolveShell: () => ({ path: '/bin/bash' }), isWslShell: () => false,
     log: { info() {}, warn() {}, error() {} },
     sessionTransitions: { snapshotContinuationsBeforeSpawn: async () => null }, armLaunchSweep() {},
-    sessionTranscriptExists: () => true, getHarness: require('../harnesses').getHarness,
+    sessionTranscriptExists: () => true, getHarness: require('../src/main/harnesses').getHarness,
     claudeCommand: (_shell, args, o = {}) => (o.prefix ? o.prefix + ' ' : '') + 'claude ' + args.join(' '), quoteArgvForShell: (_shell, args) => args.join(' '), shellArgs: (_shell, cmd) => [cmd],
     cleanPtyEnv: {}, scheduleProjects: () => ({ add: async () => {} }),
     activityReporter: { sessionStarted() {} },
@@ -289,6 +289,7 @@ test('window close releases the Agents subscriber and app quit stops the job wat
   assert.equal(stopped, 0, 'closing the window keeps the jobs cache active');
   context.stopScheduler = () => {};
   context.stopHarnessWatchers = () => {};
+  context.mainHangWatchdog = { stop: () => {} };
   context.flushProjectsBeforeExit = context.flushWindowBounds = async () => {};
   context.sessionCache = { shutdownProducers: async () => {} };
   context.sessionTransitions = { drainMetadataWrites: async () => {} };

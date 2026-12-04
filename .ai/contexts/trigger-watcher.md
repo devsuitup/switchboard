@@ -191,7 +191,7 @@ Main-process modules `trigger-watcher.js` and `trigger-context.js` live in
 | File | Role |
 |---|---|
 | `src/main/triggers/trigger-watcher.js` | The watcher core: directory setup, `fs.watch` listener, idle-wait logic, single + chained trigger processing, submit-with-verify busy-rise/fall polling, input validation, PTY write, result file. |
-| `src/main/triggers/trigger-name.js` | The new-session name rules: unpaired-surrogate test, `requestedName`/`actualName` result fields, marker naming provenance and its recovery validation (see "Naming a new session"). |
+| `src/main/triggers/trigger-name.js` | The new-session name rules: unpaired-surrogate test, `requestedName`/`actualName` result fields, marker naming provenance and its recovery validation (see "Naming a session through a trigger"). |
 | `src/main/triggers/trigger-context.js` | `createTriggerContext({ activeSessions, log, getCliStatus, projectsDir, lifecycle, sessionRequests, statusSources, getLiveDescriptor, resolveSessionId, remote })` — builds the whole `ctx` object out of `main.js`'s session map, including the pinned per-tab delivery binding (`pinDelivery`) and the descriptor fallback lookup (`lookupDeliveryFallback`). |
 | `src/main/triggers/trigger-actions.js` | Versioned (`version`/`action`) requests: `validateTrigger`, `resolveProject` (with its transient-conflict retry), the new-session limiter, open/new/stop execution (`createTriggerActions`), and the stop final check: `finalCheck.notePath` on stop, `runStopCheck` running the global `stopCheckCommand` argv in `--sample-final` then `--check-final` mode (contract in `docs/automation.md`). Both commands receive the tab's effective session id (`binding.readId()`), re-read before the check and before the stop (changed: `session target changed`); on timeout or overflow the validator is killed as a process group (POSIX) or process tree via `stopProcessTree` (Windows); both kills run only while the child has not exited (`isCurrent`, checked right before the kill, not atomic with it), so a surviving descendant of an exited check is not killed. The result is published at most 500 ms after the abort, without awaiting the kill. |
 | `src/main/triggers/trigger-launch.js` | `acquireOpen` (per-id open FIFO) and `validateTriggerOpen`, the main-process launch checks. |
@@ -301,7 +301,7 @@ Preload exposes the three named APIs and a per-subscription cleanup function.
 `launchNewSession` with activation disabled, exact IDs and current ordinary
 defaults. It adds grid cards without focusing them. Main persists only the new
 ID's trimmed name through the writer before delivery. No prompt enters CLI argv.
-The trimmed name does: see "Naming a new session" below.
+The trimmed name does: see "Naming a session through a trigger" below.
 `deliverSingle` is shared by legacy commands and v1 prompts. v1 supplies the
 absolute action deadline to verification and every write. A new launch requires
 fresh status at or after `launchStartedAt`, the CLI's input attached (see
@@ -311,14 +311,16 @@ The FIFO starts before resolution and the tab mutex covers ensure-open,
 delivery and result publication. A timed-out FIFO waiter releases its eventual
 lock. True created/resumed and partial submission evidence survive refusals.
 
-### Naming a new session (issue #1099)
+### Naming a session through a trigger (issue #1099)
 
 The canonical name (`new.name.trim()`) travels `operation.name` → the broker's
 record → `permitView` (new mode only, frozen) → `open-terminal`, which reads it
 from the consumed permit alone and hands it to `buildLaunchArgs({ name })`.
-Renderer options, defaults and placeholder labels cannot supply it. Only
-`harnesses/claude.js` turns it into `--name <name>`, on a fresh launch; resume
-and fork ignore it. The argv element is passed whole through the shell encoders
+Renderer options, defaults and placeholder labels cannot supply it. On resume,
+`open-terminal` reads `session_meta.name` for the session UUID.
+`src/main/harnesses/claude.js` validates it and turns a valid canonical name into
+`--name <name>` for fresh launches and resumes; forks ignore it. The argv
+element is passed whole through the shell encoders
 (`quoteArgForShell`: POSIX single quotes, fish single quotes with doubled
 backslashes, nushell double-quoted strings with `\\` and `\"` escapes, PowerShell
 and cmd.exe as described below) and the

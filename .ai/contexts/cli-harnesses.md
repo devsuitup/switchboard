@@ -1,10 +1,10 @@
 ---
 covers:
   - "main.js"
-  - "harnesses/claude.js"
-  - "harnesses/codex.js"
-  - "harnesses/contract.js"
-  - "harnesses/index.js"
+  - "src/main/harnesses/claude.js"
+  - "src/main/harnesses/codex.js"
+  - "src/main/harnesses/contract.js"
+  - "src/main/harnesses/index.js"
   - "jsonl-scan.js"
   - "read-session-file.js"
   - "scripts/launcher-env.js"
@@ -23,7 +23,7 @@ be tested with plain `require` without executing either launcher.
 
 Both isolated modes set `CODEX_HOME` to `<temporary HOME>/.codex` and drop
 inherited spellings case-insensitively. The default test-pr mode keeps the
-user's Codex home. The audit of `harnesses/` and `src/` found no further
+user's Codex home. The audit of `src/` (`src/main/harnesses/` included) found no further
 harness-state override: `CODEX_HOME` also controls Codex usage credentials and
 full-read roots; `SWITCHBOARD_DATA_DIR` and `SWITCHBOARD_TRIGGERS_DIR` already
 point inside the disposable home. Claude paths derive from that home, and
@@ -127,7 +127,8 @@ launch tags, fork ownership or resume UUIDs. See session-cache.md for the
 day selector, metadata-only name repair and root relocation contracts.
 
 Issue #820 adds `harnesses/index.js`, `harnesses/claude.js` and
-`harnesses/contract.js` at the upstream paths, before ADR 0005's context move.
+`harnesses/contract.js` at the upstream paths; ADR 0005 step 10 (#1357) moves
+them to `src/main/harnesses/`.
 The design follows Ali Basiri's upstream commits `ac72985f` and `f5e38a75`;
 the fork's transcript and lifecycle implementations remain in place.
 
@@ -169,7 +170,7 @@ harness" below.
 `assertHarness()` validates metadata, methods, boolean capability flags and
 the optional usage provider. Features use `capabilities` (`subagents`,
 `continuations`, `liveElsewhere`, `bgJobs`, `ideBridge`, `sandbox`, `schedule`,
-`remote`, `deleteTranscript`; `CAPABILITIES` in `harnesses/contract.js`), rather than runtime-name comparisons. These flags describe the CLI
+`remote`, `deleteTranscript`; `CAPABILITIES` in `src/main/harnesses/contract.js`), rather than runtime-name comparisons. These flags describe the CLI
 integration; existing platform, host and settings checks still decide whether
 a feature is usable for a particular launch.
 
@@ -188,9 +189,11 @@ Requiring an adapter starts no watchers, processes or database connections.
 changing global state. Filesystem methods read only when called. Job and
 live-state readers retain their existing module initialization requirements.
 
-`main.js` calls the pure `buildLaunchArgs({sessionId, isNew, options})` after
+`main.js` calls the pure `buildLaunchArgs({sessionId, isNew, options, name})` after
 resolving whether a transcript exists and filtering worktree requests for a
-non-git spawn directory. `isNew` here is the resolved `startsFresh` decision,
+non-git spawn directory. On resume, `name` comes from `session_meta.name`;
+the Claude adapter validates it before emitting `--name`, and the Codex adapter
+does not emit `--name`. `isNew` here is the resolved `startsFresh` decision,
 including the existing fork precedence. Git detection, actual cwd selection,
 attach, sandbox wrapping, pre-launch shell prefix, shell quoting and MCP/IDE
 startup stay in main. Characterization tests run the shipped argv block with
@@ -210,8 +213,8 @@ value is parsed but not offered. There is no MCP configuration, browser process
 or browser capability contract. Main calls the builder synchronously at the
 existing launch extraction anchors.
 
-The registry (`harnesses/index.js`) holds the Claude and Codex adapters.
-`harnesses/**` ships in `build.files`, receives Node ESLint rules and is
+The registry (`src/main/harnesses/index.js`) holds the Claude and Codex adapters.
+`src/main/harnesses/` ships through `build.files` `src/**/*`, receives Node ESLint rules and is
 included in the module-layout resolver. No new top-level JS file is added,
 so `test/fixtures/root-app-modules.json` remains unchanged.
 
@@ -238,7 +241,7 @@ writable-store reconciliation, not the worker transport or Electron's binding.
 
 ## Codex adapter (#821)
 
-`harnesses/codex.js` is a port of Ali Basiri's upstream adapter (doctly/switchboard
+`src/main/harnesses/codex.js` is a port of Ali Basiri's upstream adapter (doctly/switchboard
 `896783ba`, `e71e6f0c`, the title index of `fe7fba01`, the viewer half of
 `966715db`, the argv builder of the final `upstream/main:harnesses/codex.js`),
 re-shaped for the fork's contract. Measured against 237 rollouts on
@@ -296,7 +299,7 @@ re-shaped for the fork's contract. Measured against 237 rollouts on
   picked up by the next reconcile pass, not by the watcher (the index sits
   outside the sessions root).
 - Capabilities: all false, including `deleteTranscript` (Claude true)
-  (`harnesses/codex.js`, `capabilities`). Its activity methods are routed into
+  (`src/main/harnesses/codex.js`, `capabilities`). Its activity methods are routed into
   main as described in "Busy and attention per harness" below.
 
 ## Launching through the harness (#822)
@@ -481,7 +484,7 @@ for the fetch, backoff and footer grouping (#1209).
   codex's own config", and `showCodexUsage: false`. `resolveDefaultSessionOptions` copies the non-empty
   Codex keys into the launch options; the Codex builder validates them and the
   Claude builder ignores them.
-- Guard: `assertHarnessSettings(fields)` (`harnesses/index.js`) refuses a
+- Guard: `assertHarnessSettings(fields)` (`src/main/harnesses/index.js`) refuses a
   `disabledHarnesses` that is not a string list or that leaves no registered
   CLI on (`code: 'HARNESS_GUARD'`). It runs inside the writer, on
   `patchGlobal` (`session-index-commands.js`) and on a raw

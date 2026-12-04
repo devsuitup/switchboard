@@ -998,11 +998,11 @@ An unknown remote target never falls back to local disk IO.
 | `open-main-log` | No arguments; opens the main-selected, validated application log path and returns `{ok, error?}`. |
 | `open-path` | Resolves a non-empty string path, applies the extension allowlist when `viewer` is set, then `isSensitivePath`, before `shell.openPath`. Returns the OS error string (empty on success), or `undefined` on refusal. |
 | `show-item-in-folder` | Requires a string absolute path, resolves it, checks raw Git segments, native-realpath Git segments, `isSensitivePath`, then regular-file status, in that order, before `shell.showItemInFolder`. Returns `{ok:true}` or `{ok:false, reason}` including IO failures. |
-| `clipboard-write-text` | Main-process clipboard write (Wayland fix, PR #18) |
+| `clipboard-write-text` | Main-process clipboard write (Wayland fix, PR #18); registered by `src/main/app/clipboard-ipc.js`, traced as `clipboard.write-text` |
 | `get-app-version` | From package.json |
 | `whats-new-startup` / `whats-new-dismissed` | The What's new dialog: the `CHANGELOG.md` sections to show on startup (or `null`), and recording the running version as `lastSeenVersion` when it closes. Help → What's new sends `show-whats-new` with the running version's section. See `docs/changelog.md` |
 | `updater-check` / `updater-download` / `updater-install` | electron-updater |
-| `read-clipboard` / `clipboard-has-image` | Main-process clipboard reads (text; whether an image is on it) |
+| `read-clipboard` / `clipboard-has-image` | Main-process clipboard reads (text; whether an image is on it); `src/main/app/clipboard-ipc.js`, traced as `clipboard.read-text` / `clipboard.has-image` |
 | `toggle-full-screen` / `popup-app-menu` | The frameless window's strip and ☰ menu — see window-frame.md |
 | `get-indexing-state` | `{finished}` — whether the first index pass is done; `indexing-finished` pushes the same news. See session-cache.md |
 | `get-last-known-projects` | `{defaultProjects, allProjects, savedAt}` or `null` — the last accepted paired `get-projects` reply persisted by main, for the provisional sidebar at startup. See "Last known projects (#1125)" |

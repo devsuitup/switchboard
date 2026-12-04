@@ -3,6 +3,7 @@
   "entry": [
     "preload.js!",
     "workers/*.js!",
+    "src/main/app/workers/*.js!",
     "scripts/*.{js,cjs}",
     "test/**/*.test.js",
     "e2e/**/*.spec.js"
@@ -10,7 +11,6 @@
   "project": [
     "*.js!",
     "src/**/*.js!",
-    "harnesses/**/*.js!",
     "workers/**/*.js!",
     "scripts/**/*.{js,cjs}"
   ],

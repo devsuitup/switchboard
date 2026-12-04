@@ -95,8 +95,8 @@ test('Codex full readers record stable certificates and the effective external t
   f.write(ID_A, [['user', 'certificate corpus']]);
   const titleFile = path.join(f.codexHome, 'session_index.jsonl');
   fs.writeFileSync(titleFile, JSON.stringify({ id: ID_A, thread_name: 'Title witness' }) + '\n');
-  const harness = require('../harnesses/codex');
-  const full = require('../harnesses').readHarnessFolder(harness, FOLDER).sessions[0];
+  const harness = require('../src/main/harnesses/codex');
+  const full = require('../src/main/harnesses').readHarnessFolder(harness, FOLDER).sessions[0];
   assert.ok(full.fullReadStamp, 'full harness scan proposes a certificate');
   const stamp = JSON.parse(full.fullReadStamp);
   assert.equal(stamp.runtime, 'codex');
@@ -115,7 +115,7 @@ test('Codex failed title observation cannot certify a full read', t => {
     return original.call(this, file, ...args);
   };
   t.after(() => { fs.statSync = original; });
-  const row = require('../harnesses/codex').readSessionFile(f.file(ID_A), FOLDER);
+  const row = require('../src/main/harnesses/codex').readSessionFile(f.file(ID_A), FOLDER);
   assert.ok(row, 'failed auxiliary reads retain existing parser behavior');
   assert.equal(row.fullReadStamp, null, 'failed title reads do not prove title absence');
 });
@@ -131,7 +131,7 @@ test('Codex title race cannot certify the previously read title', t => {
     if (file === titleFile) fs.appendFileSync(titleFile, JSON.stringify({ id: ID_A, thread_name: 'After' }) + '\n');
     return value;
   });
-  const row = require('../harnesses/codex').readSessionFile(f.file(ID_A), FOLDER);
+  const row = require('../src/main/harnesses/codex').readSessionFile(f.file(ID_A), FOLDER);
   assert.equal(row.aiTitle, 'Before', 'display parsing keeps existing semantics');
   assert.equal(row.fullReadStamp, null, 'changed auxiliary source prevents certification');
 });
@@ -146,7 +146,7 @@ test('Codex certification requires the title-index read to reach observed EOF', 
     const bytes = read.call(this, file, ...args);
     return file === titleFile ? bytes.subarray(0, bytes.length - 1) : bytes;
   });
-  const row = require('../harnesses/codex').readSessionFile(f.file(ID_A), FOLDER);
+  const row = require('../src/main/harnesses/codex').readSessionFile(f.file(ID_A), FOLDER);
   assert.equal(row.fullReadStamp, null, 'short title-index read cannot certify observed EOF');
 });
 

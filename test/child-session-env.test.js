@@ -98,7 +98,7 @@ function mainContext() {
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
     mainWindow: {}, activeSessions: new Map(),
     unsavedGuard: { launchAllowed: () => true },
-    remoteIndexer: { findSessionAlias: () => null }, getCachedFolder: () => null, getCachedSession: () => null,
+    remoteIndexer: { findSessionAlias: () => null }, getCachedFolder: () => null, getCachedSession: () => null, getMeta: () => null,
     isRemoteFolder: () => false, resolveSessionRealCwd: () => null,
     PROJECTS_DIR: path.join(ROOT, '.work-files', 'no-transcripts-670'),
     normalizePtySize: require('../src/main/terminals/pty-size').normalizePtySize,
@@ -111,7 +111,7 @@ function mainContext() {
     scheduleProjects: () => ({ add: async () => {} }),
     createComposerState: require('../src/main/terminals/composer-state').createComposerState,
     parseAddDirs: () => [], sessionTranscriptExists: () => true,
-    getHarness: require('../harnesses').getHarness,
+    getHarness: require('../src/main/harnesses').getHarness,
     revealIfSdkSession() {}, wireSessionPty() {}, notifyRendererProjectsChanged() {},
     getMcpState: () => null, JOB_ID_RE: /^[0-9a-f]{8}$/,
   });

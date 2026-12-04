@@ -17,7 +17,7 @@ test('settings know the disabled CLI list and the Codex launch options', () => {
 });
 
 test('the writer refuses a global patch that switches every CLI off', () => {
-  const { assertHarnessSettings, enabledHarnesses, allHarnesses } = require('../harnesses');
+  const { assertHarnessSettings, enabledHarnesses, allHarnesses } = require('../src/main/harnesses');
   const ids = allHarnesses().map(h => h.id);
   assert.ok(ids.includes('claude') && ids.includes('codex'));
   assert.throws(() => assertHarnessSettings({ disabledHarnesses: ids }), /at least one CLI/i);
@@ -119,7 +119,7 @@ test('main exposes the CLI list and model catalog over IPC and restarts the harn
   const preload = fs.readFileSync(path.join(__dirname, '../preload.js'), 'utf8');
   assert.match(preload, /getHarnesses: \(\) => ipcRenderer\.invoke\('get-harnesses'\)/);
   assert.match(preload, /getHarnessModels: \(runtime\) => ipcRenderer\.invoke\('get-harness-models', runtime\)/);
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   assert.equal(typeof codex.readModelCatalog, 'function');
 });
 

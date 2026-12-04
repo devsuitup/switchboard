@@ -26,7 +26,7 @@ test('knip analyses the main process and leaves the renderer out', () => {
   assert.ok(config.ignore.includes('public/**'), 'public/ shares globals through <script> tags');
   for (const pattern of [...config.entry, ...config.project]) assert.doesNotMatch(pattern, /^public\//, pattern);
   for (const entry of ['preload.js!', 'workers/*.js!']) assert.ok(config.entry.includes(entry), entry);
-  for (const project of ['*.js!', 'src/**/*.js!', 'harnesses/**/*.js!', 'workers/**/*.js!', 'scripts/**/*.{js,cjs}']) {
+  for (const project of ['*.js!', 'src/**/*.js!', 'workers/**/*.js!', 'scripts/**/*.{js,cjs}']) {
     assert.ok(config.project.includes(project), project);
   }
 });

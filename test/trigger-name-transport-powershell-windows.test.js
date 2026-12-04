@@ -1,7 +1,7 @@
 'use strict';
 
 // platform: windows
-// see .ai/contexts/trigger-watcher.md ("Naming a new session")
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger")
 const test = require('node:test');
 const { before, after } = test;
 const assert = require('node:assert/strict');
