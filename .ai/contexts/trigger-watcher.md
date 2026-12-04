@@ -3022,15 +3022,15 @@ rename to `SWITCHBOARD_TRIGGERS_DIR/<uuid>.json`; `getTriggersDir()` defaults to
 - `command` writes text then a SEPARATE Enter write (`DEFAULT_SUBMIT_ENTER_DELAY_MS`, overridden by
   `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS`); concatenating CR can leave an unsubmitted newline. Bracketed-paste framing
   follows "The written byte sequence and the composer's input".
-- `chain` is a nonempty array of at most `MAX_CHAIN_LENGTH` `{command, timeout_ms?}` steps, executed sequentially.
+- `chain` is a nonempty array of at most `MAX_CHAIN_LENGTH` (20) `{command, timeout_ms?}` steps, executed sequentially.
   Ordinary submission uses descriptor/transcript proof or the busy-level fallback, with at most one guarded bare-Enter
   retry; `/compact` uses boundary evidence and never retries Enter. Non-final steps also wait for turn completion before
   the next readiness check.
 - `wait` accepts `"none"` (absent-field default) or `"idle"`. `waitForIdle` polls `isSessionBusy` at
   `IDLE_POLL_INTERVAL`; descriptor readiness/dialog and composer gates also apply as described under
   "Readiness before a single trigger" and "Readiness before every step".
-- Explicit `timeout_ms` is a positive integer no greater than `MAX_TRIGGER_TIMEOUT`. Precedence: per-trigger value →
-  `SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` via `getIdleTimeout()` → `DEFAULT_IDLE_TIMEOUT`. An invalid top-level value
+- Explicit `timeout_ms` is a positive integer no greater than `MAX_TRIGGER_TIMEOUT` (600000 ms). Precedence: per-trigger value →
+  `SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` via `getIdleTimeout()` → `DEFAULT_IDLE_TIMEOUT` (300000 ms). An invalid top-level value
   yields `ok:false`, `error:"invalid timeout_ms"` before target lookup/write.
 - Single results carry `waited_ms`; chains carry `steps` and `total_waited_ms`. Each step includes its own politeness
   wait; single `waited_ms` includes submit-verification and any retry. These are attributed waits, not wall-clock
@@ -3106,7 +3106,7 @@ Tests: `test/trigger-watcher.test.js` (`steps_total`, renouncing, deferred-throw
 - **Publication failures stop cleanup**: `writeResult()` propagates journal/filesystem failures to the retained-input
   catch. No generic fallback may overwrite an acknowledged outcome.
 - **A broken `ctx.log` cannot crash the process from either backstop**: the generic processing catch and
-  `dispatch().catch()` both use `safeLogError()`, avoiding an unhandled rejection from the backstop itself.
+  `dispatch().catch()` both use `safeLogError()`, avoiding an unhandled rejection from the backstop itself, which would terminate the process under Node.
 - **Deduplication via `inFlight` Set** coalesces noisy same-filename events during processing; retained entries wait for
   retry. A physical appearance may be processed again for publication/reconciliation, but its consumed effect cannot run
   again.
@@ -3119,6 +3119,7 @@ Tests: `test/trigger-watcher.test.js` (`steps_total`, renouncing, deferred-throw
 - **Invalid `timeout_ms` releases the semaphore** after result handling: legacy validation precedes target lookup and
   delivery waits, but namespace/journal work and the same-session FIFO precede it. It writes no PTY bytes; publication
   may await the writer, and dispatch finally releases the `MAX_INFLIGHT` stem slot even when publication fails.
+
 ## Non-obvious behaviors
 
 - **OSC-title-based busy detection**: main's OSC 0 handler sets `session._cliBusy` for spinner activity from
