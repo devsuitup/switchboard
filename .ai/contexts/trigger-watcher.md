@@ -1267,755 +1267,250 @@ U4 and U20 are guard-only tests.
 
 ## The submission contract
 
-The transport honours `conventions/session-trigger-transport.md` in the harness
-repository.  Three obligations show up in this file:
+Purpose: serialize trigger submissions, protect modeled human input, and report only the submission evidence observed.
+The delivery sequence is admission/locks → idle and composer/readiness gates → text plus Enter → verification →
+non-final turn wait → result publication; failures retain their byte evidence.
 
-**Politeness.** Nothing is written into a session that has input typed and not
-submitted.  `waitForComposerFree(sessionId, ctx, deadlineMs)` polls every
-`IDLE_POLL_INTERVAL` and calls the composer free only when `pending === 0` **and**
-`now - lastInputAt >= quietMs` (`SWITCHBOARD_TRIGGER_QUIET_MS`, default 3000 ms).
-It gates every PTY write: the single-`command` path, every `chain` step, and the
-bare recovery `\r` inside `submitWithVerify` — that last one is the sharp edge,
-since a lone `\r` on somebody's half-typed sentence submits the sentence.  Every
-wait is bounded by the deadline already in force; the recovery `\r` is bounded by
-the shorter of that deadline and one verify window.
-
-Two consequences beyond hygiene, both measured on Claude Code v2.1.258: a
-`/compact` injected while the user was typing concatenated itself onto their
-sentence, and a slash command injected into a **non-empty** composer never
-submits at all — the CLI only submits `/compact` through the completion menu,
-which opens only when the `/` is the first character of an empty box.  A VPS
-session slept nine hours with an inert `/compact` sitting in its composer.
-
-**Politeness bounds the wait, and `wait:"none"` is not exempt.** The composer
-wait runs to the trigger's deadline — `timeout_ms`, or the idle default, 300 000
-ms — and holds one of the `MAX_INFLIGHT` (8) slots for its whole duration. So
-`wait:"none"` no longer means "write now": on a non-empty composer it blocks
-like any other, and a few such triggers stall the queue. `timeout_ms` is the
-only lever.
+- UNVERIFIABLE (external harness): compatibility with the harness repository's
+  `conventions/session-trigger-transport.md` is an external contract; the local submission rules follow.
+- **Politeness.** `waitForComposerFree(sessionId, ctx, deadlineMs)` polls at `IDLE_POLL_INTERVAL`; free requires
+  observable state, `pending === 0` and `now - (lastInputAt || 0) >= getQuietMs()` (`SWITCHBOARD_TRIGGER_QUIET_MS` /
+  `DEFAULT_QUIET_MS`). Missing state or accessor resolves towards busy.
+- The composer wait gates single-command text, every chain step and an ordinary recovery `\r`, including
+  `wait:"none"`. It is not an atomic exclusion of human input: initial Enter has no second composer wait; Escape and
+  renderer input bypass it. A recovery Enter can submit a human's sentence, so never remove its composer gate.
+- Pre-text waits consume `timeout_ms` or `getIdleTimeout()` (`SWITCHBOARD_TRIGGER_IDLE_TIMEOUT_MS` /
+  `DEFAULT_IDLE_TIMEOUT`). Recovery politeness uses the earlier of the supplied verification deadline and one
+  `getSubmitVerifyMs()` window. Ordinary legacy non-compact singles supply no verification deadline; chains, v1 and
+  compacts do. Legacy Enter guards may run after the text deadline; v1 guards enforce it on every write.
+- A waiting trigger holds a `MAX_INFLIGHT` stem slot, so enough occupied composers can queue other targets.
+  `wait:"none"` does not mean immediate delivery; use `timeout_ms` to bound its pre-text wait.
+- UNVERIFIABLE (external CLI): slash-command submission can depend on the completion menu opening in an empty
+  composer. Injected text can concatenate with real unsubmitted text; the model cannot observe residue from earlier
+  trigger writes.
 
 ### Startup scan
 
-**The defect this closes**: `start()` used to do nothing but install
-`fs.watch`. A trigger file already sitting in the directory when `start()`
-runs — written while the app was closed, or between one launch and the next —
-never produces a `rename` event (there was nothing watching yet), so it was
-never processed: not on that launch, not on any later one either, since
-nothing ever revisits the directory's existing contents. Measured incident: a
-trigger written at 00:44, the app restarted for an update at 00:45:28 — no
-`.result.json` was ever produced, and the file stayed on disk, inert. The
-attempt and the loss look identical on disk (both are "a `.json` file sitting
-in the triggers directory"), which is what made this hard to diagnose from the
-outside: nothing distinguishes "still waiting" from "will never run."
-
-**The fix**: `start()` now also does one `fs.readdirSync(triggersDir)` and
-feeds every `*.json` name it finds through `handleFile()` — the exact same
-function the live `fs.watch` callback calls for a `rename` event. Scan-origin
-and watch-origin names are indistinguishable once inside `handleFile()`: same
-dedup (`inFlight`/`retained`), same `MAX_INFLIGHT` backpressure (`waitQueue`),
-same eventual call into `dispatch()` → `processTriggerFile()`. This is
-deliberate — a second, parallel dispatch path for "the ones the scan found"
-would double the surface for the two invariants "always a result" / "never
-processed twice" (see "Removing the entry" below) to disagree with each other.
-
-**Ordering: watcher installed BEFORE the scan runs.** The alternative order
-(scan first, install the watcher after) leaves a window — however
-narrow — where a trigger written between the scan's `readdirSync` and the
-watcher's installation is seen by neither: exactly the bug this section fixes,
-just narrowed rather than closed. Installing the watcher first, then scanning,
-means the only way to miss a file is for it to be written and fully
-disappear again before the scan's `readdirSync` call — not a real case for a
-trigger transport, since nothing but this module's own processing ever
-deletes a trigger file. `fs.watch` registration and the scan's `readdirSync`
-both run synchronously with no `await` between them, so there is no event-loop
-turn in which a file created in that gap could be missed by both: any
-`fs.watch` callback for a file that arrives in the gap cannot fire until the
-current synchronous call stack (which includes the scan) returns control to
-the event loop.
-
-**The staleness guard.** A trigger older than `SWITCHBOARD_TRIGGER_MAX_AGE_MS`
-(default 300 000 ms / 5 minutes) is refused rather than run — JB's framing:
-a `/compact` written six hours ago no longer targets the same session state,
-and running it anyway does more damage than dropping it. "Age" is the
-trigger file's own `mtimeMs` versus `Date.now()` at the moment
-`processTriggerFile` inspects it (the existing `lstatSync` call from the C1/C2
-size and symlink guards — the age check reads `stat.mtimeMs` off that same
-`stat`, no extra syscall). The check lives inside `processTriggerFile` itself,
-not in the scan, so it applies uniformly regardless of whether a name arrived
-via the scan or a live `rename` event — a file that ages out while queued
-behind `MAX_INFLIGHT` gets the same treatment as one that was already stale
-when the scan found it.
-
-Default of 5 minutes: the only two "legitimate wait" durations ever measured
-on this transport are 66 s and 102 s (chain step 0, five real `/compact`
-incidents — see "An unmeasured hypothesis" above for the full five-value set).
-300 000 ms clears the larger of those by roughly 3x, so a trigger that is
-merely slow through no fault of its own is never misread as stale, while
-staying far short of "hours" — the case JB's own example already treats as
-unambiguous. It also reuses `DEFAULT_IDLE_TIMEOUT`'s existing number and
-rationale ("the practical upper bound for a genuine wait", see its comment
-above) instead of inventing a second, unrelated constant. Configurable via
-`SWITCHBOARD_TRIGGER_MAX_AGE_MS`, read live per file (`getTriggerMaxAgeMs()`,
-mirrors `getIdleTimeout()`) — not cached at module load, the exact trap this
-file's own test suite documents at its top (`SWITCHBOARD_SUBMIT_ENTER_DELAY_MS`
-forced to `1` for the whole run) for module-load-time env reads.
-
-A refused-for-staleness trigger is written up like any other refusal:
-`{ok: false, submitted: "no", error: "not sent", reason: "..."}`, through the
-regular `writeResult()` path — result file in `processed/`, trigger deleted
-from the root. It is never left on disk: doing so would trade one silent loss
-(never processed) for another (processed-looking result never written, file
-still there). `error: "not sent"` specifically, not a new value: item 3 of the
-brief that produced this fix flags a real downstream constraint — the harness
-(`harness/cmd/harness/compact.go`) buckets anything other than exactly
-`"confirmed"` as pessimistic already, but distinguishes within that bucket by
-retrying on `"not sent"` while stalling on `"chain timeout"`. A stale refusal
-sent nothing to any PTY, so `"not sent"` is the semantically correct value —
-and the one that lets the harness re-evaluate the (probably-gone) session
-cleanly instead of treating the refusal as a hung chain.
-
-**`processed/` is read for action markers only.** `readdirSync(triggersDir)`
-only returns direct children; it does not recurse, and the `.json`-suffix
-filter in `handleFile()` excludes the `processed` directory entry itself. A
-second `fs.readdirSync(processedDir)` then looks only for
-`<uuid>.action.json` markers: a marker whose `<uuid>.json` input is absent from
-the first listing (compared lowercased on Windows) is an orphan, and its input
-name goes through `handleFile()` for marker recovery (see "Versioned
-requests"). Any other file in `processed/`, such as a result, is never treated
-as a trigger.
-
-Tests: `test/trigger-watcher.test.js`, the "Startup scan" section — a
-pre-existing trigger being picked up, the age guard's refusal shape, the age
-threshold being re-read live across two triggers processed by the same
-running watcher (not fixed at the point `trigger-watcher.js` was first
-required), scan/watcher dedup (a name torn down and recreated — a plain
-overwrite reports as a `change` event on this platform and would prove
-nothing — while the scan's own dispatch is still in-flight), a stray
-non-marker `.json` in `processed/` never being treated as a trigger, and `MAX_INFLIGHT` being respected for scan-origin names
-(exactly 8 of 12 pre-existing triggers start immediately; releasing 3 lets 3
-queued ones take their place).
+- `start()` installs `fs.watch` before the synchronous `fs.readdirSync(triggersDir)`, with no intervening await. Scan
+  names and live `rename` events enter the same `handleFile` → `dispatch` → `processTriggerFile` path, sharing
+  `inFlight`, `retained`, `waitQueue` and `MAX_INFLIGHT`. Never add a separate scan dispatch path. `fs.watch`
+  callbacks cannot run until the synchronous install-and-scan stack returns.
+- UNVERIFIABLE (external filesystem): watcher-first ordering closes the application's scan/install gap, but delivery
+  still depends on filesystem events and on the producer leaving the input present until consumption. It cannot
+  guarantee observation of a file removed externally before scanning.
+- Age is `Date.now() - guarded.opened.stat.mtimeMs > getTriggerMaxAgeMs()`, using the namespace reader's validated
+  descriptor stat. `readRequestFile` checks lstat/fstat identity around reading; this is not a single-lstat transport.
+  The age check applies to scan and live arrivals, including names delayed by `MAX_INFLIGHT`.
+- `getTriggerMaxAgeMs()` reads `SWITCHBOARD_TRIGGER_MAX_AGE_MS` per file, never at import.
+  `DEFAULT_TRIGGER_MAX_AGE_MS` and `DEFAULT_IDLE_TIMEOUT` independently contain the same default value; neither
+  constant references the other. Keep that duplication visible when revising either budget.
+- A newly admitted stale legacy request writes no bytes and publishes `ok:false`, `submitted:"no"`,
+  `error:"not sent"`, with detail in `reason`. Input cleanup follows acknowledged publication; journal, publication or
+  cleanup failure retains input for retry. Namespace replay/recovery precedes age admission; typed and versioned
+  refusals use their own envelopes/schema order. The result path is `processed/<uuid>.result.json`; successful cleanup
+  removes the input from the root.
+- UNVERIFIABLE (external harness): `harness/cmd/harness/compact.go` relies on exact `not sent`, `chain timeout` and
+  `DeliveryConfirmed` meanings for retry/guard release. Preserve reserved strings; put detail in `reason`, never
+  append it to `error`.
+- The root scan is non-recursive and ignores non-JSON names and path separators. The separate `processed/` scan
+  dispatches only lowercase UUID `.action.json` orphan markers, using their input names; input-list comparisons fold
+  case on Windows. Results and other processed JSON files are never trigger inputs.
+- Tests: `test/trigger-watcher.test.js`, `startup scan` cases cover pre-existing input, stale refusal, live max-age
+  rereads, orphan-independent non-marker exclusion and `MAX_INFLIGHT` (8 of 12 start; releasing 3 admits 3). For
+  scan/watch dedup, remove and recreate the name while dispatch is in flight: an overwrite can emit only `change`,
+  which the watcher ignores.
 
 ### Session serialization
 
-`MAX_INFLIGHT` bounds how many lowercased trigger stems run concurrently (a case alias of an active stem takes no slot and waits on its namespace lock); it is silent
-on which `sessionId` they target — nothing before this fix stopped two
-trigger files naming the same session from running their `waitForComposerFree`
-/ `submitWithVerify` sequences interleaved, each unaware of the other's
-in-flight write. Two commands landing in one composer half-typed into each
-other is a worse failure than anything `submitted` reports: corrupted input,
-not just a wrong report field.
-
-`start()` keeps `sessionLocks`, a `Map<sessionId, Promise>` used as a FIFO
-mutex queue (`acquireSessionLock`). A fork or `/clear` gives one terminal a new
-id, so a trigger waits for every queued id that resolves (`ctx.resolveSessionId`,
-see "Re-keyed sessions") to the same session as its own: the old and the new id
-share one queue, and a PTY replaced under the same id keeps it. `processTriggerFile` awaits it right after
-`sessionId` is known to be a non-empty string — before any wait, any PTY
-lookup, any write — and releases it in the function's own `finally`, so every
-exit path (success, validation refusal, thrown exception) releases exactly
-once. A second trigger for the same session blocks on `await
-acquireSessionLock(...)` until the first's entire `processTriggerFile` run —
-including its own idle-wait, politeness wait, and submit-verify — has
-produced a result. Two triggers naming *different* sessions each get their own
-map entry and never wait on each other, still bounded only by `MAX_INFLIGHT`.
-
-This does not create a new way to hang: whichever trigger holds the lock is
-still bounded by its own `timeout_ms` / idle-wait deadline exactly as before,
-so the queued trigger's worst case is "the first trigger's own bound, then
-mine" — not unbounded. See `test/trigger-watcher.test.js`, the "session
-serialization" tests, for same-session ordering and cross-session
-independence, both proved by write-order assertions rather than by inspecting
-the lock directly.
-
-**Interaction with the target guard.** The lock is acquired before the target
-guard ever runs (both sit inside the same outer `try`), so a guard refusal —
-single command or a chain refused at step 0 — is itself a lock holder for the
-brief moment it takes to write its result and `return`. That `return` runs the
-same `finally` as every other exit path, so the lock is released exactly like
-a success would release it; the only visible cost is a rejected trigger
-briefly occupying the front of the queue. Proved by two tests under "Target
-guard" that queue a legitimate trigger for the same session right behind a
-refused one and require it to still produce a result — and by mutating the
-release call itself to confirm those tests go red when it stops firing.
-
-**Liveness is probed after the waits, never before them.** `isPtyAlive` runs
-once as a pre-flight, then again *after* `waitForComposerFree` on the
-single-`command` path and on every chain step. A probe taken before a wait that
-can last minutes proves nothing about the process at the moment of the write.
-The residual probe→write window is bounded by the try/catch on the write.
-
-**How the model is built, and where it is blind.** `src/main/terminals/composer-state.js` keeps a
-copy of the composer's text and a cursor into it, and applies the editing keys
-it recognises (backspace, Delete, Ctrl+W, Ctrl+K, Alt+Backspace, Ctrl+A/Ctrl+E,
-Home/End, arrows). `pending` is that text's length in code points. A scalar
-counter could not model those keys — the number of characters a Ctrl+W removes
-is unknowable without the text — and left `pending` positive for good after any
-of them, which mutes every later trigger for that session. See the "Politeness"
-section of `docs/automation.md` for the full table and the blind spots; they are
-part of the contract, not an implementation detail.
-
-**Terminal reports are not user input — fixed 2026-09-02 after a real-world
-measurement.** Mouse tracking reports arrive on the same IPC channel as
-keystrokes, one per pointer motion, so `noteUserInput` — which stamped
-`lastInputAt` at its head for any non-empty chunk — read a resting pointer as
-continuous typing. On the real CLI, composer emptied with Ctrl+U and no key
-touched: with the pointer over the terminal a trigger waited its whole 30 s and
-was **refused** (`"the last keystroke landed 47 ms ago, inside the 3000 ms quiet
-window"`, `waited_ms: 30046`); with the pointer off the terminal the same
-trigger needed `waited_ms: 15504` to find 3 s of silence. `docs/automation.md`
-had promised the opposite ("at most ~3 s each time, never a refusal on its
-own"), so the feature was in practice unusable whenever the user sat in front of
-the machine. The parser now has a third category — recognised, but touching
-neither the text nor the clock — holding exactly two forms: SGR mouse reports
-and focus reports. `lastInputAt` is stamped after parsing, only if at least one
-element of the chunk counted. Reports still reach the PTY untouched: the TUI
-needs them. Two things to keep in mind before widening this. The exemption is
-strict by design — a near-miss (wrong parameter count, non-numeric parameter,
-another final byte, a report truncated at a chunk boundary) still counts as
-input, because a wrong exemption produces a false "free", and a false "free" is
-the catastrophic direction. And the renderer independently drops `ESC [ I` /
-`ESC [ O` before the IPC send (`public/terminal-manager.js`, in `onData`), so
-the focus branch is defence in depth rather than the live path — do not delete
-either half on the grounds that the other exists.
-
-**X10 mouse reports were tried here and removed — do not add them back without
-first wiring `terminal.onBinary`.** xterm.js sends the DEFAULT (X10) encoding
-through `triggerBinaryEvent`, and nothing in this repo subscribes to that
-channel, so `ESC [ M` + 3 payload bytes can never arrive on the input path. The
-only producer of `ESC [ M` on `onData` is therefore a person: Escape emits
-`ESC` alone, then `[`, then `M`. Exempting it meant that typing Escape, `[M`
-and up to three more characters left `pending` at 0 on a composer holding real
-text — a false "free", the one the guard exists to prevent — and that half an
-X10 report held in `state.partial` swallowed the next SGR report and inserted
-its remainder as text, freezing the composer until an Enter. Both paths were
-safe before the exemption was added. The branch protected an unreachable case
-at the cost of a reachable regression.
-
-**Two blind spots the exemption does not close**, both written up in the
-"Politeness" section of `docs/automation.md`. xterm.js puts more than reports on
-that channel — the OSC colour reply, the XTWINOPS size replies and DA1 —
-and those still push the quiet clock (CPR in its DECXCPR form no longer does;
-see "Found it — CPR" below); their periodicity is unverified, so
-"solicited, therefore one-off" is a reserve rather than a fact. Worse: in the
-alternate buffer with mouse tracking off, the wheel becomes arrow keys, and a
-bare `ESC [ A` reads as a history recall here, so three notches put `pending` at
-3 and mute every trigger for that session until an Enter or a Ctrl+U. That one
-predates the report work and is deliberately left alone.
-
-One of them is worth repeating here because it is a **dated measurement, not a
-property**: on Claude Code v2.1.258, measured on an isolated PTY with a screen
-dump, plain `ESC [ A` and `ESC O A` recall history and fill the composer (the
-screen shows `─── History 2/2 ───`), so the model inserts one placeholder for
-them; `ESC [ 1;2 A` (Shift+Up), `ESC [ 1;3 A` (Alt+Up) and `ESC [ 1;5 A`
-(Ctrl+Up) leave the box empty, so ignoring them is not an undercount *on that
-version*. A CLI release giving those chords a meaning would reopen an
-undercount — the dangerous direction, since it reads a full composer as free.
-
-**Measuring what actually writes to the input channel.** On JB's machine the
-guard still refuses triggers on a composer the user can see is empty, with
-`lastInputAt` pushed every ~50–200 ms. A code investigation ruled out every
-periodic producer (no `setInterval` in the repo, none in xterm.js, no ConPTY
-poll beyond the ~80 ms startup handshake) and the mouse (Claude Code never sends
-`ESC [ ?1002h` / `ESC [ ?1003h`, and xterm.js de-duplicates identical motions, so
-a resting pointer emits nothing). What remains, unproven, is xterm.js *answering*
-queries the CLI emits while redrawing — CPR, DA, DECRQM, OSC replies — or a
-sequence whose final byte `applyCsi` does not handle. The activity trace's
-`pty.input` probe (`main.js`, in `ipcMain.on('terminal-input')`) settles it by
-recording every chunk the renderer sends to the PTY — its length always, its
-code points only from the first control character onwards, so a typed chunk
-leaves a length and nothing readable:
-
-```bash
-SWITCHBOARD_ACTIVITY_TRACE=1 task dev
-TRACE=~/.switchboard-dev/activity-trace-*.jsonl
-
-# What arrives, in order. A line with no `cp` was a chunk of printable text —
-# the probe records its length only, never its content (docs/activity-trace.md).
-jq -r 'select(.cat=="pty.input") | "\(.wall)\t\(.len)\t\(.at // "-")\t\(.cp // "-")"' $TRACE
-
-# Which control sequences dominate — the suspects are all in here
-jq -r 'select(.cat=="pty.input" and .cp) | .cp' $TRACE | sort | uniq -c | sort -rn
-```
-
-**Corrected — the pointer was never the axis to vary.** The paragraph above
-already rules it out on its own terms: Claude Code never turns on motion
-tracking and xterm.js de-duplicates identical motion, so a resting pointer
-cannot put anything on `pty.input` to begin with. A grid that varies pointer
-position measures nothing the CLI's own querying doesn't already explain — the
-2026-09-02 measurement that seemed to implicate the pointer (§ above, PR #160)
-most likely compared two runs where the CLI's own background querying happened
-to differ, not two pointer positions; that confound is exactly why n=1 per
-condition couldn't tell the two apart.
-
-**What actually resolved it: arm the trace on a session with nobody at the
-keyboard.** The absence of a human, not the pointer, is the control — everything
-`pty.input` records in that window is machine-originated by construction. A
-340 s trace of two idle sessions this way (2026-09-04) put a number on the
-suspects this section used to call unproven: of 2,422 chunks, 1,427 (59%) were
-CPR / DECXCPR (`CSI [?] row;col[;page] R`) — the terminal answering a
-cursor-position query the CLI issues on its own roughly every 240 ms — against
-495 (20%) SGR mouse reports, which PR #160 already excluded correctly and which
-were not the cause. `reportLength()` did not recognise CPR, so every one of
-those chunks kept resetting the quiet clock, and any session left open on
-screen could keep the 3000 ms window from ever opening. See PR #170 (merged
-2026-09-04) for the fix and the full breakdown.
-
-One reading pitfall worth flagging for whoever re-runs this: `pty.input`'s `cp`
-field is capped at 10 code points (see `docs/activity-trace.md`), so a longer
-escape sequence can show up in the trace without its final byte. Classify a
-shape from the full chunk or its length, not from a truncated `cp` alone.
-
-The SGR-and-focus exemption above (PR #160) is correct and worth keeping, but it
-**cannot** be the cause of this symptom: exempting mouse reports cannot quiet a
-channel that carries none, since Claude Code never turns motion tracking on.
-
-**Found it — CPR, fixed 2026-09-04.** A 340 s trace of two idle sessions
-(`SWITCHBOARD_ACTIVITY_TRACE`, real machine, nobody at the keyboard) put a
-number on the suspects above:
-
-| Shape | Count | out of 2,422 `pty.input` chunks |
-|---|---|---|
-| CPR / DECXCPR (`CSI [?] row ; col [; page] R`) | 1,427 | 59% |
-| SGR mouse (`CSI < b ; x ; y M`/`m`) | 495 | 20% — already excluded, working |
-| plain text, no control byte (real typing) | 473 | 20% — real keystrokes, correctly counted |
-| DEL / CR | 27 | 1% — real keystrokes |
-| OSC, DCS | 0 | not observed on this machine, ever |
-
-CPR alone, arriving roughly every 240 ms, kept `lastInputAt` reassigned
-continuously: the 3000 ms quiet window (`DEFAULT_QUIET_MS`) could not open
-between two sessions still on screen, whatever the pointer or the CLI's own
-busy state were doing. The 2026-09-02 fix above was correct but aimed at 20%
-of the traffic; the dominant 59% was untouched, which is why the symptom
-outlived it.
-
-`src/main/terminals/composer-state.js`'s `reportLength()` now recognises CPR/DECXCPR the same
-way it recognises SGR mouse and focus reports: a dedicated regex bounding
-every numeric field (`CPR_PARAMS_RE`), not a bare check on the final byte.
-`applyCsi` has no case for final `R` — falls through its default — so before
-this fix a CPR chunk pushed the clock but never touched `text`/`cursor`/
-`pending`; the defect was confined to the quiet window, not to composer
-content. Verified by reading the switch, not by a runtime test: once
-`reportLength` claims `R`, `applyCsi` never sees it, so nothing post-fix can
-exercise that unreachable case (see `test/composer-state.test.js`).
-
-**"The same way" is an analogy, not the safety argument — the two exemptions
-rest on different properties.** What makes `SGR_MOUSE_PARAMS_RE` safe is that
-its final bytes (`M`/`m`) only reach `reportLength` on a chunk starting with
-`CSI <`, and no keyboard on this machine's key-event handler
-(`public/terminal-manager.js`, `attachCustomKeyEventHandler`) or xterm.js's own
-`onData` emits `<` as the third byte of a CSI sequence — the prefix is
-terminal-report-only by construction, so bounding the numeric fields is
-enough. Final `R` has no such prefix to lean on: xterm.js emits bare
-`CSI n ; m R` for a *modified F3 keypress* (`xterm.js`, `case 114`:
-`ESC+"[1;"+(mod+1)+"R"`, `1;2` through `1;8` for Shift/Alt/Ctrl combinations).
-An earlier version of `CPR_PARAMS_RE` made the `?` optional (`\??`), so it
-matched that shape too — a real keystroke silently exempted from the quiet
-clock, the direction this whole guard exists to prevent, and strictly worse
-than the CPR flood it was fixing. Caught before merge by checking a keyboard
-source (xterm.js) rather than reasoning by analogy from the mouse case.
-
-The actual safety argument for `CPR_PARAMS_RE`, mandatory `?` included: DECXCPR
-(`CSI ? row ; col [; page] R`) is what this terminal answers with, and it is
-the *only* shape observed — 24,795 CPR chunks in the 2026-09-04 trace, `?`
-present in all 24,795, present in zero of the responses this codebase has ever
-seen without it. Requiring the `?` excludes exactly the modified-F3 shape
-above and nothing measured. **Residual**: this is a measurement on one
-CLI/terminal pairing, not a proof that no terminal ever answers CPR without
-`?` (plain DSR-6, `CSI row ; col R`, is a legal *bare* CPR in the DEC standard
-— just not one this xterm.js/ConPTY combination has been observed to send).
-If a future terminal or `xterm.js` config starts answering bare CPR, this
-regex will — correctly, per the "doubt resolves to busy" principle — count
-that as a keystroke rather than false-exempt it; the failure mode of being
-wrong here is a spurious wait, not a swallowed keypress.
-
-The end-to-end proof — a CPR flood no longer blocking `waitForComposerFree`'s
-free condition — lives in `test/composer-state-quiet-window.test.js`, which
-reimplements the one-line predicate against fake time rather than importing
-`waitForComposerFree`: that function is not exported, and PR #168 edits it
-directly, so adding an export here would create an avoidable conflict for a
-one-line predicate that composer-state.js's own clock behaviour already
-proves.
-
-**DSR, DA1/DA2, DECRPM, window-ops (`t`) — not added, zero occurrences
-measured.** The brief that produced this fix asked for all of these as a
-matter of course; the trace has none of them, on either the 103 s or the
-340 s window, so they are deliberately left out rather than excluded on
-reasoning alone — the same conservatism the SGR-params regex already applies
-to mouse reports. DECRPM (`CSI ? Pd $ y`) additionally can't be told apart
-from a bare final `y` with the current `matchEscape`: the intermediate `$`
-byte is consumed but not returned in the match, so distinguishing it would
-mean changing `matchEscape`'s return shape, not just adding a param regex —
-out of scope for a fix this size. If a future CLI release starts querying any
-of these (plausible — Claude Code already probes DECRPM-style modes for
-things like synchronized-output support), re-run the trace and treat it the
-same way CPR was: measure first, then add the exact shape, never the final
-byte alone.
-
-**OSC and DCS replies — parsed differently, and both unmeasured.** OSC
-replies (colour query, `10`/`11`) are matched whole by `matchEscape` (kind
-`osc`) and, since nothing in `noteUserInput` applies to that kind, push
-`lastInputAt` without touching `text`/`pending` — a defect of the same shape
-as CPR's, just with zero observed occurrences here. DCS is worse and
-structural, not a report-recognition gap: `matchEscape` has no DCS
-introducer case, so `ESC P` falls into the generic 2-byte `esc` catch-all,
-and everything up to the terminator (`ESC \` or the DECRQSS/XTGETTCAP
-payload) is then walked byte-by-byte as literal text — a DCS reply, if one
-ever arrived, would be typed into the composer. Not fixed here: zero measured
-occurrences, and the fix is a `matchEscape` change (recognising and
-discarding a whole DCS sequence), not a `reportLength` addition — a
-different, larger piece of work than this PR's scope. **Since #172:**
-`matchEscape` returns kind `dcs` for `ESC P` followed by a DCS introducer and
-holds an unterminated one back like OSC, so a DCS reply no longer reaches the
-composer text; like OSC it still pushes `lastInputAt`. A bare `ESC P` with no
-introducer stays a keystroke (Alt+Shift+P).
-
-**`submitted`.** Every result carries it, compared by strict equality, in this
-total order — `SUBMITTED_RANK` in `trigger-watcher.js`, exported for any
-caller that needs to fold or compare values itself rather than duplicate the
-ranking:
-
-| Rank | Value | `SUBMITTED_RANK` |
-|---|---|---|
-| weakest | `no` | 0 |
-| | `assumed` | 1 |
-| | `activity` | 2 |
-| strongest | `confirmed` | 3 |
-
-- `no` — nothing was written, or it was written and never submitted.
-- `assumed` — written, no activity observed afterward; for `/compact`, its effect may also remain unconfirmed at the deadline.
-- `activity` — the session was seen busy after our write, but the readback
-  below could not rule out interference, or the session was already mid-turn
-  the instant we wrote.
-- `confirmed` — for `/compact`, a new manual boundary observed after its Enter (see "Compaction evidence"); for other commands, the composer was read back empty right after our own Enter,
-  the session was **not** already busy when we wrote, and a turn was
-  independently observed in the same verify window. All three, checked on the
-  first attempt only — a retry never yields `confirmed`.
-
-`weakestSubmitted(a, b)` returns whichever of `a`/`b` has the lower
-`SUBMITTED_RANK` (`<=`, so it is stable when both sides tie). Anyone adding a
-fifth value must give it a rank in this same table before touching the
-constant — every fold in this file (`chainSubmitted`, the per-step
-classification below) goes through `SUBMITTED_RANK`, not through hand-written
-`if`/`else` on the string values, specifically so this table is the one place
-that has to change.
-
-A chain reports the **weakest** of its steps (`weakestSubmitted`), because the
-field exists to stop a transport overstating what it saw. This is the
-top-level field's whole job, unchanged by the per-step field below: it existed
-first, a production consumer (the harness) already reads it. The fold is
-unchanged; `/compact` now requires effect evidence to contribute `confirmed`.
+- `MAX_INFLIGHT` limits lowercased trigger stems, not session IDs. Case aliases share a slot and wait on the namespace
+  lock; the separate session FIFO prevents interleaved command/Enter pairs.
+- `sessionLocks` is a `Map<sessionId, Promise>` FIFO. `acquireSessionLock` lowercases IDs and waits for every queued
+  ID resolving through `ctx.resolveSessionId` to the same target. Re-keyed old/new IDs share the queue; PTY
+  replacement under the same ID does not reset it. Legacy processing acquires it after nonempty-ID validation, before
+  target lookup, delivery waits or writes, and releases it in `finally` on every exit.
+- The FIFO covers idle/composer waits, verification and result publication. Distinct targets progress independently
+  within the stem cap; the pinned tab mutex additionally protects aliases. Same-session and cross-session tests assert
+  actual write order, not lock internals.
+- The legacy FIFO wait is outside `timeout_ms`; it has no independent timeout, and publication has no delivery-time
+  bound. Do not promise a wall-clock bound of the first trigger's budget plus the next one's. Versioned actions bound
+  their lock wait by the action deadline.
+- **Interaction with the target guard.** `expectedCwd` refusal holds the session lock until its result handling ends,
+  then the same `finally` releases it. Keep the single-command and chain-at-step-0 tests requiring a legitimate
+  successor to produce its result.
+- Liveness is checked at preflight and again after the single/step composer wait. Pinned writes also check binding,
+  ownership and liveness at each text/Enter write. A prior probe cannot prove liveness after a long wait; write
+  failures still need the guarded error path.
+- `src/main/terminals/composer-state.js` models text and a cursor, not a scalar counter: backspace, Delete, Ctrl+W,
+  Ctrl+K, Alt+Backspace, Ctrl+A/Ctrl+E, Home/End and arrows update that model. `pending` counts code points. Preserve
+  the editing rules and blind spots documented in `docs/automation.md` ("Politeness").
+- `reportLength` exempts three strict CSI forms from text and `lastInputAt`: SGR mouse `M`/`m` with
+  `SGR_MOUSE_PARAMS_RE` (three numeric fields, each 1–10 digits); empty-parameter focus `I`/`O`; and DECXCPR `R` with
+  `CPR_PARAMS_RE`. `noteUserInput` stamps the clock only when a chunk has counted input.
+- Wrong field counts, nonnumeric parameters, wrong final bytes and truncated report chunks count as input: doubt
+  resolves towards busy. A later complete report can be discarded without turning its buffered bytes into text. Keep
+  both main-side focus recognition and the renderer's exact `ESC [ I` / `ESC [ O` filter.
+- Accepted renderer chunks flow through `sendInput` → IPC `terminal-input` → `handleTerminalInput` → `writePty`
+  unchanged while updating the composer. Not every report reaches that path: the renderer drops focus and recognized
+  query replies outside `LIVE_QUERY_REPLY_WINDOW_MS` after a live query.
+- Never exempt X10 `ESC [ M` plus three bytes without first wiring `terminal.onBinary`. The input subscription is
+  `onData`; a typed Escape, `[M` and following characters must remain input. Do not let an imagined X10 partial
+  swallow the next SGR report or leave real text falsely free. `xterm.js` sends DEFAULT/X10 through
+  `triggerBinaryEvent`, not `onData`.
+- DSR, DA1/DA2, DECRPM and window-ops (`t`) are not composer report exemptions; OSC replies also advance the quiet
+  clock when delivered. `matchEscape` consumes but does not return CSI intermediate bytes such as DECRPM's `$`. Never
+  exempt a final byte alone: collect the exact shape and extend the parser if that distinction is needed.
+- UNVERIFIABLE (external CLI/terminal): the frequency and shapes of other replies depend on the CLI and terminal.
+  Measure a no-human-input trace before widening exemptions; varying pointer position alone does not isolate
+  machine-generated traffic.
+- Bare `ESC [ A` / `ESC O A` history recall inserts one opaque placeholder; modified Up is ignored by the model. Arrow
+  sequences generated by a wheel can therefore leave `pending` positive until Enter or Ctrl+U clears it. This wheel
+  translation occurs in the alternate buffer with mouse tracking off.
+- UNVERIFIABLE (external CLI): Shift+Up, Alt+Up and Ctrl+Up leaving the real composer empty is not a stable
+  key-binding guarantee. A CLI assigning them editing/history behavior can make the model undercount input. The
+  modeled spellings are `ESC [ 1;2 A`, `ESC [ 1;3 A` and `ESC [ 1;5 A` respectively.
+- For input diagnosis use `SWITCHBOARD_ACTIVITY_TRACE` and `pty.input`: printable-only chunks expose length, while
+  `cp` starts at the first control character and is capped at 10 code points. Classify reports from full chunks or
+  length, never from a truncated `cp` lacking its final byte.
+- **Found it — CPR.** `CPR_PARAMS_RE` requires `?`, two numeric fields of 1–4 digits and an optional third of 1–4
+  digits: `CSI ? row ; col [; page] R`. Bare CPR-shaped sequences, including modified-F3-shaped `CSI 1;2 R` through
+  `CSI 1;8 R`, must count as keystrokes. Bare CPR support must not swallow modified F3. `applyCsi` has no final-`R`
+  action; recognized DECXCPR bypasses it.
+- SGR's `CSI <` prefix and bounded fields are not a safety argument for exempting bare `R`: keyboard-shaped `R` lacks
+  that report-only prefix. Keep the mandatory `?`; an unrecognized bare CPR causes a spurious wait rather than a
+  false-free composer.
+- `test/composer-state-quiet-window.test.js` loads the real composer but copies the free predicate with fake time; it
+  does not execute `waitForComposerFree` end to end. Its `QUIET_MS` duplicates `DEFAULT_QUIET_MS`; keep them aligned.
+  The real watcher politeness tests cover the production wait.
+- `matchEscape` consumes OSC and recognized DCS as whole sequences; neither changes text/pending, but both advance
+  `lastInputAt`. Unterminated strings are buffered under `MAX_PARTIAL`; oversized unknown input resolves towards busy.
+  Bare `ESC P` without an introducer stays a keystroke (Alt+Shift+P), not a DCS reply.
+- Tests: `test/composer-state.test.js` covers report-only/mixed/truncated/near-miss chunks, mandatory-`?` CPR,
+  ordinary typing through a flood, X10-shaped typing, DCS buffering/cancellation and bare `ESC P`. Keep these negative
+  cases as well as successful report recognition.
+- **`submitted`.** Newly generated legacy/action results, typed refusals/status and conflict sidecars carry this
+  field; typed/conflict results use `no`. Namespace adoption/replay preserves saved bytes and does not synthesize
+  missing fields. Compare values by strict equality and use exported `SUBMITTED_RANK`: `no` = 0, `assumed` = 1,
+  `activity` = 2, `confirmed` = 3.
+- `no` means no submission claim, including text-only partial delivery; it does not prove zero bytes. `assumed` is a
+  written command without observed reaction/effect; `activity` records generic busy without confirmation (possibly
+  already mid-turn). `/compact` may remain `assumed` or `activity` at its deadline.
+- `confirmed` is mode-specific: a new manual boundary for `/compact`; descriptor/transcript reaction in edge mode,
+  including after a retry; otherwise first-attempt busy observation plus `preBusy === false`, `midBusy === false` and
+  empty composer readback. Only the busy-level fallback forbids confirmation after retry.
+- `weakestSubmitted(a, b)` compares `SUBMITTED_RANK` with `<=`, retaining `a` on ties. Use the shared rank/comparator,
+  never duplicate the ordering; add any new value to the documented rank table and constant together.
+- The chain's top-level `submitted` is its weakest recorded step, using the same classification as the step field. A
+  compact contributes `confirmed` only with its effect evidence; inspect the specific step when the last prompt
+  matters.
 
 ### Per-step `submitted` (2026-09-05)
 
-Every entry in a chain result's `steps[]` now carries its own `submitted`,
-classified by `classifySubmitted(composerConfirmed, sawBusy)` — the same
-function `chainSubmitted`'s fold uses, so a step's own field and its
-contribution to the chain-level fold can never read the classification
-differently. **The motivating gap**: a chain whose last step is the one that
-matters (a `/compact` → resume chain, where the resume prompt is the payload
-a caller actually needs delivered) reports only the chain's weakest value at
-the top level. A caller asking "was the *last* step confirmed?" could not
-previously distinguish "the last step was weak" from "an earlier step was
-weak and the last one was fine" — both fold to the same top-level value. See
-`test/trigger-watcher.test.js`, "chain per-step submitted: a confirmed step
-and a non-confirmed step in the same chain each keep their own value", for
-the case this closes: step 0 genuinely `confirmed`, step 1 only `assumed`,
-top level (correctly, unchanged) `assumed` — invisible at the top level, and
-now explicit in `steps[1].submitted`.
+- Written `steps[]` entries use `classifySubmitted(composerConfirmed, sawBusy)` both for their own value and the chain
+  fold. Preserve the mixed-step regression: step 0 `confirmed`, step 1 `assumed`, top level `assumed`.
+- A reached step refused by composer, readiness or the final pre-write deadline has `submitted:"no"`,
+  `submit_retries:0`, its own `sent_at`/`waited_ms`, and no written-byte claim. `classifySubmitted` itself bottoms out
+  at `assumed`; zero-byte refusals explicitly use `no`.
+- The loop's initial global-deadline and missing-session checks precede `stepSentAt` and add no entry for that step.
+  Do not invent per-step timestamps or waits there. Single-command refusals have no `steps[]`; their top-level
+  `submitted:"no"` carries the refusal.
 
-**A step refused before it ever reached `submitToPty`** — today, that means a
-composer that never frees within the step's own deadline — still gets a
-`steps[]` entry, with `submitted: "no"` and `submit_retries: 0`: nothing was
-written, so no other value would be honest. This is a **narrowing**, not a new
-category: before this, such a step had no `steps[]` entry at all (see
-`docs/automation.md`, "`waited_ms` / `total_waited_ms`" for the exception list
-this moves one item out of). Two related refusal shapes inside the same loop
-— the session having exited, and the global deadline firing — are deliberately
-**not** given a `steps[]` entry: both are checked before `stepSentAt` is even
-assigned for that step (`trigger-watcher.js`, top of the chain loop body), so
-there is no per-step wait or per-step anything yet to attribute; adding an
-entry there would mean inventing a `sent_at`/`waited_ms` for a step the code
-never actually started working on, which is a different, larger claim than
-"this step was refused a write." Not extended to the single-`command` path's
-own analogous refusals (target guard, composer never free, session not found)
-either — that path has no `steps[]` to begin with; its own `submitted: "no"`
-at the top level already says exactly this.
+Named cases in `test/trigger-watcher.test.js`:
+
+- `chain per-step submitted: a confirmed step and a non-confirmed step in the same chain each keep their own value`
+- `chain per-step submitted: a step refused before writing (composer never free) is recorded as "no", not omitted`
 
 ### Why the top value used to be `activity`, and no longer is
 
-Between the incident below and this section, `confirmed` was emitted whenever
-busy was observed after a write (see history), then removed entirely once that
-was shown to lie (`pollForBusyObserved` is a level probe: a session already
-mid-turn when the trigger fires satisfies it in milliseconds, with a turn the
-write did not cause — see `test/trigger-watcher.test.js`, "a session already
-busy before our write never reports confirmed"). Removing it outright broke a
-downstream contract: `harness/cmd/harness/compact.go`'s guard releases on
-`DeliveryConfirmed` in seconds and otherwise falls back to a 2-hour ceiling, so
-with `confirmed` gone every chain fell back to that ceiling. `confirmed` is
-therefore back, on a stricter footing.
+- `pollForBusyObserved` is a level probe: pre-existing busy can satisfy its first tick without any reaction to the
+  write. Keep `confirmed` only on the mode-specific proof above; neither a busy level alone nor removing the strongest
+  value preserves the submission contract. Test: `test/trigger-watcher.test.js`, "a session already busy before our
+  write never reports confirmed" (busy-level fallback).
+
+Named cases in `test/trigger-watcher.test.js`:
+
+- `submitted: a session already busy before our write never reports "confirmed"`
 
 ### What `confirmed` checks, and why composer-emptiness alone is not enough
 
-`submitWithVerify` (`trigger-watcher.js`) reads the composer back
-unconditionally after every write — never skipped because activity was seen,
-which is exactly the inversion this module used to make. But an empty reading
-by itself proves less than it looks like it does: `src/main/terminals/composer-state.js` is fed
-**only** from bytes the renderer sends (see "Politeness" above) — this
-module's own writes go straight to the PTY and are invisible to that model. So
-"the composer reads empty after our write" only rules out a *human's*
-unsubmitted sentence being visible at that instant; it says nothing about
-whether the CLI actually consumed what we ourselves just wrote, since the
-model never knew that text existed in the first place. Proven by
-`test/trigger-watcher.test.js`, the "chain confirmed fold" pair: a step whose
-composer is genuinely undisturbed reads exactly the same as a step nobody
-observes at all — the reading is vacuous unless something independent anchors
-it.
+- For ordinary commands, `submitWithVerify` reads the composer immediately after the initial text/Enter pair, before
+  polling and regardless of activity. `/compact` branches to effect verification first; the recovery Enter has a
+  pre-write composer wait, not another post-write readback.
+- Trigger writes go directly through the pinned handle to the PTY and never feed `noteUserInput`; renderer IPC feeds
+  the model. `composerEmptyAfterWrite` only rules out modeled human unsubmitted input. An empty model cannot prove the
+  CLI consumed injected text; keep the `chain confirmed fold` tests for undisturbed versus inconclusive readback.
+- In busy-level fallback, sample `preBusy` before writing, never afterwards, and require a separately observed
+  post-Enter busy sample as well as empty readback. These gates withhold false confirmation; they cannot establish
+  causality against an external actor.
+- `submitToPty` writes text then a separate Enter after `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS` /
+  `DEFAULT_SUBMIT_ENTER_DELAY_MS`. `delayWithBusyPoll` samples throughout that gap at `MID_BUSY_POLL_INTERVAL_MS`,
+  capping each timer by the remaining delay; any observed busy sets `midBusy`. Never replace it with a single
+  start/end sample: a rise and fall wholly inside the gap still disqualifies fallback confirmation.
+- The configured delay is the polling deadline, not a hard wall-clock maximum: timer scheduling can overshoot it.
+  Polling changes observation during the delay rather than adding a second configured wait.
+- The `midBusy` gate applies to ordinary singles and chains through the shared helper (in busy-level fallback). Its
+  mid-window regression must override the suite's `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS=1` with a realistic delay; the
+  suite default cannot distinguish start from middle. Keep both chain and bare-command cases and the explicit
+  busy-read precondition in "midBusy gate test precondition".
+- **`waitForBusyFall`'s settle window.** `getBusyFallSettleMs()` reads `SWITCHBOARD_BUSY_FALL_SETTLE_MS` /
+  `DEFAULT_BUSY_FALL_SETTLE_MS`. After an observed rise, busy must remain false continuously for that window; every
+  reassertion resets `idleSince = null`. Preserve both the next-step busy-blip test and the repeated-oscillation test:
+  an old idle timestamp must never release a step mid-activity.
+- The step deadline is checked before settle success; insufficient remaining settle time yields `chain timeout` after
+  a written chain step. Keep settle inside the existing deadline, never additive. The tight-margin regression pins
+  this behavior; the settle budget remains configurable.
+- `waitForBusyFall` follows non-final chain steps and the final note of versioned stop via
+  `deliverSingle({waitForFinalTurn:true})`. Ordinary single commands do not call it. Readiness separately reuses the
+  settle constant; keep that separate from the shared single/chain `midBusy` gate.
+- Busy observations and `submit_retries` do not identify what caused the activity. They cannot establish that a
+  particular busy reassertion was `/compact` tail activity.
+- Never infer "not written" from a missing transcript prompt: text left unsubmitted in the composer and text never
+  written can leave the same transcript. Use byte evidence separately from submission/effect evidence.
+- UNVERIFIABLE (external PTY/CLI): a successful `handle.write` return does not prove that the CLI read or submitted
+  those bytes. Preserve submission/effect verification even when both write calls returned normally.
 
-`confirmed` therefore requires **two more things**, both cheap to state and
-each closing a concrete gap:
+Named cases in `test/trigger-watcher.test.js`:
 
-1. **The session must not already have been busy when we wrote.** A session
-   mid-turn can swallow or queue injected text with the composer model none
-   the wiser — it never saw the text land, so it cannot show it stuck. This is
-   the exact shape of the field incident: a chain step written 9.2 s into a
-   still-running prior turn read back "confirmed" and the CLI never actually
-   submitted it; a human had to press Enter four minutes later. Sampling
-   `ctx.isSessionBusy` **before** the write and disqualifying `confirmed`
-   outright when it is `true` closes this — not by claiming proof, but by
-   refusing to claim one where none exists. (This is a *gate*, not the
-   discredited pattern above: it can only prevent a false `confirmed`, never
-   produce one.) It closes the incident's own shape — a write landing mid-turn
-   — not the broader causality gap; see "What `confirmed` still does not
-   claim" below for what is left open.
-2. **A turn must still be independently observed** (the existing busy-rise
-   poll). Composer-emptiness on its own cannot distinguish "genuinely
-   unwritten" from "written, but nothing downstream ever reacts to it" — a
-   turn starting is what anchors the reading to something the CLI actually
-   did. See `test/trigger-watcher.test.js`, "chain 'confirmed' fold: one
-   step composer readback is inconclusive" for the case where a fully-observed
-   chain step still cannot reach `confirmed` because the composer reading
-   was not clean.
-3. **Busy must not have been observed anywhere between the text write and the
-   Enter write either** (`midBusy`, `delayWithBusyPoll`/`submitToPty`/
-   `submitWithVerify`, added 2026-09-04, corrected same day). Gate 1 samples
-   once, before `submitToPty` is even called; there is a second gap it does
-   not cover — between the text landing and the discrete Enter that follows
-   it `DEFAULT_SUBMIT_ENTER_DELAY_MS` (50ms production default) later. Busy
-   observed anywhere in that gap cannot be caused by an Enter that has not
-   been written yet.
-
-   **First version of this gate sampled once, at the start of that gap** (t=0,
-   right after the text write) instead of across it — found the same day, by
-   review, to miss a busy that rises and falls entirely inside the window: 25ms
-   after the text, 25ms before the Enter, satisfies the exact causal violation
-   this gate exists to catch and still read `confirmed`. Invisible to every
-   test in the suite for a structural reason, not bad luck: `SWITCHBOARD_SUBMIT_
-   ENTER_DELAY_MS` is forced to 1ms at the top of `test/trigger-watcher.test.js`
-   for speed, so the window this gate polls is ~1ms wide in every test that
-   predates the fix — no room for "start" and "middle" to differ. Fixed by
-   polling continuously (`delayWithBusyPoll`, `MID_BUSY_POLL_INTERVAL_MS` =
-   5ms) for the whole delay rather than sampling once, true if busy was seen at
-   ANY point in the window — chosen over sampling once at the *end* of the
-   delay instead, because a busy that rises and falls before the Enter is
-   still a real, causally-disqualifying case, and sampling only the end would
-   miss exactly that one. Cost: negligible — the total wait is still bounded to
-   exactly the configured delay, polling only changes what happens during it,
-   not how long it lasts. Proven in `test/trigger-watcher.test.js`, "submitted:
-   busy asserted mid-window (not at the text write itself) between text and
-   Enter must still gate confirmed" — deliberately run at a realistic delay
-   (50ms, overridden per-test), not the suite's 1ms default, since 1ms cannot
-   exhibit the gap either version of this gate closes or misses.
-
-   Same shape as gate 1 either way: a gate, not a proof: it can only withhold a
-   `confirmed` it cannot back up, never manufacture one. **This gate is not
-   shown to be the mechanism behind any real incident** — it is a distinct,
-   mutation-proven gap, constructed independently of the settle-window finding
-   below, and kept because it closes a real hole, not because it explains the
-   field data. **Scope: both the single-`command` path and the chain path**,
-   not chain-only — `submitToPty`/`submitWithVerify` are the same function
-   called from both (the single-`command` path and the chain loop of
-`processTriggerFile`); a bare, non-chain
-   trigger runs the identical race. Proven in `test/trigger-watcher.test.js`,
-   "submitted: busy observed between a step's text write and its own Enter
-   must not confirm it, on a bare command (no chain)". This is unlike the
-   settle-window gate below, which is chain-only by construction
-   (single-command triggers never call `waitForBusyFall`).
-
-**`waitForBusyFall`'s settle window** (`SWITCHBOARD_BUSY_FALL_SETTLE_MS`,
-300 ms default, added 2026-09-04) closes a related but distinct gap, one step
-earlier in a chain, and **is the one tied to real incidents by measurement**.
-Before this, a single `busy=false` sample was enough for `waitForBusyFall` to
-declare the previous step's turn over and write the next step. A command's own
-tail activity — `/compact` still rendering its summary after the turn
-nominally ends — can produce a brief `busy` `false`-then-`true` flicker;
-exiting on the first `false` let the next step get written inside that
-flicker, and the re-assertion of `busy` then landed inside *that* step's own
-verify window, read as its own confirmation.
-
-A competing hypothesis was raised alongside this one: that `isSessionBusy`
-never reads true during compaction at all, and the write goes through because
-the (unrelated) composer-emptiness check sees a box that looks the same
-whether idle or compacting. Measurement rules this out: across the 5 real
-`/compact`→resume results on disk that carry this shape
-(`triggers/processed/{a9a051cd,9151d9f2,45666e69,88f23bd1,b82f5f80}*.result.json`),
-every one of them shows `submit_retries: 0` on the resume step. Had busy never
-been observed at all in that step's own verify window, `submitWithVerify`
-would have taken the retry branch (`submit_retries: 1`) — see `pollForBusyObserved`'s
-"nothing observed" path above. It did not, on any of the five: busy was seen,
-with a `waited_ms` of 0 (4 of 5, busy already true at the first poll tick) or 109 ms
-(1 of 5, `b82f5f80`, caught one poll tick later) after that step's own Enter.
-Busy is not absent during compaction; it reasserts fast enough after the
-previous step's fall that every measured occurrence lands inside a single
-`IDLE_POLL_INTERVAL` (100 ms) of the next step's own write — well inside the
-300 ms settle window. Requiring `busy` to read `false` continuously for that
-window before `waitForBusyFall` resolves closes every measured occurrence.
-Cost: every non-final chain step now waits at least the settle window before
-the next step is written, including the previously-instant "busy never rose"
-case — single-command triggers never call `waitForBusyFall` and are
-unaffected. Proven in `test/trigger-watcher.test.js`, `chain "confirmed" false
-positive: a busy blip right after step 0's turn must not be attributed to step 1`.
-Its own invariant — idle must be *continuous* for the settle window, not just
-"some false sample happened a while ago, regardless of what busy did since" —
-is a separate line (`idleSince = null` on every re-assertion) with its own
-test, `waitForBusyFall settle window: busy that keeps reasserting must never
-let a step be written mid-activity`; deleting that one line leaves 98/98 other
-tests green, so it needed a schedule built specifically to exercise it
-(continuous 200ms-on/200ms-off oscillation, never a 300ms-continuous idle
-window).
-
-**A second cost, not just latency: the settle window can turn an existing
-success into a `chain timeout`.** `waitForBusyFall`'s deadline check runs
-before its settle check (`waitForBusyFall` in `trigger-watcher.js`), so a settle window that
-starts but has not finished continuously when a step's own `timeout_ms`
-arrives resolves as `timedOut`, never as the success it would have been
-pre-settle-window. A turn ending with less than `settleMs` (300ms default) of
-margin before its own deadline now fails where it used to succeed. Chosen
-trade-off: **document this, do not make the settle window additive to the
-deadline.** The one real caller measured — the harness's auto-compaction guard
-— chains steps in the hundreds of *seconds*; a few hundred ms of margin is not
-its regime, and making the window additive would silently change what
-`timeout_ms` means for every caller, including ones already calibrated against
-the old, single-sample behavior. Revisit if a caller with a genuinely tight
-per-step margin turns up. Proven in `test/trigger-watcher.test.js`,
-`waitForBusyFall settle window: a turn finishing with too little margin before
-its own deadline now times out (documented trade-off, not a bug)`.
-
-**Scope, corrected**: the settle window applies to `waitForBusyFall` alone,
-reached only from the chain path's non-final-step branch — single-`command`
-triggers are unaffected. This does **not** hold for the `midBusy` gate above
-(point 3): `submitToPty`/`submitWithVerify` are shared by both the
-single-command call site and the chain call site, so `midBusy` narrows
-`confirmed` on both, not chain-only.
-
-Not established at the byte level, and not to be read as more certain than it
-is: that the busy reassertion in the real incidents specifically *is*
-`/compact`'s own tail activity rather than some other cause with the same
-timing signature. Debug/activity-trace was off for all five captures; nothing
-recorded what the CLI actually wrote to the terminal in that window. The
-`submit_retries: 0` argument above rules out "busy absent throughout", not
-"busy present but for an entirely different, coincidentally-timed reason".
-
-**Direct on-screen confirmation, from one of the field incidents**: the target
-session's own composer held the unsubmitted resume text, visibly, for
-35 minutes, until a human pressed Enter. This confirms the text *was* written
-— `submitToPty` never fails silently to write — and settles nothing about
-`isSessionBusy`'s behavior; it is independent evidence, not a replacement for
-the `submit_retries: 0` argument above. It does retire a DIFFERENT, weaker
-argument that was floated and should not be reused: "the resume text never
-appears in the target's transcript, therefore it was never written." An
-unsubmitted composer is invisible to a transcript by construction — "never
-typed" and "typed, not submitted" produce the identical transcript (nothing),
-so transcript absence cannot distinguish them and was never a valid basis for
-either hypothesis.
+- `chain "confirmed" fold: every step idle beforehand, observed, and read back clean -> the whole chain is "confirmed"`
+- `chain "confirmed" fold: one step composer readback is inconclusive -> pulls a fully-observed chain down to "activity"`
+- `submitted: busy observed between a step's text write and its own Enter must not confirm it (midBusy gate)`
+- `submitted: busy observed between a step's text write and its own Enter must not confirm it, on a bare command (no chain)`
+- `submitted: busy asserted mid-window (not at the text write itself) between text and Enter must still gate confirmed`
+- `chain "confirmed" false positive: a busy blip right after step 0's turn must not be attributed to step 1`
+- `waitForBusyFall settle window: busy that keeps reasserting must never let a step be written mid-activity`
+- `waitForBusyFall settle window: a turn finishing with too little margin before its own deadline now times out (documented trade-off, not a bug)`
 
 ### `waitForBusyFall` waits for the rise too (2026-09-05)
 
-The settle window above (`SWITCHBOARD_BUSY_FALL_SETTLE_MS`) closed the gap
-where a `false` sample right after a real fall could be a tail-activity
-flicker rather than the genuine end of a turn. It did not close a distinct,
-earlier gap: `waitForBusyFall` started with `idleSince = null` and no memory
-of ever having seen `busy = true` at all. If `ctx.isSessionBusy()` was still
-`false` at the moment `waitForBusyFall` began polling — because
-`submitWithVerify`'s own busy-observe window (and its one Enter retry, up to
-`2 x SWITCHBOARD_SUBMIT_VERIFY_MS` together) had already elapsed without the
-CLI's busy flag flipping — a single settle window of continuous `false` was
-enough to declare "the previous turn is over", when it had never started.
-The next chain step then got written into a session that was mid-turn or
-about to become one.
+- `waitForBusyFall` initializes `hasRisen` from `turnObserved`, then sets it on any busy sample (including the first).
+  The chain supplies observed compaction as prior rise evidence, so it need not wait for another rise. The stop-note
+  caller also supplies qualifying observed-turn evidence.
+- Without prior/observed rise, false busy samples alone do not start settle. `getBusyRiseWaitMs()` reads
+  `SWITCHBOARD_BUSY_RISE_WAIT_MS`, falling back to `getSubmitVerifyMs()` (`SWITCHBOARD_SUBMIT_VERIFY_MS` /
+  `BUSY_OBSERVE_TIMEOUT_MS`). Read it at call time, independently configurable from verification.
+- The ordinary silent path can spend two verification windows (initial attempt plus one Enter retry), a separately
+  bounded recovery-composer wait, then one rise-wait allowance before busy-fall gives up. Text/Enter delay and later
+  settle are additional components within applicable deadlines; this is not a single two-window total.
+- For ordinary chains, no rise by the rise bound returns `source:"no_rise"`, not `timedOut`; a silent command need not
+  fail solely for silence. With `requireCompleted:true` (stop note), no-rise never releases the wait: completed-turn
+  evidence or the original deadline must decide.
+- The deadline check precedes descriptor/transcript completion, rise-bound success and busy-flag settle. A missing
+  session ends with `sessionExited`; timeout carries `waitingSeen` from the dialog probe.
+- The extra rise wait can exhaust a tightly calibrated step budget and produce `chain timeout`. Never add rise/settle
+  time beyond `deadlineMs` or describe their added latency as unable to change success into timeout.
+- Tests: `test/trigger-watcher.test.js` covers delayed rise, bounded silent success, already-busy entry, continuous
+  settle after rise, repeated reassertion and deadline-versus-settle priority. Preserve all cases; each protects a
+  different exit from the wait.
+- `no_rise` does not pay a busy-fall settle window. Descriptor idle at/after `enterAtMs`, held with an unchanged stamp
+  for settle, or a qualifying closed quiet transcript can also finish the wait; see "Readiness before every step" and
+  "Transcript fallback while the descriptor stays busy". A fresh descriptor idle can finish even with `_cliBusy` stuck
+  true.
 
-**Field incident**: a `/compact` chain step whose `compactMetadata` recorded
-137s of real compaction work had its next chain step written ~260ms after
-compaction started — nowhere near enough time for that work to have finished,
-because it never had to: the busy flag simply hadn't flipped true yet when
-`waitForBusyFall`'s settle window elapsed. A second, independently-observed
-instance (0.0.64) showed the same shape from the other side: `/compact`'s own
-step recorded `waited_ms: 91450` (a genuine 91s turn, correctly awaited), but
-the very next step recorded `submit_retries: 1` and its Enter — including the
-retry's own bare `\r` — was absorbed as a newline rather than a submit; a
-human found the composer holding the text plus two newlines, unsubmitted,
-~3h40 later. Both incidents are consistent with the same root cause:
-`waitForBusyFall` treating "busy has not yet been observed for this turn" as
-indistinguishable from "the turn already ended".
+Named cases in `test/trigger-watcher.test.js`:
 
-**Fix**: `waitForBusyFall` now tracks `hasRisen`, set the first time
-`ctx.isSessionBusy()` reads `true` since the call began. The settle-based
-fall detection (unchanged) only runs once `hasRisen` is true. Before that, a
-new bound — `getBusyRiseWaitMs()`, `SWITCHBOARD_BUSY_RISE_WAIT_MS`, defaulting
-to `getSubmitVerifyMs()` (itself `SWITCHBOARD_SUBMIT_VERIFY_MS` /
-`BUSY_OBSERVE_TIMEOUT_MS`, 2000ms) — governs how long to wait for a rise
-before giving up. A session already busy when `waitForBusyFall` is called
-satisfies the rise on the very first tick, so that path (the overwhelming
-majority of chain steps, whose auto-turn rises within tens of ms) is
-unchanged.
-
-**Why the bound reuses `getSubmitVerifyMs()` rather than a new number**:
-`submitWithVerify` already spends up to two of these windows (initial attempt
-+ one Enter retry) looking for the exact same signal — busy flipping true
-after a write — before giving up and letting the chain proceed regardless.
-Extending the same, already-calibrated tolerance by one more window-length,
-once, before `waitForBusyFall` gives up in turn, is the smallest change
-consistent with what the code already asserts about how long this signal can
-legitimately take to appear. No field measurement pins down exactly how long
-a `/compact`'s busy flag can lag its own start, so this is a reasoned choice,
-not a measured one — kept independently configurable
-(`SWITCHBOARD_BUSY_RISE_WAIT_MS`) for a caller that needs the two windows to
-diverge, read live at call time like every other threshold in this file, not
-captured at import.
-
-**Not an error**: a rise that never arrives within the bound resolves exactly
-as `waitForBusyFall` always has when a turn is never observed — success, "turn
-never observed", not `timedOut` and not `chain timeout`. A step's command can
-legitimately produce nothing this transport can see (see the existing
-"instant-reply" path in `submitWithVerify`); the bound exists so a genuinely
-silent step does not hang the chain until its own `timeout_ms`, not to turn
-silence into a failure.
-
-**Interaction with `deadlineMs`, unchanged**: the deadline check still runs
-first in `waitForBusyFall`'s poll loop, strictly before both the rise-wait
-bound and the settle check — the same priority order documented above for the
-settle window alone. The rise-wait bound therefore cannot itself convert a
-step that previously succeeded into a `chain timeout` by outliving the
-deadline check; a step whose deadline arrives while still waiting for a rise
-times out exactly as it would have waiting for a fall. It *can*, in principle,
-make a step that used to resolve near-instantly (the old "never rose, settle
-straight away" path) now cost up to the rise-wait bound before resolving —
-a real, if small (default: at most one `SWITCHBOARD_SUBMIT_VERIFY_MS` window),
-cost increase for that specific case, worth knowing if a caller's per-step
-`timeout_ms` was calibrated tightly against the old, faster "never observed"
-latency.
-
-Proven in `test/trigger-watcher.test.js`: `waitForBusyFall waits for the
-rise: a busy flag that lags a genuine multi-second turn must not be read as
-"already over"` (the field incident's shape, confirmed red against the
-pre-fix code before the fix landed); `waitForBusyFall rise-wait bound: a
-command with no observable turn is not an error, just "never observed"`
-(the bound is not a failure mode); `waitForBusyFall regression: a session
-already busy when the call begins must still wait for the eventual fall`
-(the already-busy fast path is unchanged); and `waitForBusyFall settle window
-still applies once a rise is observed (unchanged by the rise-wait bound)`
-(the pre-existing settle/`idleSince` invariant still holds once `hasRisen`
-is true). The two pre-existing settle-window spec tests above — including
-the documented deadline-vs-settle trade-off — remain green unmodified.
+- `waitForBusyFall waits for the rise: a busy flag that lags a genuine multi-second turn must not be read as "already over"`
+- `waitForBusyFall rise-wait bound: a command with no observable turn is not an error, just "never observed"`
+- `waitForBusyFall regression: a session already busy when the call begins must still wait for the eventual fall`
+- `waitForBusyFall settle window still applies once a rise is observed (unchanged by the rise-wait bound)`
 
 ### Readiness and edge proof from the CLI descriptor (issue #407)
 
