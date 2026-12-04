@@ -4,6 +4,8 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+## v0.1.0-beta.6 — 2026-12-04
+
 ### New
 - When Switchboard stops responding for more than 2 seconds, it now writes what it was doing and how long the freeze lasted to `main-hang.log`, next to `main.log`; with the activity trace on, clipboard copies and pastes also record how long they took. This helps find the cause of freezes. (#1351)
 - A trigger stop can ask for a final check before the session ends: with `"finalCheck":{"notePath":…}` and the new **stopCheckCommand** setting, Switchboard runs that command to confirm the note and the last turn just before stopping, and refuses the stop with `stop check refused`, `failed`, `timed out` or `unavailable` otherwise. Stops without `finalCheck` are unchanged. (#1405)
