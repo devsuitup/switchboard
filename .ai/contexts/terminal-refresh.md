@@ -317,8 +317,9 @@ asar worker path and the real Win32 clipboard are not exercised by tests.
   ordinary resizes.
 - A refresh sends the fitted size, nudges to one column less (one more at a
   single column), and restores the fitted size after `PTY_REFRESH_DELAY_MS`
-  (300 ms), a conservative hold that keeps the temporary width change below half a second; it is not a measured minimum and not
-  proof of ConPTY delivery. The first-open nudge (a non-plain session's first
+  (300 ms), a conservative scheduled hold (a `setTimeout`: event-loop load can
+  delay the restore beyond it); it is not a measured minimum and not proof of
+  ConPTY delivery. The first-open nudge (a non-plain session's first
   resize) uses `PTY_FIRST_RESIZE_DELAY_MS` (50 ms before the nudge and 50 ms
   before restoration), nudges one column more (one less at `MAX_COLS`, so it
   stays within the upper bound), and its startup timing is not part of Refresh.
@@ -372,8 +373,9 @@ asar worker path and the real Win32 clipboard are not exercised by tests.
   terminals (at most 3), plus a mounted panel shell (it owns an addon, see
   `panel-terminal.md`), plus the visible grid cards; `hideGridView` disposes every
   non-panel addon first. A terminal that is created but never shown holds no
-  context, so restoring many sessions takes none. `TERMINAL_LRU_CAP` bounds the
-  number of terminals, not contexts.
+  context, so restoring many sessions takes none. The soft `TERMINAL_LRU_CAP`
+  bounds the number of terminals, not contexts: eviction skips active, running
+  and unclosed entries, so the count can exceed it.
 - The reveal is timed by the `reveal.timing` trace event
   (`docs/activity-trace.md`); jsdom tests do not show live reveal cost.
 
@@ -388,8 +390,11 @@ asar worker path and the real Win32 clipboard are not exercised by tests.
   `refresh.fit` with actual `cols`/`rows`, the pre-fit `prevPty`, the `proposed`
   fit and `clientW` (mismatched old columns must be corrected); `pty.resize`
   phases `fit` at W, `nudge` at W-1 and `restore` at W with `ok:true` and about
-  300 ms between nudge and restore (a one-column terminal nudges to two);
-  `render.stats` showing a full repaint burst (`maxBatchChars`/`writeChars`).
+  300 ms between nudge and restore (at least the hold; event-loop load may delay
+  it; a one-column terminal nudges to two);
+  `render.stats` showing a full repaint burst (`maxBatchChars`/`writeChars`),
+  and an actually repaired screen: those counters measure submitted output,
+  not what was painted.
   No request points to the control path; a request without a fit points to the
   renderer fit/visibility path; a fit without PTY records points to IPC/main.
   Successful resize records without repaint mean the CLI did not observe the
