@@ -45,4 +45,4 @@ function makeDeleteSessionGuard({ activeSessions, bgAgents, cliSessionState, ses
   };
 }
 
-module.exports = { deleteSessionRefusal, makeDeleteSessionGuard, harnessTranscriptRefusal };
+module.exports = { deleteSessionRefusal, makeDeleteSessionGuard };

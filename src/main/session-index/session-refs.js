@@ -94,4 +94,4 @@ function mergeSearchBodyRefs(body, newer) {
   return searchBody(text, mergeRefLists(newer, refs));
 }
 
-module.exports = { REFS_MAX_CHARS, REFS_MAX_ENTRIES, SEARCH_BODY_MAX_CHARS, REFS_MARKER, collectRefs, collectEntryRefs, newestFirst, splitSearchBody, searchBody, mergeRefLists, mergeSearchBodyRefs };
+module.exports = { REFS_MAX_CHARS, collectRefs, collectEntryRefs, newestFirst, splitSearchBody, searchBody, mergeSearchBodyRefs };

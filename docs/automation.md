@@ -1,3 +1,10 @@
+---
+covers:
+  - "src/main/schedules/*.js"
+  - "src/main/terminals/composer-state.js"
+  - "src/main/triggers/*.js"
+---
+
 # Automation
 
 Schedules run recurring headless Claude tasks, or, if you opt in,
@@ -357,7 +364,9 @@ Resume an exact local session ID, optionally delivering one prompt:
 ```
 
 Omit `prompt` to open alone. An already-open session is ensured open without
-spawning another CLI. In a session the trigger has just started, the prompt is
+spawning another CLI. When opening a closed Claude session, Switchboard passes
+its valid saved name to Claude Code as `--name`; sessions without one resume
+without that argument. In a session the trigger has just started, the prompt is
 typed only once Claude Code has finished starting and reads keystrokes (it
 turns bracketed paste on then) and its descriptor has read `idle` for a
 moment; keys typed earlier land in the composer without being submitted. If
@@ -465,6 +474,54 @@ delivery, and waits for its completed turn. Switchboard does not inspect note
 content. Failure returns `note step not finished` with `delivery` diagnostics
 and leaves the session running. A newly started turn after the note refuses
 `session busy` instead of terminating it.
+
+#### Stop final check
+
+A stop request may include `"finalCheck":{"notePath":"/absolute/path/to/note.md"}`.
+The field is valid only on stop and contains only `notePath`. The path must be
+absolute, at most 4096 characters, and free of control characters. Switchboard
+reads the persisted global `stopCheckCommand` setting for this request. Its
+default is `null`; configure it as an argv array whose first element is an
+absolute executable path, for example
+`["/usr/bin/python3","-B","/absolute/path/to/lifecycle_stop.py"]`.
+The array accepts at most 32 strings, 4096 characters per string and 8192
+characters in total; control characters are refused.
+The configured program must support `--sample-final` and `--check-final`.
+Switchboard supplies the session ID, note path, and sampled evidence tokens as
+separate arguments. Trigger files cannot supply command arguments.
+
+```text
+<stopCheckCommand argv> --sample-final --session-id <target id> --note <notePath>
+<stopCheckCommand argv> --check-final --session-id <target id> --note <notePath> --expected-note-commit <hex40> --expected-transcript-turn <hex64>
+```
+
+After any `before` delivery and the final idle and composer check, Switchboard
+samples note and transcript evidence once, verifies it once, then synchronously
+rechecks the target, idle status, composer, and deadline before requesting one
+stop. A validator refusal returns `stop check refused` with its first stdout
+line in `detail`. A nonzero validator error or malformed sample returns
+`stop check failed`; an expired deadline returns `stop check timed out`; an
+unset or invalid command or a spawn failure returns `stop check unavailable`.
+These results do not request a stop and retain any completed `before` delivery
+evidence. The check observes the note and transcript before the stop request;
+later writes to those files are outside that observation.
+On POSIX, an expired or overproducing validator terminates its process group,
+but only while the validator itself has not exited; if it exited and a
+descendant that left the group keeps its output streams open, nothing is
+signalled (the group id may have been reused) and that descendant can survive.
+On Windows, termination kills the validator's process tree by PID
+(`taskkill /T /F`) only while the validator itself is still running, falling
+back to the direct child if that fails. If the validator already exited and a
+descendant keeps its output streams open, nothing is killed by PID (the PID
+may have been reused), so such a descendant can survive; its inherited output
+streams cannot delay the stop result. The exit check runs right before the
+kill but is not atomic with it. On both platforms the result is published when
+the validator closes or at most 500 ms after the abort, without waiting for the
+kill to complete or succeed (`taskkill` has its own 2 s limit and can fail).
+The `<target id>` is the session's effective id (the continuation currently
+owning the tab), not necessarily the id the trigger named. It is read before
+the sample, before the verification and after the final recheck; if it changed
+at any of these points the stop is refused with `session target changed`.
 
 Stop never opens a closed session or stops siblings in a merged row. Remote,
 scheduled, background/attach and plain-terminal targets remain unsupported.

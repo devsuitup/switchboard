@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { loadAppFunctions } = require('./app-source');
-const { getHarness } = require('../harnesses');
+const { getHarness } = require('../src/main/harnesses');
 
 const PROJECT = 'D:/project';
 const HARNESSES = [

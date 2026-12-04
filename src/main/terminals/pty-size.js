@@ -47,8 +47,6 @@ module.exports = {
   normalizePtySize,
   DEFAULT_COLS,
   DEFAULT_ROWS,
-  MIN_COLS,
-  MIN_ROWS,
   MAX_COLS,
   MAX_ROWS,
 };

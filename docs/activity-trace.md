@@ -1,3 +1,13 @@
+---
+covers:
+  - "classify-title-activity.js"
+  - "public/activity-trace-panel.js"
+  - "public/activity-trace.js"
+  - "src/main/app/ui-notice-log.js"
+  - "src/main/shared/activity-trace.js"
+  - "src/main/shared/redact-log-text.js"
+---
+
 # Activity Trace
 
 Notices and question dialogs are also recorded in `main.log`, even with Debug
@@ -91,6 +101,48 @@ histogram value alone is not a stall. It adds roughly 50 timer wakeups per
 second while tracing is on; use
 it for a bounded measurement, then restart without the switch. Disabling
 tracing disables the armed histogram immediately.
+
+### Clipboard calls
+
+Every terminal copy and paste ends in a synchronous clipboard call on the
+main process, which can wait on the clipboard's previous owner with no
+timeout. With tracing on, each one emits an event when it returns:
+`clipboard.read-text` (paste), `clipboard.write-text` (copy) and
+`clipboard.has-image` (the image check before Ctrl+V). Each carries
+`durationMs` and `ok` (`false` when the call threw); the text events also
+carry `len`, the text's length in UTF-16 code units (`null` when a read
+failed). The text itself is never recorded. A call that never returns
+emits nothing: the stall log below names it instead.
+
+### Main-process stalls (`main-hang.log`)
+
+Independently of the trace, which needs the main process to run, a watchdog
+thread writes `main-hang.log` next to `main.log` whenever the main process
+stops answering for more than 2 seconds. It is on by default; start
+Switchboard with `SWITCHBOARD_MAIN_HANG_WATCHDOG=0` to turn it off. Each line
+starts with the ISO time the watchdog observed it; lines observed before the log
+file is known are written later with their original times. A `stall-end` that
+follows a pause is written when the watchdog resumes and carries the time of its
+last check before the pause. After a pause, `since` can be the time the watchdog
+resumed rather than main's last heartbeat.
+
+- `stall-start stalledMs=… since=… activity="…" last="…" lastEndedMsAgo=…`:
+  `since` is main's last heartbeat; `activity` is the IPC channel
+  (`ipc <channel>`) or clipboard call (`clipboard.readText`, …) main was
+  inside, nested with ` > `, empty when it was in none; `last` is the most
+  recent one that finished and `lastEndedMsAgo` how long before.
+- `stall-ongoing stalledMs=…`: the stall still lasts, at 10, 20, 40 s…
+- `stall-end durationMs=…`: main answered again. The duration can exceed the
+  real stall by up to 0.75 s (one heartbeat plus one check).
+- `watchdog-paused gapMs=…`: the watchdog itself did not run, so the whole
+  process (or the machine, during sleep) was frozen, not main alone. No
+  stall is reported for that gap. A stall already open ends at the pause,
+  with a `stall-end … endedBy=watchdog-paused` line written just before it.
+- `watchdog-unavailable`, `watchdog-error`, `watchdog-exited`: the watchdog
+  could not start or stopped early; stalls after it are not recorded.
+
+These lines are only in `main-hang.log`, never in `main.log`. The file is
+renamed to `main-hang.old.log` past 1 MiB.
 
 ### Renderer long frames
 
@@ -215,6 +267,8 @@ Probes that only record an observation (`osc.title`, `osc.progress`,
 | `session-index-writer.busy` | At most once a minute when the index writer retried or gave up on `SQLITE_BUSY`, and once at writer close if counts remain | `counts` (per command name: `retries`, `exhaustions`) |
 | `ipc.get-projects` | A project-list request finishes | `totalMs`, `rows`, `replyBytes` |
 | `ipc.get-memories` | An Agent Files request finishes | `totalMs`, `entries` |
+| `clipboard.read-text` / `clipboard.write-text` | A paste's read or a copy's write returns | `durationMs`, `len`, `ok` — never the text |
+| `clipboard.has-image` | The image check before a Ctrl+V paste returns | `durationMs`, `ok` |
 | `app.quit` | A clean shutdown starts its last steps; `pty.exit` and a final `session-index-writer.busy` can still follow | — |
 
 ### Renderer

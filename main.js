@@ -1,4 +1,10 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, screen, session, shell } = require('electron');
+const { createHeartbeatBuffer, createActivityRecorder, startMainHangWatchdog, trackLogFile } = require('./src/main/app/main-hang-watchdog');
+const { instrumentIpcMain } = require('./src/main/app/ipc-activity');
+const mainHeartbeat = createHeartbeatBuffer();
+const mainActivity = createActivityRecorder(mainHeartbeat);
+instrumentIpcMain(ipcMain, mainActivity);
+let mainHangWatchdog;
 const { Worker } = require('worker_threads');
 const { performance } = require('node:perf_hooks');
 const { createMainLoopMonitor } = require('./src/main/app/main-loop-monitor');
@@ -36,8 +42,11 @@ if (process.env.SWITCHBOARD_DATA_DIR) {
 log.transports.file.level = app.isPackaged ? 'info' : 'debug';
 log.transports.console.level = app.isPackaged ? 'info' : 'debug';
 const LOG_DEBUG_ON = log.transports.file.level === 'debug' || log.transports.console.level === 'debug';
+const hangLogFileFor = mainLog => path.join(path.dirname(mainLog), 'main-hang.log');
+const mainLogFile = trackLogFile(log.transports.file, mainLog => mainHangWatchdog?.setLogFile(hangLogFileFor(mainLog)));
 const { createPowerLog } = require('./src/main/app/power-log');
 let powerLog;
+const { registerClipboardIpc } = require('./src/main/app/clipboard-ipc');
 
 // Opt-in activity trace — see docs/activity-trace.md.
 const activityTrace = require('./src/main/shared/activity-trace');
@@ -93,7 +102,7 @@ const { buildScheduleList } = require('./src/main/schedules/schedule-list');
 const { migrateSchedulesTabWithinBound } = require('./src/main/schedules/schedules-tab-migration');
 const { archivePlanForGroups, validArchiveGroups } = require('./archived-projects');
 const { encodeProjectPath } = require('./encode-project-path');
-const { SETTING_DEFAULTS, normalizeBrowserSettings,
+const { SETTING_DEFAULTS, normalizeBrowserSettings, validateStopCheckCommand,
   PROJECT_DELETE_WORKTREE_INSPECTION_TIMEOUT_MS, PROJECT_DELETE_WORKTREE_REMOVE_TIMEOUT_MS } = require('./public/setting-defaults');
 const { isSensitivePath, isSensitivePathAsync, isAllowedMemoryPath: _isAllowedMemoryPath, resolveAllowedMemoryPath: _resolveAllowedMemoryPath, isKnownProjectRoot: _isKnownProjectRoot } = require('./src/main/shared/ipc-path-validator');
 const { validatePreLaunchCmd } = require('./src/main/terminals/pre-launch-cmd-guard');
@@ -128,7 +137,7 @@ const { createChangesWatchRegistry } = require('./src/main/changes/git-changes-w
 const { createViewerWatchRegistry } = require('./viewer-file-watch');
 const { createMainPanelSaves } = require('./viewer-save-guard');
 const { createActivityWatchClient, DEFAULT_BASE_URL: ACTIVITYWATCH_URL } = require('./src/main/integrations/activitywatch/activitywatch-client');
-const { createActivityWatchReporter } = require('./src/main/integrations/activitywatch/activitywatch-reporter');
+const { createActivityWatchReporter, setReportingEnabled } = require('./src/main/integrations/activitywatch/activitywatch-reporter');
 
 setPtyOpLogger(log);
 
@@ -248,7 +257,7 @@ app.on('before-quit', holdBootstrapQuit);
 await writer.ready;
 const {
   isCachePopulated, getAllCached, getCachedByParent, getCachedByFolder, getCachedFolder, getCachedSession,
-  getAllFolderMeta, getAllMeta, getSearchFileIds,
+  getAllFolderMeta, getAllMeta, getMeta, getSearchFileIds,
   searchByType, isSearchIndexPopulated, searchFtsRecreated,
   getSetting, listSettingKeys, isInitialScanComplete,
   getDailyMetrics, getDailyModelTokens, getModelUsage, getTotalCounts,
@@ -640,7 +649,7 @@ ipcMain.handle('whats-new-dismissed', async () => await whatsNew.dismissed());
 // --- Session cache helpers ---
 
 const { resolveSessionRealCwd, sessionTranscriptExists, isGitRepo } = require('./derive-project-path');
-const { getHarness, prefixedHarnesses, allHarnesses, DEFAULT_HARNESS } = require('./harnesses');
+const { getHarness, prefixedHarnesses, allHarnesses, DEFAULT_HARNESS } = require('./src/main/harnesses');
 const { resolveRowDeletionTargets } = require('./delete-session-target');
 
 // Session cache → session-cache.js
@@ -1233,10 +1242,13 @@ ipcMain.handle('delete-worktree', async (_event, worktreePath, shown) => {
   if (!check.ok) return check;
   const { normalizedPath, parentRepo } = check;
   try {
+    const hidden = (getSetting('global') || {}).hiddenProjects || [];
+    const longForms = await require('./src/main/shared/long-path').longPathForms([normalizedPath,
+      ...hidden.filter(entry => typeof entry === 'string' && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}::/.test(entry))]);
     const result = await worktreeDelete.removeWorktree(normalizedPath, parentRepo, shown,
       () => worktreeDeletionStatus(normalizedPath, parentRepo), worktreeGit);
     if (!result.ok) return result;
-    const removed = await writer.cleanupWorktree(normalizedPath, log);
+    const removed = await writer.cleanupWorktree(normalizedPath, log, longForms);
     log.info(`[delete-worktree] removed=${normalizedPath} sessions=${removed}`);
     notifyRendererProjectsChanged('worktree-deleted');
     return { ok: true, removed };
@@ -1324,16 +1336,16 @@ ipcMain.handle('show-item-in-folder', (_event, filePath) => {
   }
 });
 
-// --- IPC: read clipboard (terminal right-click paste; see clipboard-write-text) ---
-ipcMain.handle('read-clipboard', () => clipboard.readText());
-
-// --- IPC: clipboard write ---
+// --- IPC: clipboard read (terminal right-click paste), write, has-image ---
 // The renderer's navigator.clipboard.writeText is gated on focus/user-activation and
 // is flaky-to-dead on Linux/Wayland (Ozone). The main-process clipboard has no such
 // strings attached, so all terminal copies go through here.
-ipcMain.handle('clipboard-write-text', (_event, text) => {
-  if (typeof text === 'string') clipboard.writeText(text);
-});
+// A terminal is a text stream, so an image can't ride a text paste. When one is on
+// the clipboard the renderer forwards Ctrl+V (0x16) to the PTY instead of doing a
+// text paste, so the child — e.g. Claude Code — runs its own native clipboard paste
+// and reads the image straight off the system clipboard (the same thing a regular
+// terminal does). clipboard-has-image just reports whether to take that path.
+registerClipboardIpc({ ipcMain, clipboard, activity: mainActivity, trace, traceOn: () => TRACE.on });
 
 ipcMain.handle('popup-app-menu', (_event, position) => {
   const menu = Menu.getApplicationMenu();
@@ -1348,14 +1360,6 @@ ipcMain.handle('toggle-full-screen', () => {
   mainWindow.setFullScreen(!mainWindow.isFullScreen());
   return mainWindow.isFullScreen();
 });
-
-// --- IPC: does the clipboard hold an image? ---
-// A terminal is a text stream, so an image can't ride a text paste. When one is on
-// the clipboard the renderer forwards Ctrl+V (0x16) to the PTY instead of doing a
-// text paste, so the child — e.g. Claude Code — runs its own native clipboard paste
-// and reads the image straight off the system clipboard (the same thing a regular
-// terminal does). This just reports whether to take that path.
-ipcMain.handle('clipboard-has-image', () => !clipboard.readImage().isEmpty());
 
 // --- IPC: MCP bridge ---
 ipcMain.on('mcp-diff-response', (_event, sessionId, diffId, action, editedContent) => {
@@ -2011,13 +2015,23 @@ async function writeGlobalSettings(write) {
 }
 
 ipcMain.handle('set-setting', async (_event, key, value) => {
-  if (key === 'global') await writeGlobalSettings(async () => { await setSetting(key, value); return value; });
+  if (key === 'global') {
+    if (value && Object.hasOwn(value, 'stopCheckCommand')) {
+      const checked = validateStopCheckCommand(value.stopCheckCommand);
+      if (!checked.ok) throw new TypeError(checked.error);
+    }
+    await writeGlobalSettings(async () => { await setSetting(key, value); return value; });
+  }
   else await setSetting(key, value);
   return { ok: true };
 });
 
 ipcMain.handle('merge-global-settings', async (_event, patch, remove) => {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TypeError('Invalid global settings patch');
+  if (Object.hasOwn(patch, 'stopCheckCommand')) {
+    const checked = validateStopCheckCommand(patch.stopCheckCommand);
+    if (!checked.ok) throw new TypeError(checked.error);
+  }
   const keys = Array.isArray(remove) ? remove.filter(key => typeof key === 'string') : [];
   await writeGlobalSettings(() => writer.mergeGlobal(patch, keys));
   return { ok: true };
@@ -2215,7 +2229,7 @@ function persistBackgroundHandoff(context) {
   }
 }
 
-async function handleSendToBackground(_event, sessionId, options) {
+async function handleSendToBackground(_event, sessionId, options, signal) {
   const session = activeSessions.get(sessionId);
   const oldId = session?.realSessionId || sessionId;
   const projectFolder = session?.projectFolder, exitDrain = session?.exitDrain;
@@ -2243,12 +2257,86 @@ async function handleSendToBackground(_event, sessionId, options) {
     },
     schedule: (fn, ms) => { const timer = setTimeout(fn, ms); if (typeof timer.unref === 'function') timer.unref(); },
     kill: entry => killPty(entry, sessionId),
-    checkContinuations: async id => {
-      const continuation = await bgAgents.continuationJobCheck(id);
-      const owners = continuation.jobs || (continuation.known && continuation.job ? [continuation.job] : []);
-      if (owners.length) return { refuse: 'This conversation already runs in background job' + (owners.length > 1 ? 's ' : ' ') + owners.map(job => job.id).join(', ') + '. Open it from the sidebar instead.' };
-      if (!continuation.known) log.info(`[bg-handoff] ${id} continuation liveness unknown (${continuation.reason}); /bg goes ahead`);
-      return null;
+    checkContinuations: async (id, _entry, validate) => {
+      const approved = new Set(), asked = new Map(), stoppedIds = [], previousWorkers = new Map();
+      let stopsConfirmed = false;
+      const cancel = (reason, stopError = false, declined = false) => ({ declined: declined && !stopError && !stoppedIds.length, cancelled: reason
+        + (stoppedIds.length ? ' Stop acknowledged: ' + stoppedIds.join(', ') + '.' : ''), stopError });
+      for (;;) {
+        const continuation = await bgAgents.continuationJobCheck(id, { previousWorkers, stoppedJobIds: stopsConfirmed ? new Set(stoppedIds) : undefined });
+        const owners = continuation.jobs || (continuation.known && continuation.job ? [continuation.job] : []);
+        if (stoppedIds.length && (!continuation.known || owners.length || continuation.unknownJobs?.length)) {
+          return cancel('The old job was asked to stop, but background ownership is still unresolved ('
+            + (owners.map(job => job.id).join(', ') || continuation.reason || 'unknown jobs remain')
+            + '). This session stays in the foreground.', true);
+        }
+        if (stoppedIds.length && !stopsConfirmed) {
+          const pending = new Set(stoppedIds), deadline = Date.now() + 5000;
+          const livePending = new Set();
+          const timedOut = () => cancel(livePending.size
+            ? 'The old job did not stop in time; this session stays in the foreground.'
+            : 'Switchboard could not confirm that the old job ended; this session stays in the foreground.', true);
+          while (pending.size) {
+            for (const jobId of pending) {
+              if (Date.now() >= deadline) return timedOut();
+              let check;
+              try { check = await bgAgents.conversationCheck(jobId, { workerLiveness: 'all', previousWorker: previousWorkers.get(jobId), freshWorker: previousWorkers.has(jobId) }); }
+              catch { check = null; }
+              if (check?.workerLiveness === 'live') livePending.add(jobId);
+              else livePending.delete(jobId);
+              const refusal = validate();
+              if (refusal || signal?.aborted) return cancel(refusal || 'The background handoff was cancelled. This session stays in the foreground.', true);
+              if (check?.known && check.workerLiveness !== 'live' && (check.state === 'stopped' || check.state === 'failed' || check.workerLiveness === 'dead')) pending.delete(jobId);
+            }
+            if (!pending.size) break;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) return timedOut();
+            await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
+          }
+          stopsConfirmed = true;
+          continue;
+        }
+        if (owners.length) return { refuse: 'This conversation already runs in background job' + (owners.length > 1 ? 's ' : ' ') + owners.map(job => job.id).join(', ') + '. Open it from the sidebar instead.' };
+        if (signal?.aborted) return cancel('The background handoff was cancelled. This session stays in the foreground.', false, true);
+        const jobs = (continuation.unknownJobs || []).filter(job => !approved.has(job.id));
+        if (jobs.length) {
+          const repeated = jobs.find(job => asked.get(job.id) >= 2);
+          if (repeated) return cancel('The status of old background job ' + repeated.id + ' keeps changing. This session stays in the foreground. Check the Agents view before retrying.');
+          for (const job of jobs) asked.set(job.id, (asked.get(job.id) || 0) + 1);
+          const choice = await require('./src/main/bg-agents/bg-handoff').askContinuationChoice({
+            ipcMain, window: mainWindow, sessionId, jobs, signal,
+          });
+          if (choice === 'cancel' || signal?.aborted) {
+            log.info('[bg-handoff] ' + id + ' unknown continuation cancelled (user cancelled or renderer unavailable)');
+            return cancel('The session stays in the foreground because its old background job was not resolved.', false, true);
+          }
+          const refusal = validate();
+          if (refusal) return cancel(refusal);
+          if (choice === 'keep') {
+            for (const job of jobs) approved.add(job.id);
+            continue;
+          }
+          for (const job of jobs) {
+            let stopped;
+            try {
+              const check = await bgAgents.conversationCheck(job.id, { workerLiveness: 'all' });
+              const refusal = validate();
+              if (refusal || signal?.aborted) return cancel(refusal || 'The background handoff was cancelled.', stoppedIds.length > 0, !refusal && signal?.aborted);
+              if (check.known && check.workerLiveness === 'dead') continue;
+              if (check.workerLiveness === 'live' && check.workerIdentity) previousWorkers.set(job.id, check.workerIdentity);
+              stopped = await unsubscribeBgAgents.runStop(job.id);
+            } catch (error) { stopped = { ok: false, error: error.message || String(error) }; }
+            if (!stopped?.ok) return cancel('Could not stop old background job ' + job.id + ': ' + (stopped?.error || 'no successful stop result') + '. This session stays in the foreground.', true);
+            stoppedIds.push(job.id);
+          }
+          continue;
+        }
+        if (!continuation.known && !continuation.unknownJobs?.length) {
+          if (approved.size) return cancel('Background ownership could not be rechecked (' + continuation.reason + '). This session stays in the foreground.');
+          log.info('[bg-handoff] ' + id + ' continuation liveness unknown (' + continuation.reason + '); /bg goes ahead');
+        }
+        return null;
+      }
     },
   });
   if (result.ok && session?.projectFolder) detectSessionTransitions(session.projectFolder);
@@ -2258,12 +2346,12 @@ async function handleSendToBackground(_event, sessionId, options) {
   }
   return result;
 }
-ipcMain.handle('send-session-to-background', handleSendToBackground);
+ipcMain.handle('send-session-to-background', (event, id, options) => handleSendToBackground(event, id, { force: options?.force === true }));
 
 async function runExitBackgroundBatch(ids, opts) {
   return runExitHandoffs(ids, {
     ...opts,
-    send: id => handleSendToBackground(null, id),
+    send: id => handleSendToBackground(null, id, undefined, opts?.signal),
     status: id => {
       const record = activeSessions.get(id);
       return record && cliSessionState.getStatus(record.realSessionId || id)?.status;
@@ -3482,8 +3570,10 @@ ipcMain.handle('open-terminal', async (_event, sessionId, projectPath, isNew, se
           log.warn(`[open-terminal] ${spawnCwd} is not a git repository — launching without --worktree`);
           launchOptions = { ...sessionOptions, worktree: false };
         }
+        const storedName = !startsFresh && !sessionOptions?.forkFrom && launchHarness.id === 'claude'
+          ? getMeta(sessionId)?.name : null;
         claudeArgs.push(...launchHarness.buildLaunchArgs({ sessionId, isNew: startsFresh, options: launchOptions,
-          name: triggerPermit?.name }));
+          name: startsFresh ? triggerPermit?.name : storedName }));
       }
       const launchSandbox = !isAttach && !!sessionOptions?.sandbox && launchHarness.capabilities.sandbox;
 
@@ -3745,10 +3835,10 @@ async function activityReportingState() {
 ipcMain.handle('get-activity-reporting-state', () => activityReportingState());
 
 ipcMain.handle('set-activity-reporting-enabled', async (_event, enabled) => {
-  const on = !!enabled;
-  activityReporter.setEnabled(on);
-  await writer.patchGlobal({ activityReporting: on });
-  log.info(`[activitywatch] reporting ${on ? 'enabled' : 'disabled'} from the UI`);
+  await setReportingEnabled(
+    { reporter: activityReporter, save: on => writer.patchGlobal({ activityReporting: on }), log },
+    enabled,
+  );
   return activityReportingState();
 });
 
@@ -4536,6 +4626,8 @@ if (!app.isPackaged) {
   });
 
   app.whenReady().then(async () => {
+    mainHangWatchdog = startMainHangWatchdog({ buffer: mainHeartbeat, recorder: mainActivity, Worker,
+      resolveLogFile: () => (mainLogFile.current() ? hangLogFileFor(mainLogFile.current()) : null) });
     if (process.platform === 'win32') void configureWindowsJobHelper(message => log.warn(message), readWindowsDaemonPids).start();
     await legacySearchCleanup;
     // Content Security Policy — restrict what the renderer can load or execute.
@@ -4734,6 +4826,7 @@ if (!app.isPackaged) {
       try {
         require('./src/main/triggers/trigger-watcher').start(createTriggerContext({
           activeSessions, log, getCliStatus: (id) => cliSessionState.getStatus(id), projectsDir: PROJECTS_DIR,
+          getStopCheckCommand: () => (getSetting('global') || {}).stopCheckCommand ?? SETTING_DEFAULTS.stopCheckCommand,
           lifecycle: triggerLifecycleDeps(),
           sessionRequests: writer,
           statusSources: {
@@ -4822,7 +4915,7 @@ function stopNonDatabaseResources(closeTrace = false) {
   if (nonDatabaseResourcesStopped) return;
   nonDatabaseResourcesStopped = true;
   const cleanup = [
-    () => stopScheduler?.(), () => mainLoopMonitor.stop(), () => shutdownAllMcp(),
+    () => stopScheduler?.(), () => mainLoopMonitor.stop(), () => mainHangWatchdog?.stop(), () => shutdownAllMcp(),
     () => localTranscriptTracker.dispose(), () => unsubscribeTaskJobs(),
     () => { taskRecordsStopped = Promise.resolve().then(() => taskRecords.dispose()); return taskRecordsStopped; },
     () => { if (projectsWatcher) { projectsWatcher.close(); projectsWatcher = null; } },

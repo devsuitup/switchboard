@@ -1,3 +1,28 @@
+---
+covers:
+  - "claude-auth.js"
+  - "delete-session-target.js"
+  - "public/utils.js"
+  - "src/main/terminals/stop-process-tree.js"
+  - "public/session-projection-diagnostics.js"
+  - "src/main/projects/last-known-projects.js"
+  - "main.js"
+  - "preload.js"
+  - "public/archived-manager.js"
+  - "public/activity-trace.js"
+  - "src/main/app/main-error-handlers.js"
+  - "src/main/shared/diagnostic-files.js"
+  - "src/main/shared/activity-trace.js"
+  - "src/main/shared/ipc-path-validator.js"
+  - "src/main/shared/resolve-path-on-disk.js"
+  - "src/main/terminals/pre-launch-cmd-guard.js"
+  - "src/main/terminals/pty-ops.js"
+  - "src/main/triggers/trigger-renderer-bridge.js"
+  - "src/main/terminals/windows-job-helper.js"
+  - "src/main/shared/clean-env.js"
+  - "worktree-delete.js"
+---
+
 # Context: ipc-bridge
 
 ## UI notice log (#1196)
@@ -973,11 +998,11 @@ An unknown remote target never falls back to local disk IO.
 | `open-main-log` | No arguments; opens the main-selected, validated application log path and returns `{ok, error?}`. |
 | `open-path` | Resolves a non-empty string path, applies the extension allowlist when `viewer` is set, then `isSensitivePath`, before `shell.openPath`. Returns the OS error string (empty on success), or `undefined` on refusal. |
 | `show-item-in-folder` | Requires a string absolute path, resolves it, checks raw Git segments, native-realpath Git segments, `isSensitivePath`, then regular-file status, in that order, before `shell.showItemInFolder`. Returns `{ok:true}` or `{ok:false, reason}` including IO failures. |
-| `clipboard-write-text` | Main-process clipboard write (Wayland fix, PR #18) |
+| `clipboard-write-text` | Main-process clipboard write (Wayland fix, PR #18); registered by `src/main/app/clipboard-ipc.js`, traced as `clipboard.write-text` |
 | `get-app-version` | From package.json |
 | `whats-new-startup` / `whats-new-dismissed` | The What's new dialog: the `CHANGELOG.md` sections to show on startup (or `null`), and recording the running version as `lastSeenVersion` when it closes. Help → What's new sends `show-whats-new` with the running version's section. See `docs/changelog.md` |
 | `updater-check` / `updater-download` / `updater-install` | electron-updater |
-| `read-clipboard` / `clipboard-has-image` | Main-process clipboard reads (text; whether an image is on it) |
+| `read-clipboard` / `clipboard-has-image` | Main-process clipboard reads (text; whether an image is on it); `src/main/app/clipboard-ipc.js`, traced as `clipboard.read-text` / `clipboard.has-image` |
 | `toggle-full-screen` / `popup-app-menu` | The frameless window's strip and ☰ menu — see window-frame.md |
 | `get-indexing-state` | `{finished}` — whether the first index pass is done; `indexing-finished` pushes the same news. See session-cache.md |
 | `get-last-known-projects` | `{defaultProjects, allProjects, savedAt}` or `null` — the last accepted paired `get-projects` reply persisted by main, for the provisional sidebar at startup. See "Last known projects (#1125)" |
@@ -1995,3 +2020,13 @@ have failed) and the remembered-reply case in
 Schedules reuse `run-schedule-now`, `read-memory`, `save-memory` and
 `schedule-run-exit` unchanged. Slice B adds deletion through the Electron-free
 `src/main/schedules/schedule-delete-file.js` helper; creation remains a later slice.
+
+## Background continuation choices (#1295)
+
+The main-to-renderer `bg-continuation-choice` request has a unique token.
+`bg-continuation-choice-shown` starts the question timer only once mounted;
+`bg-continuation-choice-answer` settles it. Both validate the originating
+window and its main frame. Main sends `bg-continuation-choice-cancel` with the
+token on timeout or abort to remove either the queued or open dialog.
+`send-session-to-background` accepts only `force` from renderer options; batch
+AbortSignal stays a separate internal argument. See bg-agents.md.

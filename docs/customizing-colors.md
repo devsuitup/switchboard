@@ -1,3 +1,11 @@
+---
+covers:
+  - "public/style.css"
+  - "public/terminal-themes.js"
+  - "public/theme.js"
+  - "scripts/apply-theme.ps1"
+---
+
 # Customizing colors
 
 ## App appearance

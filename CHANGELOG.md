@@ -4,6 +4,33 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+## v0.1.0-beta.6 — 2026-12-04
+
+### New
+- When Switchboard stops responding for more than 2 seconds, it now writes what it was doing and how long the freeze lasted to `main-hang.log`, next to `main.log`; with the activity trace on, clipboard copies and pastes also record how long they took. This helps find the cause of freezes. (#1351)
+- A trigger stop can ask for a final check before the session ends: with `"finalCheck":{"notePath":…}` and the new **stopCheckCommand** setting, Switchboard runs that command to confirm the note and the last turn just before stopping, and refuses the stop with `stop check refused`, `failed`, `timed out` or `unavailable` otherwise. Stops without `finalCheck` are unchanged. (#1405)
+- Moving a session to the background now asks whether to stop or keep an older job for the same conversation when Switchboard cannot tell if it is still running; Stop checks again before moving, and Cancel quietly keeps that session in the foreground while the rest of the batch continues. Cancellations from Claude and refusals after a choice still show their reason; Keep also checks for live jobs known only from the Agents list. Cancelled questions close, and waiting for a choice does not shorten the move’s confirmation time. (#1295)
+
+### Changed
+
+- Exit dialogs name what stops or moves to the background, explain how startup restore applies, and put the next step before failure details. (#1023)
+- Attach and resume messages put the outcome and next step first, with session identifiers, paths and failure details below. (#1023)
+- Send to background uses shorter confirmations and refusals, with session details kept out of the first line. (#1023)
+- Notices are easier to read: each one shows its outcome on the first line, colors and an icon tell errors from information, technical details sit behind a collapsed **Details**, a line along the bottom shows when it will go away, and at most three show at once, with older ones behind **+N more**. (#1023)
+- At startup, background jobs that had stopped are removed from your open sessions and counted in one notice that goes away by itself, instead of a lasting error. A job whose worker is gone gets a notice that goes away by itself and still offers **Respawn**. (#1023)
+- Quit and window close no longer ask for confirmation when only idle Claude sessions are open, startup restore is enabled and Switchboard tracks no running background work; unsaved file edits still ask, and Restart to update keeps its background option. (#1023)
+
+### Fixed
+- The project deletion dialog now explains that worktree session metadata grouped under the project is discarded or archived with it, while independently owned worktree history is kept. (#1374)
+- The **Shell** button opens a shell again for a session whose shell you closed while it was still starting and whose session id then changed, as when a fork is re-keyed; it used to stay unable to open one until the window was reloaded. (#1384)
+- Forking a Claude session requests the tab’s allocated id and gives its transcript 10 seconds to appear before considering another file. The fallback also handles copied compacted history beyond 8 MiB, within a bounded search; identical foreign forks remain ambiguous after the grace period. (#1350)
+- Moving a session to the background after choosing **Stop the old job** now waits for evidence that the old job ended. If the worker is still running at the deadline, the session stays in the foreground; if its end cannot be confirmed, Switchboard explains that uncertainty. (#1340)
+- Double-clicking an ended job in Agents now offers **Respawn** when available and **Open transcript** when a transcript exists, instead of silently doing nothing. If an action becomes unavailable before you click, the notice explains why. (#1023)
+- Settings → Activity Reporting's **What is sent** now says that Codex sessions are counted in what ran and that remote sessions, and background jobs neither started by a schedule nor open in a terminal, are not, and names Agent Files, Stats and the Agents view among the views that stop your attention time; it used to name a Memory tab and only Claude sessions. (#1387)
+- Turning ActivityWatch reporting on or off in Settings no longer leaves Switchboard reporting in a state the setting did not save: when the choice cannot be saved, the switch goes back and reporting stays as it was. (#1386)
+- On Windows, a project you deleted no longer reappears in the sidebar when its sessions recorded its folder under a short spelling such as `C:\Users\JEAN-B~1\...`, and adding it back with **Add project** under that spelling shows it again. (#1304)
+- Resuming a named Claude session from a trigger or the sidebar keeps its saved name in Claude Code. (#1099)
+
 ## v0.1.0-beta.5 — 2026-11-28
 
 ### Fixed

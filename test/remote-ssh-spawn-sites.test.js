@@ -42,6 +42,9 @@ const UNRESOLVED_ALLOWED = {
     runScheduleCommand: 'the shell of the schedule\'s shell profile, or on Windows the claude that headlessClaudeLaunch resolves on PATH',
     runClaudeCommand: 'the shell profile running a local claude command (agents, --bg, stop, respawn, rm)',
   },
+  'src/main/triggers/trigger-actions.js': {
+    runStopCheck: 'the stopCheckCommand argv from the global setting, an absolute executable the user configured; not a remote transport',
+  },
   'src/main/shared/run-to-exit.js': {
     runToExit: 'exported wrapper; its callers are covered by the program-name test below',
   },

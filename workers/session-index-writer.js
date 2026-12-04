@@ -5,7 +5,7 @@ const { setTimeout: delay, setImmediate: yieldTurn } = require('node:timers/prom
 const { performance } = require('node:perf_hooks');
 const { openSessionIndexStore } = require('../session-index-store');
 const { createWriterCommands } = require('../session-index-commands');
-const { assertHarnessSettings } = require('../harnesses');
+const { assertHarnessSettings } = require('../src/main/harnesses');
 const { createProjectDeleteProgress, commitTransaction } = require('../src/main/projects/project-delete-progress');
 const { completeProjectDeletion, bindDeletionProducer, assertDeletionProducer } = require('../src/main/projects/project-delete-writer');
 const { folderReadWitness } = require('../src/main/session-index/full-read-state');
@@ -73,7 +73,7 @@ function* targetUnits(name, args) {
     const folder = require('../encode-project-path').encodeProjectPath(args[0]);
     yield* units('deleteCachedFolder', [folder]);
     yield* units('deleteSearchFolder', [folder]);
-    yield () => { commands.cleanupWorktree(args[0]); return ids.length; };
+    yield () => { commands.cleanupWorktree(args[0], args[1]); return ids.length; };
   } else if (['upsertCachedSessions', 'setCachedEntrypoints', 'setCachedCustomTitles'].includes(name)) {
     for (const row of args[0]) yield Object.assign(() => db[name]([row]), { producerCommand: name, producerArgs: [[row]] });
   } else if (name === 'certifyFullReads') {

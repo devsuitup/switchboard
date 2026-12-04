@@ -1,3 +1,14 @@
+---
+covers:
+  - "project-remap.js"
+  - "public/archived-manager.js"
+  - "public/sidebar.js"
+  - "public/worktree-nesting.js"
+  - "search-worker-client.js"
+  - "src/main/projects/project-delete*.js"
+  - "workers/search-query.js"
+---
+
 # Session Browser
 
 The left sidebar lists indexed Claude Code sessions from `~/.claude/projects`

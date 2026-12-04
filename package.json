@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "0.1.0-beta.5",
+  "version": "0.1.0-beta.6",
   "private": true,
   "description": "A desktop app for browsing, searching, and managing CLI coding sessions",
   "author": "Doctly <support@doctly.ai>",
@@ -70,8 +70,9 @@
     "husky": "^9.1.7",
     "js-yaml": "^4.1.0",
     "jsdom": "^29.1.1",
-    "png2icons": "^2.0.1",
-    "mermaid": "12.1.0"
+    "knip": "6.45.1",
+    "mermaid": "12.1.0",
+    "png2icons": "^2.0.1"
   },
   "build": {
     "appId": "ai.doctly.switchboard",
@@ -80,7 +81,6 @@
     "files": [
       "src/**/*",
       "*.js",
-      "harnesses/**",
       "CHANGELOG.md",
       "workers/**/*",
       "public/**/*",

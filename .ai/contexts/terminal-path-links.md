@@ -1,198 +1,179 @@
+---
+verified: 9df983e1 2026-11-29
+covers:
+  - "public/terminal-path-links.js"
+  - "src/main/terminals/terminal-path-target.js"
+---
+
 # Context: terminal-path-links
 
-**Purpose**: a filesystem path or bare filename printed in the terminal — by an
-agent's prose, `git status`, a stack trace, `grep -n`, anything — is a link that
-opens the side panel. Only what the panel has established it can open becomes a
-link.
+**Purpose**: a path or bare filename printed in the terminal — prose, `git
+status`, a stack trace, `grep -n` — is a link that opens the side panel.
 
 ## Key files
 
-| File | Role |
-|---|---|
-| `public/terminal-path-links.js` | The matcher, the per-path cache, and the xterm link provider. Dual-mode: a classic `<script>` in the renderer, `require()`-d by `test/terminal-path-links.test.js`. |
-| `src/main/terminals/terminal-path-target.js` | Main-side openability: the one question the provider asks per candidate. |
-| `main.js` | `resolve-terminal-paths` handler. |
-| `public/terminal-manager.js` | Registers the provider per terminal; routes a click to `openFileInPanel`. |
-| `public/file-panel.js` | `openFileInPanel(sessionId, path, { line })` — hands the path and the line to `openTouchedPath` (`public/touched-files-view.js`). |
-| `public/codemirror-setup.js` | `window.cmRevealLine(view, n)`. |
-| `test/terminal-path-links-wiring.test.js` | What only `terminal-manager.js` decides: the provider is registered, a left click reaches `openFileInPanel` with the session and the line. |
-| `test/terminal-path-target.test.js` | The main-side openability checks and the cwd resolution. |
+- `public/terminal-path-links.js` — matcher, cache, xterm link provider; a
+  classic `<script>` also `require()`-d by its test.
+- `src/main/terminals/terminal-path-target.js` — openability and session cwd,
+  behind the `resolve-terminal-paths` handler in `main.js`.
+- `public/terminal-manager.js` — registers the provider; a left click calls
+  `openFileInPanel(sessionId, path, { line })` (`public/file-panel.js`), which
+  hands both to `openTouchedPath` (`public/touched-files-view.js`); a hover
+  reports the resolved path's `file://` URI, so the context menu classifies it
+  like any file link. It creates the one shared resolver lazily: the file is
+  also `require()`-d bare by tests, without `createTerminalPathResolver` or
+  `window.api`.
 
 ## Three decisions this rests on
 
 ### A candidate is checked, and the check is "may the panel open this"
 
 **Only a path the panel has established it can open becomes a link.** The
-underline is not a claim about what the text looks like; it is the result of
-the open having already been decided, which is why the matcher may be widened
-and the check may not be moved to the click.
+underline is the open already decided, which is why the matcher may be widened
+and the check may not move to the click. Linking on shape and refusing on click
+reads as a simplification and is the defect this is built against: it teaches
+that an underline means nothing.
 
-xterm asks a link provider for the links on **one hovered line**, not on every
-render, so the cost is bounded by what the pointer touches rather than by
-output volume. That budget is spent on one question per candidate, asked of
-the main process: may the panel open this path?
+xterm asks for the hovered line's links, so the cost follows the pointer, not
+output volume. `resolveTerminalPathTarget` answers per candidate, in order:
+empty text, over 4096 characters or with a NUL is refused (`~/…` expands to
+home); `stat` (missing); `isSensitivePath` on the disk-resolved path, the
+file-panel IPCs' guard; directory, then not a regular file; over
+`PANEL_FILE_MAX_BYTES`; a NUL in the first 4 KB, or a file the sniff cannot
+read.
+Any failure, no link. Nothing else filters: shape only decides what to ask, so
+this check is all between scrollback text and an opened file.
 
-`resolve-terminal-paths` answers it with the guard the file-panel IPCs already
-enforce — `isSensitivePath`, on the disk-resolved path — plus regular-file-ness,
-the panel's own size bound, and a NUL-byte sniff of the first 4 KB. A path that
-fails any of those gets no link at all.
+The stat runs **first**: most prose candidates are not files, and it is the
+cheaper refusal (measured about three times cheaper than the denylist).
+Everything that exists still passes `isSensitivePath` before anything else, so
+a linked path survived the same checks; only the reason differs for a path
+both missing and credential-shaped.
 
-Regular-file-ness is load-bearing rather than tidy: a FIFO answers `statSync`
-and then blocks `openSync` and `readFileSync` until a writer appears, which on
-the main process means no IPC served, no PTY pumped and no window response
-until the app is killed. `read-file-for-panel` therefore makes the same check
-on the other side of the click. The two are separate resolutions of the same
-string — the openability answer is cached for 30 s and the user still has to
-click — so the name can become a FIFO in between, and only the check the reader
-makes itself protects the read it is about to do.
-
-Nothing else filters. Shape decides only what is worth asking about: a bare
-word is a candidate, so the check is the whole of what stands between arbitrary
-scrollback text and an opened file. Linking on shape and refusing on click
-reads as a simplification and is the defect this is built against — it teaches
-the reader that an underline means nothing.
-
-The existence check runs **first**, because on a line of prose most candidates
-are not files and a path that is not there is refused whatever the denylist
-says. Everything that does exist still passes `isSensitivePath` before anything
-else is decided, so the set of checks a linked path has survived is unchanged;
-only the refusal reason differs for a path that is both missing and
-credential-shaped. Measured: 45 µs per candidate with the denylist first, 14 µs
-with the stat first.
+Regular-file-ness is load-bearing: a FIFO answers `stat`, then blocks an open
+until a writer appears. The sniff opens only after this check, and through
+`fs.promises.open`; the panel reader opens and reads synchronously
+(`readFileSync`), so a FIFO reaching it freezes the main process — no IPC, no
+PTY pumped, no window response until killed. `read-file-for-panel` therefore
+makes the same check itself: the two are separate resolutions of one string —
+the answer is cached 30 s and the user still has to click — so the name can
+become a FIFO in between, and only the reader's check protects its read.
 
 ### Relative paths resolve main-side, against the session's own cwd
 
-The renderer sends the session id and the matched texts. `resolve-terminal-paths`
-derives the session's real working directory through `resolveGitChangesTarget`
-— the same resolution the Changes panel uses — and resolves against it. The
-renderer never learns where a session lives; it receives an absolute path only
-for a file that has already been accepted, which is what `readFileForPanel`
-needs to open it.
+The renderer sends the session id and the texts; main resolves them against
+the cwd `resolveGitChangesTarget` gives, as the Changes panel does. The answer
+never carries that cwd: `{ ok: true, path }`, the absolute path
+`readFileForPanel` needs, or `{ ok: false, reason }`.
 
-A remote session is refused: its paths name files on the far host, and this
-check stats the local disk. So is a session whose working directory cannot be
-resolved at all — an unresolved cwd is not "no cwd", which would still admit
-absolute paths and `~/…` against the local disk and the local home. A panel
-shell resolves through the session that owns it, the same way its spawn does.
+A remote session is refused for every text: its paths name far-host files and
+this stats the local disk. So is a session whose cwd cannot be resolved — that
+is not "no cwd", which would still admit absolute and `~/…` paths on the local
+disk. A panel shell resolves through its owner (`resolvePanelTerminalCwd`), as
+its spawn does.
 
 ### `path:line` and `path:line:col` carry the line into the panel
 
-Compiler output, `grep -n` and stack traces all print it. `openFileInPanel`
-takes `{ line }` and passes it to the Touched editor (`tab.pendingLine`,
-applied by `consumeChangesPendingLine` once the editor exists). Unified,
-side-by-side and plain all show the working-tree document, so the line number
-means the same thing in each. A markdown file opens in source at the line,
-whatever the formatted preference, and the preference is not written. A link
-with a line to the file already in the editor reveals the line without reading
-it again.
+Once the file opens, a positive-integer line is its `tab.pendingLine`, applied
+by `consumeChangesPendingLine` when the editor exists; the column is dropped.
+Unified, side-by-side and plain all show the working-tree document, so the line
+means the same in each: `window.cmRevealLine` (`public/codemirror-setup.js`)
+takes a view or a merge view, whose editable side is `.b`, and clamps past the
+end. `ViewerPanel.revealLine(n)` does the same once the bundle loads, unless
+`open()` (any file, the same one too) or `destroy()` ran meanwhile.
 
-The editor read is stricter than this check (it also applies the Touched path
-rules and refuses a path git will not open), so a few underlined paths are
-refused on click; the refusal shows above the Touched list.
+A markdown file opens in source at the line, whatever the formatted
+preference, which is not written. A link with a line to the file already in the
+editor reveals it without reading again. The editor read is stricter (Touched
+path rules, a path git will not open), so a few underlined paths are refused on
+click; the refusal shows above the Touched list.
 
 ## What becomes a candidate
 
 **Existence and openability are the filter, not a guess about what the writer
-meant.** A token with no separator is a candidate too: if a file of that exact
-name is really in the session's working directory and the panel would open it,
-it becomes a link. `README.md` in prose is clickable when that file is there.
-
-Extensionless names are included — `Makefile`, `Dockerfile`, `LICENSE` are real
-files people name in prose, and a list of "filename-shaped" extensions would be
-exactly the guess about intent this rule refuses. The cost is main-side only and
-is stated under "The cache".
-
-The consequence is accepted rather than worked around: a sentence using an
-ordinary word that happens to name a file in the cwd — "we should **plan** the
-work", with a file called `plan` next to it — links that word.
+meant.** A token with no separator is a candidate: `README.md` in prose links
+when that file is in the cwd. Extensionless names too (`Makefile`, `LICENSE`):
+a list of filename-shaped extensions would be exactly that guess. Most prose
+candidates have no dot; admitting them costs main-side about 40 µs per dense
+hovered line, once per text while it is memoised — what including them rests
+on. Accepted consequence: "we should **plan** the work" links `plan` next to a
+file of that name.
 
 Two passes over the hovered logical line:
 
 1. **Bare** — `(?:[A-Za-z]:)?(?:SEG(?:[/\]SEG)*|(?:[/\]SEG)+)(?::\d+(?::\d+)?)?`,
-   with a lookbehind that refuses a start inside a longer token. A candidate
-   followed by `://` is dropped, and every interior position of a URL follows a
-   path character, a `:` or a `/`, so `http`/`https` stays with `WebLinksAddon`
-   and `file://` with the existing `linkHandler`.
-2. **Quoted** — the inner text of a `` ` ``, `"` or `'` span, only when it
-   contains a space. A quote is the only delimiter that makes a space inside a
-   name unambiguous. Unquoted, `my file.txt` matches `my`, which then fails
-   openability and produces no link — half a name is not linked.
+   with a lookbehind refusing a start after a path character, `:`, `/` or `\`.
+   A candidate followed by `://` is dropped, and a URL's path parts follow `/`,
+   so the URL is left to `WebLinksAddon` (`http`/`https`) and the `linkHandler`
+   (`file://`). Not all of it: after a character outside that set, such as `?`
+   or `&`, a candidate starts — `https://example.test/?README.md` yields
+   `README.md`, which links if that file is openable.
+2. **Quoted** — the inner text of a `` ` ``, `"` or `'` span on one line, only
+   when it contains a space and has no surrounding whitespace: a quote is the
+   only delimiter that makes a space in a name unambiguous. Unquoted, `my file.txt`
+   gives two separate candidates, `my` and `file.txt`, and each links if a file
+   of that name is openable.
 
-No component may exceed 255 characters, which is what a filename component can
-be, not a judgement about shape. Trailing prose punctuation
-(`.,;:!?)]}>'"` `` ` ``) is stripped before the `:line:col` suffix is parsed, so
-`see /etc/hosts.` links `/etc/hosts`.
+No component over 255 characters, what a filename component can be. Trailing
+`.,;:!?)]}>'"` `` ` `` is stripped before `:line:col` is parsed: `see
+/etc/hosts.` links `/etc/hosts`. At most 64 candidates per line.
 
-The two passes can produce overlapping candidates (a quoted span and the bare
-match inside it). Openability decides between them: overlaps are resolved
-**after** the answers come back, and the wider one wins only once it has been
-accepted. A quoted span that is really prose — the text between two
-apostrophes — is refused and leaves the bare link inside it standing.
-
-At most 64 candidates per line.
+Overlaps (a quoted span and the bare match inside it) are resolved **after**
+the answers: the wider wins only once accepted, so prose between two
+apostrophes is refused and leaves the bare link inside standing.
 
 ## The cache
 
-A line's unknown candidates go out in **one** call, and `createTerminalPathResolver`
-memoises the answers per `sessionId` + text, refusals included. The in-flight
-promise is what is stored, so a second hover of the same line while the first is
-still out adds nothing. Entries live 30 s and the map is capped at 4096;
-`forget(sessionId)` runs when a terminal is destroyed.
+A line's unknown candidates go out in **one** call, however many words it has.
+`createTerminalPathResolver` memoises answers per `sessionId` + text, refusals
+included, and stores the in-flight promise: a second hover while the first is
+out adds nothing while the entry lasts. An entry lives 30 s from its insertion,
+pending or not, and the map holds 4096; an expired or evicted entry is asked
+again on the next hover. A call that rejects or returns no array is a refusal
+(`unresolved`), memoised too. `forget(sessionId)` runs when a terminal is
+destroyed.
 
 ### The memo evicts least-recently-used
 
-A `Map` sheds its oldest insertion, so a hit re-inserts its entry before
-returning it. Without that, eviction is insertion order: the moment a sweep's
-distinct-candidate count passes 4096 the reuse rate falls to zero in one step
-rather than degrading, and a log with near-unique tokens per row pays the full
-price on every pass. The prose sweep below carries 3225 distinct candidates —
-79 % of the cap — so the cliff is within reach of ordinary input, and re-insertion
-is what keeps the cap from being load-bearing.
-
-Measured, against real prose (this repository's own context docs, 200 columns
-wide):
-
-| | calls | paths carried | wall |
-|---|---|---|---|
-| one 13-word sentence, first hover | 1 | 13 | — |
-| the same sentence, hovered again | 0 | 0 | — |
-| 1000-line sweep, first pass | 883 | 3225 | 135 ms (0.135 ms/line) |
-| 1000-line sweep, second pass | 0 | 0 | 32 ms (0.032 ms/line) |
-
-Without the batch those 3225 paths would be 3225 calls. The batch is what keeps
-the call count at one per line no matter how many words the line has, and the
-memo is what takes the second pass to zero.
-
-Of those 3225 distinct candidates, 211 contain a dot and 3014 do not. Admitting
-the extensionless ones therefore costs 40 µs per hovered line of dense prose,
-once, and nothing thereafter — which is what the decision to include them rests
-on.
+A `Map` sheds its oldest insertion, so a hit re-inserts its entry. Without
+that, once a sweep's distinct candidates pass 4096 reuse falls to zero in one
+step, and a log of near-unique tokens pays full price every pass. A 1000-line
+prose sweep already carries about 3200 distinct candidates, near 80 % of the
+cap: the cliff is within reach of ordinary input, and re-insertion keeps the
+cap from being load-bearing.
 
 ## Bounds
 
 - **The link provider must not touch the write path.** It runs on a pointer
-  event, never on a write: `handleTerminalData` and the flush path have no call
-  into it, which is what makes terminal throughput unchanged by construction.
-- The reachable line of a hovered row walks at most 24 wrapped buffer rows.
-- `resolve-terminal-paths` reads bytes but returns none: its answer is a
-  yes/no plus the resolved path, and it accepts at most 64 paths per call.
-- The handler is async: `resolveTerminalPaths` runs the checks through
-  `fs.promises` with at most 8 in flight, answers in the order asked, and never
-  holds the main process for a batch. The guards and their order are those of
-  `resolveTerminalPathTarget`, unchanged; `isSensitivePathAsync` is the same
-  denylist on the same disk-resolved path, walked by the same JS `fs.realpath`
-  as the sync guard (not `fs.promises.realpath`, the native call, which
-  disagrees with it on some paths); the concurrency is clamped to at least 1. The cost of a path is one `stat` of
-  latency, which on a network cwd (sshfs, NFS) is 5-50 ms, so a 64-path batch
-  takes roughly 8 round-trips instead of freezing the process for 64. No cwd is
-  treated as slow or skipped: there is no reliable local test for it.
+  event: `handleTerminalData` and the flush path never call it, which keeps
+  terminal throughput unchanged by construction.
+- The logical line is read from its first row for at most 24 rows; text past
+  the 24th is not read.
+- `resolve-terminal-paths` reads bytes but returns none, at most 64 paths a call.
+- `resolveTerminalPaths` runs `resolveTerminalPathTarget` per path, async
+  through `fs.promises`, in the order asked; it never holds the main process.
+  Its concurrency is clamped to at least 1, not capped; this IPC call passes
+  none, so it takes the default of eight in flight per batch. On a network cwd
+  (sshfs, NFS) a `stat` is 5-50 ms, so 64 paths cost about 8 round-trips, not a
+  frozen process. No cwd is treated as slow or skipped: there is no reliable
+  local test for it.
+- `isSensitivePathAsync` walks the JS and the native realpath, as the sync guard
+  does (`.ai/contexts/ipc-bridge.md`, "Sensitive-path candidates"), because they
+  disagree on some paths; `fs.promises.realpath` is the native one alone.
 
 ## What this does not change
 
-`http`/`https` links, the `file://` route into `openFileInPanel`, and the CLI's
-own `Read(…)` / `Edit(…)` tool headers all behave exactly as before.
+`http`/`https` and the `file://` route into `openFileInPanel` keep their own
+handlers. A path inside the CLI's `Read(…)` / `Edit(…)` header is a candidate
+like any other. An OSC 8 hyperlink from a tool call never reaches the terminal
+(its stdout is a file under the session's `tasks/`, where `/dev/tty` cannot be
+opened), which is why the path in the prose has to be the link.
 
-An OSC 8 hyperlink emitted from a tool call still never reaches the terminal:
-a tool call's stdout is a file under the session's `tasks/` directory, and
-`/dev/tty` cannot be opened from there. Nothing here can change that — which is
-why the path in the prose has to be the link.
+## Tests
+
+`test/terminal-path-links.test.js` (matcher, link matrix, cache),
+`test/terminal-path-links-wiring.test.js` (registration, left click, `forget`),
+`test/terminal-path-target.test.js` (checks, order, cwd, batch),
+`test/read-file-for-panel-bounds.test.js` (the reader's regular-file check),
+`test/dom-file-panel-goto-line.test.js` and `test/dom-file-panel-touched.test.js`
+(the line in the panel).

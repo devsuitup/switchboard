@@ -1,3 +1,11 @@
+---
+covers:
+  - ".github/workflows/build.yml"
+  - ".github/workflows/pr-title.yml"
+  - ".github/workflows/release-provenance.yml"
+  - "scripts/check-release-provenance.js"
+---
+
 # Branches
 
 How branches are named, protected and merged in `devsuitup/switchboard`, and

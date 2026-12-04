@@ -1,108 +1,113 @@
+---
+verified: 65989837 2026-11-29
+covers:
+  - "src/main/app/linux-startup.js"
+  - "src/main/app/relaunch.js"
+  - "src/main/shared/clean-env.js"
+---
+
 # Linux update relaunch (#590)
 
 **Purpose**: after a Linux update installs, start the new version through the
-user's service manager instead of a child of the old process, and fall back to a
-visible manual-restart notice when that cannot be done.
+user's service manager, not as a child of the old process (which would inherit
+its NoNewPrivs), and fall back to a visible manual-restart notice when that
+fails. Code: `src/main/app/relaunch.js` (the helper), `src/main/app/linux-startup.js`
+(`acquireInstanceLock`, `readNoNewPrivs`), `main.js` (updater wiring, notice).
 
-| File | Role |
-|---|---|
-| `src/main/app/relaunch.js` | The exported async `relaunch({ execPath, log, notify, quit, … })`: environment, `systemd-run` argv, timeouts, fallback. |
-| `src/main/app/linux-startup.js` | `acquireInstanceLock` (the marked relaunch's lock retry) and `readNoNewPrivs` (the startup diagnostic). |
-| `main.js` | `autoRunAppAfterInstall = false` on Linux, `appimage-filename-updated`, the explicit `install(false, false)` then `relaunch`, the `relaunch-required` notice. |
-| `test/relaunch.test.js` | The helper, the lock retry, the NoNewPrivs diagnostic and the installed electron-updater branches. |
+## The helper
 
-`src/main/app/relaunch.js` exports one async function for callers, including the future async
-installer in #475. Call it after successful installation, passing `quit` and an
-async `notify(message)` that resolves after the user has seen and acknowledged
-the manual restart notice. It submits a transient **user service** with
-`systemd-run --user --unit=switchboard-relaunch-<timestamp>-<pid> --collect`.
-There is no `--scope`: the user manager starts the service, so it does not inherit
-the calling Electron process's NoNewPrivs flag. The manager itself must be
-unrestricted; this cannot repair a restricted user manager. The service inherits
-the manager's environment, with the caller's entire cleaned environment forwarded
-explicitly, including HOME, CLAUDE_CONFIG_DIR, SWITCHBOARD_TRIGGERS_DIR, PATH,
-SSH_AUTH_SOCK, locale and XDG settings. It reuses `src/main/shared/clean-env.js` (`cleanEnv` with `locale: false`) to exclude Claude
-session identities, Electron internals, Node injection options and the existing
-child-process exclusions. Additionally, CHROME_CRASHPAD_PIPE_NAME and CHROME_RESTART
-belong to the old Chromium process; INVOCATION_ID, JOURNAL_STREAM, SYSTEMD_EXEC_PID,
-NOTIFY_SOCKET and WATCHDOG_PID/USEC identify its old service; SWITCHBOARD_RELAUNCH
-is reserved for relaunch state. None are forwarded. The caller's object is not mutated.
-`ELECTRON_OZONE_PLATFORM_HINT` is the one Electron variable kept: it configures the app
-itself, not a child. Names systemd rejects (anything outside `[A-Za-z_][A-Za-z0-9_]*`,
-such as bash's exported `BASH_FUNC_x%%`) are skipped and logged, since one of them
-would make systemd-run fail and send every update to the manual fallback.
-Only names appear in `--setenv=NAME`; values are supplied in systemd-run's own
-environment, keeping credentials out of its command line. This name-only syntax
-was added in systemd 250: compare the [v249 parser](https://github.com/systemd/systemd/blob/v249/src/run/run.c)
-with the [v250 parser](https://github.com/systemd/systemd/blob/v250/src/run/run.c)
-and the [v250 manual](https://github.com/systemd/systemd/blob/v250/man/systemd-run.xml).
-Older systemd versions use the visible manual-restart fallback; no value-bearing
-argv or temporary environment file is used. Argv is passed without a shell;
-literal dollars are doubled to suppress systemd's own environment expansion.
-`--service-type=exec` makes target exec failures use the visible fallback as well.
-`--property=KillMode=process` preserves independently surviving daemon jobs, tmux
-servers and detached applications when the main process exits. With this mode,
-systemd targets only the main process for both termination and final killing;
-SendSIGKILL=no would unnecessarily disable escalation for a stuck main process.
-This deliberately accepts the child lifecycle tradeoff described in the
-[systemd.kill manual](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
-Service submission has a five-second timeout. On ETIMEDOUT, a bounded two-second
-`systemctl --user is-active --quiet <same-unit>` check avoids showing the fallback
-if the service is already active. An inactive, missing or unqueryable unit keeps
-the fallback. There is a residual race if an activating unit becomes active after
-the check; fully cancelling/reconciling a queued job would broaden this helper's
-contract. Inspect the unit journal before starting another copy in that case.
-A missing executable, other spawn error, signal or nonzero exit also uses the
-quit-only fallback. Main sends the
-existing `updater-event` channel; the renderer shows an error-kind app notice,
-which has no expiry or dismiss button, with a sole Close Switchboard action
-(`dismissible: false`, `dismissOnAction: false`). Main waits for that action
-from its own renderer or for the window to close before quitting. No native
-dialog is used. Acceptance by systemd is not proof of a successful app startup;
-inspect the unit's journal if the new app does not appear. These service and
-argument semantics follow the [systemd-run manual](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html).
+`relaunch({ execPath, log, notify, quit, … })` is for any caller (the async
+installer of #475 included), after a successful install; `notify(message)`
+resolves once the user acknowledged the notice. It runs, without a shell,
+`systemd-run --user --unit=switchboard-relaunch-<timestamp>-<pid> --collect
+--service-type=exec --property=KillMode=process --working-directory=<cwd>
+--setenv=NAME… -- <execPath> <argv> --switchboard-relaunch`.
 
-In electron-updater 6.8.9, `BaseUpdater.quitAndInstall(false, false)` ignores the
-second argument and substitutes `autoRunAppAfterInstall`. `DebUpdater.doInstall`
-runs its package manager synchronously, then calls its Electron adapter's
-`app.relaunch()` when isForceRunAfter is true. There is no public post-install
-success event. Linux's explicit install therefore calls the installed updater's
-`install(false, false)` method and checks its boolean result, then awaits the
-helper. This is a deliberately narrow dependency on BaseUpdater's internal API;
-package.json pins 6.8.9 exactly (the lock already resolves that version). Tests
-execute both the installed BaseUpdater and DebUpdater force-run branch, stubbing
-the package-manager boundary and proving false does not call app.relaunch.
-A false result
-resets its quitAndInstallCalled latch like BaseUpdater.quitAndInstall does.
-The helper's quit callback sets updateInstalling and enters the existing shared
-shutdown drain. Throws and updater error events reset the failure state.
+- **A service, never `--scope`**: the user manager starts it, so it does not
+  inherit NoNewPrivs. A restricted user manager cannot be repaired from here.
+- **Environment**: on top of the manager's, the caller's whole environment, so
+  HOME, CLAUDE_CONFIG_DIR, SWITCHBOARD_TRIGGERS_DIR, PATH, SSH_AUTH_SOCK, locale
+  and XDG settings follow it, through `cleanEnv(env, { locale: false })`
+  (session identities, `ELECTRON_*`, `NODE_OPTIONS`, the other child
+  exclusions), plus `ELECTRON_OZONE_PLATFORM_HINT`, kept because it configures
+  the app itself. Never forwarded: `CHROME_CRASHPAD_PIPE_NAME`, `CHROME_RESTART`
+  (old Chromium), `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`,
+  `NOTIFY_SOCKET`, `WATCHDOG_PID`, `WATCHDOG_USEC` (old service), `SWITCHBOARD_RELAUNCH`
+  (reserved). The caller's object is not mutated.
+- Names outside `[A-Za-z_][A-Za-z0-9_]*` (`BASH_FUNC_x%%`) are skipped and
+  logged: one would fail systemd-run and send every update to the fallback.
+- **Environment values never in argv**, keeping credentials off the command
+  line: `--setenv=NAME` only, values in systemd-run's own environment. This
+  needs systemd 250 ([v249](https://github.com/systemd/systemd/blob/v249/src/run/run.c)
+  vs [v250](https://github.com/systemd/systemd/blob/v250/src/run/run.c) parser,
+  [v250 manual](https://github.com/systemd/systemd/blob/v250/man/systemd-run.xml));
+  older systemd takes the fallback, never a value-bearing argv or env file.
+- Dollars in the forwarded arguments are doubled against systemd's expansion;
+  an inherited `--switchboard-relaunch` is stripped before the marker is added.
+- `--service-type=exec` sends an exec failure of the target to the fallback.
+- `KillMode=process` keeps daemon jobs, tmux servers and detached apps alive
+  when the main process exits: systemd terminates and finally kills only the
+  main process, still escalating for a stuck one (`SendSIGKILL=no` would not). The child lifecycle tradeoff is
+  deliberate ([systemd.kill](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)).
+- Submission times out at 5 s. On `ETIMEDOUT`, a 2 s `systemctl --user
+  is-active --quiet <same unit>` skips the fallback if the unit is active;
+  inactive, missing or unqueryable keeps it.
+  Residual race: a unit active only after the check; reconciling the queued
+  job would broaden the contract, so inspect its journal before starting a copy.
+- **Fallback**: a spawn error (missing executable included; thrown or returned,
+  bar that active unit), a signal or a nonzero exit awaits `notify`, then quits
+  without relaunching.
+  Systemd's acceptance does not prove the app started: read the unit's journal.
+  See the [systemd-run manual](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html).
 
-A native macOS install that arrives after the 30-second release bound can show
-the ordinary close wording rather than Restart wording; cancelling that close
-clears the install bypass so later Cmd+Q checks edits and sessions again.
-autoRunAppAfterInstall is also disabled on Linux. Other platforms retain the
-original zero-argument quitAndInstall call.
+**The notice**: `relaunch-required` on `updater-event` becomes the error-kind
+app notice `updater-relaunch` — no expiry, no dismiss button, a sole **Close
+Switchboard** action (`dismissible: false`, `dismissOnAction: false`). Main
+waits for that action from its own renderer or for the window to close; with no
+live window it logs the message and goes on. No native dialog.
 
-Install-on-quit retains the autoUpdate setting: BaseUpdater.addQuitHandler uses
-`install(true, false)` already. It installs without restarting, as before. No
-extra relaunch is added when a user deliberately quits. AppImage's renamed
-destination is remembered through appimage-filename-updated; relaunch executes
-that AppImage instead of the old mounted executable. AppImage installation
-still runs its own exit-after-install integration subprocess, without starting
-an interactive instance. Pacman and RPM use the same no-force-run contract.
+## electron-updater wiring
 
-The new process carries `--switchboard-relaunch`. Only on Linux with that marker
-does single-instance-lock acquisition (`acquireInstanceLock`) retry every 200 ms
-for at most ten seconds.
-The old instance finishes its normal bounded shutdown while the replacement
-waits. Ordinary second launches still quit and focus the existing window.
-Once updateInstalling is set, the old instance ignores second-instance events
-instead of repeatedly restoring and focusing its window. Exhausting a marked
-launch's retry bound logs a warning through the main logger before quitting.
-The startup diagnostic (`readNoNewPrivs`) reads /proc/self/status on Linux and logs NoNewPrivs as
-0, 1 or unknown. Only 1 produces an error-kind app notice, sent on did-finish-load
-and again on renderer reload. NoNewPrivs cannot be cleared in the current process.
+electron-updater is pinned to exactly 6.8.9 in `package.json` (the lock
+resolves it), because Linux
+relies on BaseUpdater's internal `install`:
 
-Qualification here uses injected process, spawn, clock and procfs boundaries on
-Windows. It does not prove the NoNewPrivs value of a real Linux service or its
-desktop environment. Run the before/after commands in the #590 report on Linux.
+- `quitAndInstall(false, false)` ignores its second argument and uses
+  `autoRunAppAfterInstall`; and `DebUpdater.doInstall` runs its package manager
+  synchronously, then `app.relaunch()` when `isForceRunAfter` (Pacman and RPM
+  likewise). There is no public post-install success event.
+- So Linux sets `autoRunAppAfterInstall = false`, calls `install(false, false)`,
+  checks the boolean, then awaits the helper. False runs `resetUpdateAttempt`,
+  which resets `quitAndInstallCalled` as `quitAndInstall` does; throws and
+  updater `error` events reset the failure state too. The helper's `quit` sets
+  `updateInstalling` and enters the shared shutdown drain.
+- Other platforms keep the zero-argument `quitAndInstall()`. A native macOS
+  install arriving after the 30-second release bound can show the ordinary
+  close wording instead of Restart; cancelling that close clears the install
+  bypass, so a later Cmd+Q checks edits and sessions again.
+- Install-on-quit follows the autoUpdate setting: `addQuitHandler` calls
+  `install(true, false)`, so no restart and no relaunch on a deliberate quit.
+- AppImage: the helper executes the renamed file from
+  `appimage-filename-updated`, not the old mounted executable; the install
+  still runs its exit-after-install integration subprocess, with no
+  interactive instance.
+
+## The new instance
+
+- Only on Linux with `--switchboard-relaunch` does `acquireInstanceLock` retry,
+  every 200 ms for at most 10 s, while the old instance finishes its bounded
+  shutdown; exhaustion logs a warning through the main logger, then quits.
+  Ordinary second launches still quit and focus the existing window.
+- Once `updateInstalling` is set, the old instance ignores `second-instance`
+  instead of restoring and focusing its window again and again.
+- `readNoNewPrivs` logs NoNewPrivs from `/proc/self/status` on Linux as 0, 1 or
+  unknown. Only 1 produces an error-kind notice, sent on `did-finish-load` and
+  again on renderer reload: the flag cannot be cleared in a running process.
+
+## Tests
+
+`test/relaunch.test.js` injects process, spawn, clock and procfs, and executes
+the installed BaseUpdater and DebUpdater with the package manager stubbed,
+proving false does not call `app.relaunch`. It runs on Windows and proves
+neither a real Linux service's NoNewPrivs nor its desktop: run the #590
+report's before/after commands on Linux.

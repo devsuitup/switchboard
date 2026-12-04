@@ -322,4 +322,4 @@ function resolveGitChangesTarget(sessionId, deps, opts) {
   return { ok: false, error: 'could not resolve a working directory for this session' };
 }
 
-module.exports = { resolveGitChangesTarget, isValidChangesSessionId, parseSubagentId, listSubagentWorktrees, collectSubagentChanges, checkSubagentRepo };
+module.exports = { resolveGitChangesTarget, isValidChangesSessionId, listSubagentWorktrees, collectSubagentChanges, checkSubagentRepo };

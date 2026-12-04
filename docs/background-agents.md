@@ -1,3 +1,11 @@
+---
+covers:
+  - "public/agents-view.js"
+  - "sidebar-bg-sessions.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/bg-agents/*.js"
+---
+
 # Background agents
 
 ![The Agents view grouped by state](../build/screenshot-agents.png)
@@ -13,7 +21,8 @@ After a restart or reboot, startup restore reopens only background jobs whose
 attach tabs were saved, including tabs opened from the Agents view: a live
 worker is attached, a dead working, done, running or failed job is respawned as
 the same job and then attached, and a dead blocked or stopped job is never
-restarted automatically (its notice offers **Respawn**). The restore modes,
+restarted automatically: a blocked job's notice offers **Respawn**, and a
+stopped job is removed from your open sessions and counted in one notice. The restore modes,
 notices, retries and recovery actions are described in
 [Session Restore — Background sessions](session-restore.md#background-sessions).
 
@@ -203,7 +212,7 @@ Plain terminals, Codex, remote sessions, sandboxed sessions and sessions
 started through a pre-launch command cannot use this action. An unreadable
 state also refuses the move. A running shell command, including a background
 Bash, does not: `/bg` is submitted as if you had typed it.
-While Claude is working, **Send to background now?** offers **Send now**:
+While Claude is working, Switchboard asks first (**Sending now stops the running command.**) and offers **Send now**:
 `/bg` interrupts the running tool and finishes the turn in the background.
 Switchboard also asks when subagents are running, since Claude may stop them.
 If Claude asks **Background** or **Stay** in the terminal, answer there.
@@ -211,6 +220,28 @@ If Claude asks **Background** or **Stay** in the terminal, answer there.
 If a live continuation already runs in the background, the move is refused
 with a pointer to the sidebar, leaving this tab untouched. The button does
 not exit and respawn an old job.
+
+If an older background job belongs to the same conversation and Switchboard
+cannot tell whether it is running, a question names the session and
+old job. **Stop the old job** requests its stop, then checks again before moving
+the session; if stopping fails or another job remains unresolved, the session
+stays in the foreground and the reason is shown. A completed job may still have
+a running worker; Switchboard waits for evidence that it ended. If that cannot
+be confirmed, the message says so rather than claiming the worker is still
+running. Partial failures list the
+stops already acknowledged. If a fresh check proves the old job dead, it needs
+no stop; if it proves a live owner, the move is refused. **Keep it
+and continue** leaves the old job alone and moves the session anyway, which
+may create another job and split message delivery. **Cancel** keeps this
+session in the foreground while the other sessions in a move batch continue.
+This question also applies when moving sessions before an update or exit.
+A newly discovered old job requires another choice before continuing.
+Each question allows two minutes once displayed; waiting in the dialog queue
+does not use that time. Cancelling the batch closes its open or queued questions.
+After the choice and any stops, Claude gets its full two minutes to confirm
+the move. Your Cancel does not show a failure notice; a cancellation from Claude
+or a refusal after your choice still explains why the session could not move.
+Without a renderer able to answer, the affected session is not moved.
 
 An unconfirmed move displays a notice with what to check. If the terminal
 has exited, open the conversation from the sidebar to check where it runs.
@@ -221,24 +252,49 @@ same continuation and metadata persistence as the toolbar action.
 ### Closing Switchboard
 
 Quit (Exit on Windows), Restart to update and window close offer **Move to
-background** for eligible sessions, alongside Stop and Cancel. The dialog
-names what moves and what stops, including plain terminals and panel shells.
+background and quit/exit/update/close** for eligible sessions, alongside Stop
+and Cancel. If other sessions or shells will stop, the button reads **Move to
+background, stop the rest and quit/exit/update/close**. The question names what
+will stop, such as **Stop 2 sessions and exit?** or **Stop 1 session and restart
+to update?**. The body lists **Move to background** and **Stops after moving**,
+with counts and session names. Everything else stops after the moves, including
+plain terminals and panel shells.
+**Stop and exit** ends all listed local processes, idle or working, and their
+running commands. Conversations remain available to resume. **Cancel** keeps
+Switchboard open.
+Quit/Exit and window close skip this dialog when only idle, resumable Claude
+sessions remain, with no running subagent or other work at risk. Those sessions
+are saved for normal restore, without moving them to the background. Unsaved
+file edits still ask separately. Restart to update keeps the dialog and its
+Move to background and update action even for idle sessions.
 A working session waits up to ten minutes for its turn to end; Cancel remains
 available. A session with only a shell command running moves without waiting.
 A session that needs an answer during that wait fails immediately. The progress notice also points to a terminal
 when Claude asks you to confirm Background or Stay after a move starts.
 
-On success, Switchboard saves the moved sessions and attaches them at the
-next start. If any move or the save fails, Switchboard stays open, stops
-nothing, names the failure and reattaches the confirmed moves. An attach
+Progress starts with **Moving sessions to the background.**, then a prompt
+to check the sessions below and the confirmation count. On success, Switchboard saves the moved
+sessions for the next start, following the startup restore setting. If any
+move or the save fails, **Switchboard stayed open.** gives the next step and
+keeps session names visible, with failure reasons under **Details**.
+Switchboard stops nothing and reattaches the confirmed moves. An attach
 failure leaves the job running and offers retry from the sidebar.
 
 ## Attaching
 
 Double-click a row you can attach to (a hosted working/blocked or hosted done session,
 with the daemon answering) to attach, the same as the **Attach** button in the
-detail pane. A double click on a finished or external session, on a group
-header or on a button does nothing extra.
+detail pane. Double-clicking an ended job (stopped, failed, or done without a
+live worker) shows “This job has ended.” with the available actions.
+**Respawn** is offered only when the existing Respawn control is available and
+no action is in progress. **Open transcript** is offered only when a transcript
+exists and uses the same read-only view as **Transcript**. If neither action is
+available, the notice says “This job has ended. Its transcript is not available
+yet.” without an action. Actions check availability again when clicked and show
+a short reason if they cannot proceed.
+A single click still only selects the row. A double click on an **Unknown** row
+(an unhosted working/blocked/running job), an external session, a group header
+or a button does nothing extra.
 
 An attach tab is an ordinary terminal tab running `claude attach`. Its row shows
 the green dot until Switchboard sees a turn end in that tab, then the orange

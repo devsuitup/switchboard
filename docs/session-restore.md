@@ -1,3 +1,10 @@
+---
+covers:
+  - "public/app.js"
+  - "public/restore-plan.js"
+  - "public/resume-guard.js"
+---
+
 # Session Restore
 
 Switchboard can reopen, at launch, the sessions that were open when it last
@@ -18,7 +25,9 @@ start any session.
 | **Restore on click** | Nothing is started; the sessions are marked in the sidebar, and each is resumed when you click it — see [Restore on click](#restore-on-click) |
 | **Restore automatically** | The sessions are reopened without asking |
 
-The setting is read at launch; a change applies from the next start.
+The setting is read at launch for restoration. Quit/Exit and window close also
+read its current value: changing it to **Don't restore** keeps the exit question
+even when restoration was enabled at startup.
 
 ## What is saved
 
@@ -40,7 +49,9 @@ restore** starts nothing, including for the remembered active background tab.
 A live worker is attached. A working, done, running or failed job proven dead is respawned as the same job,
 with the same conversation and name, then attached, unless a live continuation holds it. Background restore never
 opens an interactive `--resume` tab or sends `/bg`. A stopped job is not
-respawned automatically, and neither is a dead blocked job: its notice offers **Respawn**, which checks
+respawned automatically: at startup it is removed from your open sessions, and one notice says how many
+ended jobs were removed, with their names under **Details**. Its conversation stays in the sidebar. A dead
+blocked job is not respawned either: a notice that goes away by itself offers **Respawn**, which checks
 worker liveness and continuations again before restarting it; a deleted, unowned continuation does not prevent
 recovery.
 
@@ -51,8 +62,8 @@ ids instead of choosing one. After respawn, Switchboard waits up to 15 seconds
 for the job's live background descriptor. If none appears, **Respawned, not
 attached** offers **Attach**, which retries attachment without respawning again.
 An attachment error displays the backend message and leaves the worker running.
-If the job record no longer exists, its background entry is released with a
-notice; a later sidebar click follows the normal resume checks, including
+If the job record no longer exists, its background entry is released and
+counted in the same ended-jobs notice; a later sidebar click follows the normal resume checks, including
 protection for a conversation running elsewhere. Background preparations run
 two at a time, keep their saved slots while pending, and do not delay interactive
 tabs or working-set saves.
@@ -66,7 +77,8 @@ one opens behind it without taking the focus. The tab order still follows the
 saved order once every tab is open.
 
 Temporary background attachment failures are retried at startup and collected
-in one dismissible notice with recovery actions. Only the first attempt may
+in one notice with recovery actions; it stays until dismissed when one of them
+failed, and goes away by itself when every job only lost its worker. Only the first attempt may
 respawn a job; every retry only attaches, so a job is never restarted twice.
 While the job's state file says it is still starting, Switchboard keeps
 retrying the attachment about once a second for up to 30 seconds from the first
@@ -125,16 +137,30 @@ mode starts nothing by itself and the entry has no row to click.
 
 ## Closing the app
 
+The exit question names what will stop, such as **Stop 2 sessions and exit?**
+or **Stop 1 session and close Switchboard?**.
+Choose **Stop and exit** to end all listed local processes, whether idle or
+working, including commands running in them. Conversations are kept for resume.
+**Cancel** keeps Switchboard open. The labels follow the action you requested:
+exit, quit, close or update.
+
 Quit, Restart to update and window close can move eligible conversations to
-the background before stopping the remaining local work. Switchboard waits
+the background before stopping the remaining local work. The dialog lists
+eligible sessions under **Move to background** and the rest under **Stops after
+moving**, including plain terminals and panel shells. The button reads **Move
+to background and exit**, or **Move to background, stop the rest and exit**
+when other local work will stop.
+Switchboard waits
 up to ten minutes for a working conversation to finish its turn, with Cancel
-available throughout. Confirmed moves keep their tab positions and reopen as
-attach tabs at the next start; no attach starts during a successful exit.
+available throughout. Confirmed moves keep their tab positions and are saved
+for the next start, following the startup restore setting; no attach starts
+during a successful exit.
 
 This choice checks that the saved set was read and that the final write
 succeeded, with a two-second bound. A failed move or save keeps Switchboard
-open, stops nothing and reattaches the confirmed moves. A failed recovery
-attach remains saved for retry from the sidebar. A new process appearing
+open, stops nothing and reattaches the confirmed moves. **Switchboard stayed
+open.** gives the next step, keeps session names visible and puts failure
+reasons under **Details**. A failed recovery attach remains saved for retry from the sidebar. A new process appearing
 before commit renews consent without attaching the already moved sessions.
 External OS exits flush unchecked and do not recover tabs. Confirmed jobs are
 marked; an unresolved handoff is not saved as confirmed and is found through
@@ -181,16 +207,27 @@ ask about unsaved edits; main sends `exit-flush` instead, and the renderer
 writes the set without waiting for an answer. That write is best effort:
 Windows may end the app before it lands. Main also starts a coalesced, bounded,
 non-destructive drain without closing the database or stopping PTYs/services.
-A query expires after 60 s; user Quit, X and Restart always ask independently
-of this external approval, including within that window.
+A query expires after 60 s; user Quit, X and Restart always run their own exit
+checks independently of this external approval, including within that window.
 
 User Quit (Exit on Windows), Restart to update and window close ask about
-unsaved edits first, then name the local work that will stop in a separate
-Stop/Cancel question. Only both approvals permit the final renderer write.
-A late reload-to-exit upgrade also asks before writing. On macOS, Dock Quit
+unsaved edits first. Quit/Exit and window close then proceed without another
+question when only idle Claude sessions are open, no tracked subagent or
+background task is running, and the current startup restore setting is not
+**Don't restore**. Switchboard saves the same restore list as ordinary Quit;
+the selected mode controls whether those sessions resume automatically, after
+accepting the startup question, or on click. It records why it skipped the
+exit question in the log. Plain terminals, panel shells, busy turns, running
+subagents, background Bash tasks and uncertain background work keep the
+Stop/Cancel question. This decision relies on what Switchboard tracks. Work
+it cannot see in an idle session, such as a Monitor or a session-only cron,
+ends when you quit. Restart to update keeps its Stop/Move/Cancel question, including the
+option to move sessions to the background. The final renderer write follows
+the required approvals.
+A late reload-to-exit upgrade also runs these checks before writing. On macOS, Dock Quit
 and logout arrive as untagged external before-quit events: with no unsaved
 edits they can stop local sessions without the Stop question. JB accepted
-this residual on 2026-10-21; app-menu Cmd+Q asks. Force termination bypasses
+this residual on 2026-10-21; app-menu Cmd+Q uses the normal exit checks. Force termination bypasses
 questions and flushing. Scheduled children are outside this inventory, with
 no guarantee of survival across every OS exit.
 

@@ -105,11 +105,16 @@ test('R1: success replaces the old tab with attach, follows the active tab and p
 });
 
 test('R2: refusal keeps the old tab and shows the error', async t => {
-  const h = handoff(t, { result: { ok: false, error: 'The prompt holds text you have not sent.' } });
+  const h = handoff(t, { result: { ok: false, error: 'Send or clear the unsent text, then try again.' } });
   await h.app.sendSessionToBackground('old');
   assert.deepEqual(h.destroyed, []);
   assert.deepEqual(h.spawned, []);
-  assert.match(h.dom.window.document.querySelector('[role="alert"]').textContent, /Send to background.*have not sent/i);
+  const notice = h.dom.window.document.querySelector('[role="alert"]');
+  assert.equal(notice.querySelector('.app-notice-title').textContent, 'Could not send this session to the background.');
+  assert.equal(notice.querySelector('.app-notice-body').textContent, 'Send or clear the unsent text, then try again.');
+  assert.equal(notice.querySelector('details').open, false);
+  assert.ok(notice.querySelector('details').textContent.includes('old'));
+  assert.ok(notice.querySelector('details').textContent.includes(h.root));
 });
 
 test('R3: running subagents confirm before IPC; cancel sends nothing', async t => {
@@ -145,9 +150,14 @@ test('R5: an inactive tab handoff does not steal the active tab', async t => {
 
 test('R6: attach failure explains that the job runs and where to retry', async t => {
   const h = handoff(t);
+  h.ctx.openSessions.get('old').session.name = 'Work';
   h.dom.window.api.openTerminal = async () => ({ ok: false, error: 'attach failed' });
   await h.app.sendSessionToBackground('old');
-  assert.match(h.dom.window.document.querySelector('[role="alert"]').textContent, /Attach background.*attach failed.*sidebar/i);
+  const notice = h.dom.window.document.querySelector('[role="alert"]');
+  assert.equal(notice.querySelector('.app-notice-message').textContent,
+    'Could not attach to the background session.\nOpen it from the sidebar to retry attaching.\n"Work" now runs in the background.');
+  assert.equal(notice.querySelector('.app-notice-details-body').textContent,
+    '"Work" (new) at ' + h.root + '\nattach failed');
   await h.app.persistWorkingSet();
   assert.equal(h.settings().openWorkingSet.find(row => row.sessionId === 'new')?.bg, true);
 });
@@ -372,4 +382,150 @@ test('R18: the exit dialog names the CLI for a Codex tab main refuses as unreada
   assert.match(codex, /Codex sessions cannot be sent to the background/);
   assert.doesNotMatch(codex, /cannot read this session/);
   assert.match(await dialog('claude'), /cannot read this session/);
+});
+
+for (const stopError of [false, true]) {
+  test('#1295 r2 user Cancel stays quiet; stop errors stay visible: ' + stopError, async t => {
+    const h = handoff(t, { result: { ok: false, code: stopError ? 'cancelled' : 'declined', error: stopError ? 'Could not stop old job' : 'Cancelled', stopError } });
+    await h.app.sendSessionToBackground('old');
+    assert.equal(!!h.dom.window.document.querySelector('[role="alert"]'), stopError, 'only a stop failure should show an error');
+    assert.deepEqual(h.destroyed, []);
+    assert.deepEqual(h.spawned, []);
+  });
+}
+
+function continuationDialogs(t) {
+  const h = setupSidebarDom();
+  t.after(() => h.destroy());
+  let receive, cancel;
+  const shown = [], answers = [];
+  Object.assign(h.window.api, {
+    onBgContinuationChoice: fn => { receive = fn; },
+    onBgContinuationChoiceCancel: fn => { cancel = fn; },
+    showBgContinuationChoice: token => shown.push(token),
+    answerBgContinuationChoice: (...args) => answers.push(args),
+  });
+  h.window.openSessions = new Map([['tab', { session: { sessionId: 'tab', name: 'Harness' } }]]);
+  h.window.sessionMap = new Map();
+  loadAppFunctions(h.context, { functions: ['initExitBackgroundControl'] }).initExitBackgroundControl();
+  const ask = token => receive(token, 'tab', [{ id: 'adb1224f', name: 'Old harness', sessionId: 'prior' }]);
+  return { ...h, ask, cancel: token => cancel?.(token), shown, answers };
+}
+
+test('#1295 r2 only displayed continuation dialogs acknowledge showing', async t => {
+  const h = continuationDialogs(t);
+  const first = h.ask('one'), second = h.ask('two');
+  assert.deepEqual(h.shown, ['one'], 'queued dialogs must not start their timeout');
+  h.window.document.querySelector('.choice-dialog-cancel').click();
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.shown, ['one', 'two']);
+  h.window.document.querySelector('.choice-dialog-cancel').click();
+  await second;
+});
+
+for (const which of ['queued', 'open']) {
+  test('#1295 r2 main cancellation removes the ' + which + ' continuation dialog', async t => {
+    const h = continuationDialogs(t);
+    const first = h.ask('one');
+    const second = which === 'queued' ? h.ask('two') : null;
+    h.cancel(which === 'queued' ? 'two' : 'one');
+    await new Promise(resolve => setImmediate(resolve));
+    if (which === 'queued') h.window.document.querySelector('.choice-dialog-cancel').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.window.document.querySelector('.choice-dialog-overlay'), null, 'cancelled questions must never remain or reopen');
+    await first;
+    if (second) await second;
+    assert.equal(h.answers.some(([token]) => token === (which === 'queued' ? 'two' : 'one')), false, 'main cancellation must not send a stale answer');
+  });
+}
+
+test('#1295 r2 continuation dialog leads with a short plain sentence', async t => {
+  const h = continuationDialogs(t);
+  const pending = h.ask('one');
+  const doc = h.window.document;
+  assert.equal(doc.querySelector('.choice-dialog-body p').textContent, 'An older background job may still be running.');
+  assert.match(doc.querySelectorAll('.choice-dialog-body p')[1].textContent, /Harness/);
+  assert.match(doc.querySelectorAll('.choice-dialog-body p')[2].textContent, /Old harness.*adb1224f/);
+  assert.equal(doc.querySelector('#choice-dialog-title').textContent, 'Choose what to do with the old background job.');
+  for (const detail of doc.querySelectorAll('.choice-dialog-detail')) {
+    assert.ok(detail.textContent.length < 110, 'option descriptions stay short');
+    assert.equal(detail.textContent.split('.').filter(Boolean).length, 1, 'one sentence per option');
+  }
+  doc.querySelector('.choice-dialog-cancel').click();
+  await pending;
+});
+
+for (const error of ['Claude cancelled it: tool still running', 'Send or clear the unsent text, then try again.', 'Background ownership could not be rechecked.']) {
+  test('#1295 N1 cancellation failure remains visible: ' + error, async t => {
+    const h = handoff(t, { result: { ok: false, code: 'cancelled', error } });
+    await h.app.sendSessionToBackground('old');
+    const alert = h.dom.window.document.querySelector('[role="alert"]');
+    assert.ok(alert, 'non-declined cancellation must raise a failure notice');
+    assert.ok(alert.textContent.includes(error));
+    assert.deepEqual(h.destroyed, []);
+    assert.deepEqual(h.spawned, []);
+    const { exitBackgroundFailure } = loadAppFunctions(h.ctx, { functions: ['exitBackgroundFailure'] });
+    assert.equal(exitBackgroundFailure('Session', { code: 'cancelled', error }), 'Session: ' + error);
+  });
+}
+
+test('#1295 N1 exit failure describes declined like user Cancel', t => {
+  const h = handoff(t);
+  const { exitBackgroundFailure } = loadAppFunctions(h.ctx, { functions: ['exitBackgroundFailure'] });
+  assert.equal(exitBackgroundFailure('Session', { code: 'declined' }), 'Session: Moving was cancelled.');
+});
+
+for (const answer of [false, true]) {
+  test('busy handoff explains interruption and preserves the force choice: ' + answer, async t => {
+    const h = handoff(t, { answer });
+    const calls = [];
+    h.dom.window.api.sendSessionToBackground = async (id, options) => {
+      calls.push([id, options]);
+      return options?.force ? { ok: false, code: 'declined' } : { ok: false, code: 'busy' };
+    };
+    await h.app.sendSessionToBackground('old');
+    assert.equal(h.confirmations.length, 1);
+    assert.equal(h.confirmations[0].title, 'Sending now stops the running command.');
+    assert.equal(h.confirmations[0].message, 'Claude ends this turn in the background. To avoid this, cancel and send again when Claude is idle.');
+    assert.equal(h.confirmations[0].confirmLabel, 'Send now');
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), answer ? [['old', null], ['old', { force: true }]] : [['old', null]]);
+    assert.deepEqual(h.destroyed, []);
+    assert.deepEqual(h.spawned, []);
+  });
+}
+
+test('awaited-answer refusal reaches the notice body without identifiers in the title', async t => {
+  const error = backgroundRefusal({ kind: 'local-pty', composerState: { pending: 0 } }, 'waiting');
+  const h = handoff(t, { result: { ok: false, code: 'refused', error } });
+  await h.app.sendSessionToBackground('old');
+  const notice = h.dom.window.document.querySelector('[role="alert"]');
+  assert.equal(notice.querySelector('.app-notice-title').textContent, 'Could not send this session to the background.');
+  assert.equal(notice.querySelector('.app-notice-body').textContent, 'Answer Claude in the terminal, then try again.');
+  assert.deepEqual(h.destroyed, []);
+  assert.deepEqual(h.spawned, []);
+});
+
+test('R6 continuation handoff keeps the short failure after the IPC reply', async t => {
+  const h = handoff(t);
+  const entry = h.ctx.openSessions.get('old');
+  entry.session.name = 'Work';
+  const { attachBackgroundContinuation } = loadAppFunctions(h.ctx, { functions: ['attachBackgroundContinuation'] });
+  h.ctx.api.openTerminal = async () => ({ ok: false, error: 'attach failed' });
+  h.ctx.api.sendSessionToBackground = async () => {
+    h.ctx.openSessions.delete('old');
+    entry.session = { ...entry.session, sessionId: 'new' };
+    h.ctx.openSessions.set('new', entry);
+    entry.backgroundAttach = attachBackgroundContinuation(entry, { jobId: '1234abcd' });
+    await entry.backgroundAttach;
+    return { ok: true, sessionId: 'new', jobId: '1234abcd', cwd: '/bg' };
+  };
+  await h.app.sendSessionToBackground('old');
+  const notices = h.dom.window.document.querySelectorAll('[role="alert"]');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].dataset.noticeId, 'Attach background:local:new');
+  assert.equal(notices[0].querySelector('.app-notice-message').textContent,
+    'Could not attach to the background session.\nOpen it from the sidebar to retry attaching.\n"Work" now runs in the background.');
+  assert.equal(notices[0].querySelector('.app-notice-details-body').textContent,
+    '"Work" (new) at ' + h.root + '\nattach failed');
 });

@@ -1,5 +1,7 @@
 const path = require('path');
 const fs = require('fs');
+const { StringDecoder } = require('node:string_decoder');
+const { isDeepStrictEqual } = require('node:util');
 const { readSubagentMeta, classifyUserText, workflowRunDirectories } = require('./read-session-file');
 const { classifyTranscriptPath } = require('./subagent-attribution');
 const { scanContinuationIndex } = require('./session-continuations');
@@ -471,61 +473,160 @@ function detectSubagentTransitions(sessionId, session, folderPath) {
 
 // --- Fork detection ---
 
-/** Read first few lines of a new .jsonl to extract signals.
- *  Skips file-history-snapshot lines which can be very large (tens of KB)
- *  and reads up to 512KB to find the first user/assistant entry. */
+// see .ai/contexts/cli-session-state.md ("Fork tab identity")
 const signalsCache = new Map();
 const SIGNALS_CACHE_MAX = 256;
+const SIGNAL_READ_BYTES = 512 * 1024;
+const FORK_SIGNAL_READ_BYTES = 8 * 1024 * 1024;
+const FORK_SOURCE_CHUNK_BYTES = 512 * 1024;
+const FORK_SOURCE_MAX_BYTES = 64 * 1024 * 1024;
+const FORK_SOURCE_MAX_CPU_US = 250000;
+const FORK_ID_GRACE_MS = 10000;
 
-function readNewSessionSignals(filePath) {
+function readNewSessionSignals(filePath, budget = SIGNAL_READ_BYTES) {
   let stat;
   try { stat = fs.statSync(filePath); } catch { stat = null; }
   const cached = stat && signalsCache.get(filePath);
-  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached.signals;
-  const signals = readSignalsFromDisk(filePath, stat ? Math.min(stat.size, 524288) : 524288);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs && cached.budget === budget) return cached.signals;
+  const signals = readSignalsFromDisk(filePath, stat ? Math.min(stat.size, budget) : budget);
   if (stat) {
     if (signalsCache.size >= SIGNALS_CACHE_MAX) signalsCache.clear();
-    signalsCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, signals });
+    signalsCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, budget, signals });
   }
   return signals;
 }
 
-function readSignalsFromDisk(filePath, length) {
+function* readSignalEntries(filePath, length, position = 0) {
+  const fd = fs.openSync(filePath, 'r');
   try {
-    const fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.alloc(length);
-    const bytesRead = fs.readSync(fd, buf, 0, length, 0);
-    fs.closeSync(fd);
-    const head = buf.toString('utf8', 0, bytesRead);
-    const lines = head.split('\n').filter(Boolean);
-    let forkedFrom = null;
-    let slug = null;
-    let parentSessionId = null;
-    let hasSnapshots = false;
-    let cleared = false;
-    let hasTurn = false;
-    for (const line of lines) {
-      const entry = JSON.parse(line);
-      // Skip snapshot lines — they carry no fork/session signals
+    const buf = Buffer.alloc(64 * 1024);
+    const decoder = new StringDecoder('utf8');
+    let pending = '';
+    let skipPartial = position > 0 && fs.readSync(fd, buf, 0, 1, position - 1) > 0 && buf[0] !== 10;
+    while (length > 0) {
+      const bytesRead = fs.readSync(fd, buf, 0, Math.min(length, buf.length), position);
+      if (!bytesRead) break;
+      length -= bytesRead;
+      position += bytesRead;
+      const lines = (pending + decoder.write(buf.subarray(0, bytesRead))).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (skipPartial) { skipPartial = false; continue; }
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (entry && typeof entry === 'object') yield entry;
+      }
+      if (skipPartial) pending = '';
+    }
+    if (!skipPartial && pending) {
+      let entry;
+      try { entry = JSON.parse(pending + decoder.end()); } catch {}
+      if (entry && typeof entry === 'object') yield entry;
+    }
+  } finally { fs.closeSync(fd); }
+}
+
+function readSignalsFromDisk(filePath, length) {
+  let forkedFrom = null;
+  let slug = null;
+  let parentSessionId = null;
+  let hasSnapshots = false;
+  let cleared = false;
+  let hasTurn = false;
+  let firstTurn = null;
+  try {
+    for (const entry of readSignalEntries(filePath, length)) {
       if (entry.type === 'file-history-snapshot') { hasSnapshots = true; continue; }
+      if (entry.type?.startsWith('api-request')) continue;
       if (entry.forkedFrom) forkedFrom = entry.forkedFrom.sessionId;
       if (entry.slug && !slug) slug = entry.slug;
-      // --fork-session copies messages with original sessionId
       if (entry.sessionId && !parentSessionId) parentSessionId = entry.sessionId;
       if (entry.type === 'user') {
         const text = typeof entry.message?.content === 'string' ? entry.message.content : '';
         const kind = classifyUserText(text);
-        // see .ai/contexts/cli-session-state.md ("Owner of a /clear transcript")
         if (kind.kind === 'skip') continue;
         cleared = kind.kind === 'command' && isClearCommand(kind.text);
       }
-      // Stop after finding a user or assistant message
-      if (entry.type === 'user' || entry.type === 'assistant') { hasTurn = true; break; }
+      if (entry.type === 'user' || entry.type === 'assistant') {
+        hasTurn = true;
+        firstTurn = { uuid: entry.uuid, type: entry.type, message: entry.message };
+        break;
+      }
     }
-    return { forkedFrom, slug, parentSessionId, hasSnapshots, cleared, hasTurn };
-  } catch {
-    return { forkedFrom: null, slug: null, parentSessionId: null, hasSnapshots: false, cleared: false, hasTurn: false };
+  } catch {}
+  return { forkedFrom, slug, parentSessionId, hasSnapshots, cleared, hasTurn, firstTurn };
+}
+
+function sameTurn(entry, turn) {
+  return entry?.uuid === turn.uuid && entry.type === turn.type && isDeepStrictEqual(entry.message, turn.message);
+}
+
+async function sourceContainsTurn(filePath, turn) {
+  let file;
+  try {
+    let cpuUsed = 0;
+    file = await fs.promises.open(filePath, 'r');
+    let position = (await file.stat()).size;
+    let remaining = FORK_SOURCE_MAX_BYTES;
+    let pending = Buffer.alloc(0);
+    while (position > 0 && remaining > 0) {
+      const length = Math.min(position, remaining, FORK_SOURCE_CHUNK_BYTES);
+      position -= length;
+      remaining -= length;
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await file.read(buffer, 0, length, position);
+      if (bytesRead !== length) return 'capped';
+      const cpuStart = process.cpuUsage();
+      const data = Buffer.concat([buffer, pending]);
+      let end = data.length;
+      while (end > 0) {
+        const newline = data.lastIndexOf(10, end - 1);
+        if (newline < 0 && position > 0) break;
+        const line = data.subarray(newline + 1, end).toString('utf8');
+        end = Math.max(0, newline);
+        if (!line.includes(turn.uuid) && !line.includes('compact_boundary')) continue;
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (sameTurn(entry, turn)) return 'matched';
+        if (entry?.type === 'system' && entry.subtype === 'compact_boundary') return 'miss';
+      }
+      pending = Buffer.from(data.subarray(0, end));
+      const cpu = process.cpuUsage(cpuStart);
+      cpuUsed += cpu.user + cpu.system;
+      if (cpuUsed >= FORK_SOURCE_MAX_CPU_US) return 'capped';
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return position > 0 ? 'capped' : 'miss';
+  } catch { return 'miss'; }
+  finally { if (file) await file.close().catch(() => {}); }
+}
+
+function copiedTurnMatch(sessionId, session, newFile, filePath, turn) {
+  const scans = session._forkScans || (session._forkScans = new Map());
+  let scan = scans.get(newFile);
+  if (scan) {
+    if (scan.result !== 'capped') return scan.result;
+    if (Date.now() < scan.retryAt) {
+      scheduleRecheck(session.projectFolder, scan.retryAt - Date.now());
+      return 'pending';
+    }
   }
+  if (sameTurn(readNewSessionSignals(filePath, FORK_SIGNAL_READ_BYTES).firstTurn, turn)) return 'matched';
+  if (session._forkScanBusy) return 'pending';
+  scan = { result: 'pending', attempts: (scan?.attempts || 0) + 1 };
+  scans.set(newFile, scan);
+  session._forkScanBusy = true;
+  const owners = activeSessions;
+  const sourceId = session.forkFrom;
+  void sourceContainsTurn(filePath, turn).then(result => {
+    session._forkScanBusy = false;
+    if (activeSessions !== owners || owners.get(sessionId) !== session || session.exited
+      || session.stopRequested || session.realSessionId || session.forkFrom !== sourceId) return;
+    scan.result = result === 'capped' && scan.attempts >= 2 ? 'miss' : result;
+    scan.retryAt = Date.now() + RECHECK_MS;
+    scheduleRecheck(session.projectFolder);
+  }).catch(() => { session._forkScanBusy = false; });
+  return 'pending';
 }
 
 const CLEAR_OWNER_WAIT_MS = 60000;
@@ -774,6 +875,19 @@ function detectSessionTransitions(folder) {
       continue;
     }
 
+    if (session.forkFrom && !session.realSessionId && currentFiles.includes(sessionId + '.jsonl')) {
+      session.realSessionId = sessionId;
+      session.knownJsonlFiles.add(sessionId + '.jsonl');
+      continue;
+    }
+
+    const awaitingFork = Boolean(session.forkFrom && !session.realSessionId);
+    const graceRemaining = FORK_ID_GRACE_MS - (Date.now() - (session._openedAt || 0));
+    if (awaitingFork && graceRemaining > 0) {
+      scheduleRecheck(folder, graceRemaining);
+      continue;
+    }
+
     const newFiles = currentFiles.filter(f => !session.knownJsonlFiles.has(f));
 
     if (newFiles.length > 0) log.debug(`[detect] session=${sessionId} forkFrom=${session.forkFrom||'none'} folder=${folder} newFiles=${newFiles.length} knownCount=${session.knownJsonlFiles.size} currentCount=${currentFiles.length}`);
@@ -786,7 +900,11 @@ function detectSessionTransitions(folder) {
     for (const newFile of newFiles) {
       const newFilePath = path.join(folderPath, newFile);
       const newId = path.basename(newFile, '.jsonl');
-      const signals = readNewSessionSignals(newFilePath);
+      if (activeSessions.has(newId)) {
+        if (newId !== sessionId) emptyFiles.add(newFile);
+        continue;
+      }
+      const signals = readNewSessionSignals(newFilePath, awaitingFork ? FORK_SIGNAL_READ_BYTES : SIGNAL_READ_BYTES);
 
       // File exists but has no parseable content yet — skip and retry next cycle
       // But if the file's mtime is older than 1 hour, treat it as stale and archive it
@@ -822,7 +940,16 @@ function detectSessionTransitions(folder) {
       if (!matched && session.forkFrom && signals.parentSessionId === session.forkFrom && newId !== session.forkFrom) {
         matched = true;
       }
-      const awaitingFork = Boolean(session.forkFrom && !session.realSessionId);
+      if (!matched && awaitingFork && newId !== session.forkFrom && newId !== sessionId
+        && typeof signals.firstTurn?.uuid === 'string' && signals.firstTurn.uuid && signals.firstTurn.message) {
+        const result = copiedTurnMatch(sessionId, session, newFile,
+          path.join(folderPath, session.forkFrom + '.jsonl'), signals.firstTurn);
+        matched = result === 'matched';
+        if (result === 'pending' || result === 'capped') {
+          emptyFiles.add(newFile);
+          continue;
+        }
+      }
       let pendingOwner = false;
       // see .ai/contexts/cli-session-state.md ("Owner of a /clear transcript")
       if (!matched && awaitingFork && signals.hasSnapshots && !signals.hasTurn) {
@@ -1008,7 +1135,7 @@ function resolvePendingLaunches(harness, candidatePaths) {
 }
 
 function sweepPendingLaunches() {
-  const { getHarness } = require('./harnesses');
+  const { getHarness } = require('./src/main/harnesses');
   const since = new Map();
   for (const [, session] of pendingLaunchSessions()) {
     const harness = getHarness(session.runtime);

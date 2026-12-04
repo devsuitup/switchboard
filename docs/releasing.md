@@ -1,3 +1,15 @@
+---
+covers:
+  - ".github/workflows/build.yml"
+  - ".github/workflows/release-provenance.yml"
+  - "package.json"
+  - "scripts/after-pack.js"
+  - "scripts/changelog-section.js"
+  - "scripts/check-release-provenance.js"
+  - "scripts/check-release-tag.js"
+  - "scripts/publish-release.sh"
+---
+
 # Releasing
 
 A release is a version tag on a release branch, `release/X.Y`. A beta's bump

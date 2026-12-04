@@ -111,4 +111,4 @@ function createMainPanelSaves({ getKnownProjectPaths, invalidateFtsSignature, on
   });
 }
 
-module.exports = { refuseIfMoved, writeIfUnmoved, createPanelSaveHandlers, createMainPanelSaves, asEditorText };
+module.exports = { refuseIfMoved, createPanelSaveHandlers, createMainPanelSaves };

@@ -1,3 +1,15 @@
+---
+covers:
+  - "public/jsonl-viewer.js"
+  - "public/subagent-timing.js"
+  - "public/task-registry.js"
+  - "session-transitions.js"
+  - "subagent-attribution.js"
+  - "task-records-client.js"
+  - "task-records.js"
+  - "workers/task-records.js"
+---
+
 # Subagents
 
 A subagent is a child Claude that a session starts with its `Agent` tool. It

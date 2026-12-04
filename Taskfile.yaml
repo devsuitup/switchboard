@@ -94,8 +94,16 @@ tasks:
       - node scripts/check-fast.js
 
   check:
-    desc: Run tests + lint (pre-commit / pre-push gate)
+    desc: Run tests + lint + doc references + covers validation (pre-commit / pre-push gate)
     deps: [test, lint]
+    cmds:
+      - node scripts/check-doc-refs.js
+      - node scripts/check-docs.js --validate
+
+  deadcode:
+    desc: "Check for unused files, exports and dependencies with knip (CI fails on any finding; see docs/development.md)"
+    cmds:
+      - npx --no-install knip {{.CLI_ARGS}}
 
   ci:
     desc: CI gate — runs test then lint, verbose, exits on first failure

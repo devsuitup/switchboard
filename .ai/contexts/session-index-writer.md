@@ -1,3 +1,16 @@
+---
+covers:
+  - "cache-effects.js"
+  - "db.js"
+  - "folder-index-state.js"
+  - "session-index-commands.js"
+  - "session-index-store.js"
+  - "session-index-writer-client.js"
+  - "session-index-writer.js"
+  - "workers/session-index-writer.js"
+  - "src/main/projects/project-delete-writer.js"
+---
+
 # Session index writer — ADR 0004 slice 1b, step 1
 
 Scope: one writable WAL connection in a Node worker; one main-side readonly
@@ -289,7 +302,7 @@ session-index-writer-client.js follows the house Worker factory/event pattern.
 workers/session-index-writer.js opens the writable store inside its thread.
 The worker path uses path.join(__dirname,'workers',...). package.json `build.files`
 ships root *.js, `src/**/*` (the main-side `src/main/projects/*` writer modules),
-`harnesses/**` and workers/**/* and unpacks better-sqlite3 and node-pty through
+(the harness adapters under `src/main/harnesses/` included) and workers/**/* and unpacks better-sqlite3 and node-pty through
 the normal dependency packaging. No native rebuild is introduced.
 
 The optional `onSessionsChanged(ids, change)` observer runs after the write ACK
@@ -506,7 +519,7 @@ receipts and status/replay recovery are deliberately not added in step 1.
 | beginArchive / completeArchive | Current archive/offer merge, then guarded completion after schedule file effects; conflicts report partial effects |
 | undoArchiveProjectFolders | Validate all archive timestamps, remove entries and restore consumed prior offers in one transaction; ACK only the exact `disabledByArchive` file lists for main to re-enable outside SQL |
 | beginOffer / completeOffer / dismissReenableOffer | Current offer selection; completion compares the selected offer before changing it and reports conflicts explicitly |
-| cleanupWorktree | Worker selects current matching rows, deletes in bounded units, then merges visibility/archive cleanup: every local hide entry equal to the path under `visibilityPath` goes, under its stored key |
+| cleanupWorktree | Worker selects current matching rows, deletes in bounded units, then merges visibility/archive cleanup: every local hide entry equal to the path under `visibilityPath` (8.3 short spellings resolved on Windows, first from the long forms main captured before removal) goes, under its stored key |
 | dropRemoteFolder / completeRepairFolders | Bounded folder/cache/metrics/FTS deletion and current repair-list subtraction |
 | addRepairFolders | Repair-list union (a remote folder whose bridge evidence was unknown), emitted by cache-effects for an added `bridge_uuid_reindex_folders` key |
 | pruneUndeclaredRepairFolders | Repair-list subtraction limited to keys whose alias is not an enabled host in the worker's own `global.remoteHosts`; not a folder producer, so deletion ownership does not bind it |

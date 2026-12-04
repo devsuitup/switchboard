@@ -10,7 +10,7 @@ const filename = path.join(__dirname, '../main.js');
 const cases = [
   ['browser extension', true, true, true, { browserMode: 'claude-in-chrome' }, ['--session-id', 'session', '--chrome']],
   ['browser resume', false, true, true, { browserMode: 'claude-in-chrome' }, ['--resume', 'session', '--chrome']],
-  ['browser fork', true, true, true, { browserMode: 'claude-in-chrome', forkFrom: 'source' }, ['--resume', 'source', '--fork-session', '--chrome']],
+  ['browser fork', true, true, true, { browserMode: 'claude-in-chrome', forkFrom: 'source' }, ['--resume', 'source', '--fork-session', '--session-id', 'session', '--chrome']],
   ['explicit off defeats legacy chrome', true, true, true, { browserMode: 'off', chrome: true }, ['--session-id', 'session']],
   ['managed is inert', true, true, true, { browserMode: 'managed', chrome: true }, ['--session-id', 'session']],
   ['invalid is safe off', true, true, true, { browserMode: null, chrome: true }, ['--session-id', 'session']],
@@ -18,9 +18,9 @@ const cases = [
   ['new', true, true, true, {}, ['--session-id', 'session']],
   ['resume', false, true, true, { worktree: true }, ['--resume', 'session']],
   ['start-fresh', false, false, true, {}, ['--session-id', 'session']],
-  ['fork', true, true, true, { forkFrom: 'source' }, ['--resume', 'source', '--fork-session']],
+  ['fork', true, true, true, { forkFrom: 'source' }, ['--resume', 'source', '--fork-session', '--session-id', 'session']],
   ['fork with worktree', true, true, true, { forkFrom: 'source', worktree: true, worktreeName: 'branch' },
-    ['--resume', 'source', '--fork-session', '--worktree', 'branch']],
+    ['--resume', 'source', '--fork-session', '--session-id', 'session', '--worktree', 'branch']],
   ['worktree-not-git', true, true, false, { worktree: true, worktreeName: 'branch' }, ['--session-id', 'session']],
   ['worktree', true, true, true, { worktree: true, worktreeName: 'branch' }, ['--session-id', 'session', '--worktree', 'branch']],
   ['all options', true, true, true, { dangerouslySkipPermissions: true, permissionMode: 'plan', chrome: true,
@@ -43,8 +43,8 @@ for (const [name, isNew, exists, git, options, expected] of cases) {
       launchMode: null,
       isGitRepo: () => git, parseAddDirs: value => String(value || '').split(',').map(s => s.trim()).filter(Boolean),
       log: { info() {}, warn() {} },
-      getHarness: id => require('../harnesses').getHarness(id),
-      launchHarness: require('../harnesses').getHarness(), cachedRow: null, fs,
+      getHarness: id => require('../src/main/harnesses').getHarness(id),
+      getMeta: () => null, launchHarness: require('../src/main/harnesses').getHarness(), cachedRow: null, fs,
     };
     vm.runInNewContext(source.slice(start, end) + '\nglobalThis.result = claudeArgs;', context, { filename });
     assert.deepEqual(Array.from(context.result), expected);
@@ -52,8 +52,8 @@ for (const [name, isNew, exists, git, options, expected] of cases) {
 }
 
 test('Claude pure argv builder exposes the characterized launch contract', () => {
-  assert.ok(fs.existsSync(path.join(__dirname, '../harnesses/claude.js')), 'Claude adapter must exist');
-  const { buildLaunchArgs } = require('../harnesses/claude');
+  assert.ok(fs.existsSync(path.join(__dirname, '../src/main/harnesses/claude.js')), 'Claude adapter must exist');
+  const { buildLaunchArgs } = require('../src/main/harnesses/claude');
   for (const [, isNew, exists, git, options, expected] of cases) {
     const startsFresh = isNew || (!options.forkFrom && !exists);
     const effective = { ...options, worktree: options.worktree && git };
@@ -61,9 +61,9 @@ test('Claude pure argv builder exposes the characterized launch contract', () =>
   }
 });
 
-const { buildLaunchArgs: claudeArgs } = require('../harnesses/claude');
+const { buildLaunchArgs: claudeArgs } = require('../src/main/harnesses/claude');
 const awkwardNames = ['smithy hardening', `it's "quoted"`, 'a\\', 'C:\\dir\\', '$HOME `id` $(id) %PATH% !x ^y', 'a&b|c>d<e (f)',
-  '--dangerously-skip-permissions', 'cafe\u0301 \u{1F600}', '-n'];
+  '--dangerously-skip-permissions', 'cafe\u0301 \u{1F600}', '-n', ' "a" "b" '];
 
 for (const name of awkwardNames) {
   test(`fresh launch passes ${JSON.stringify(name)} as one --name value`, () => {
@@ -78,10 +78,13 @@ test('launch name coexists with the other fresh-launch options', () => {
 test('a name inside the session options never becomes the launch name', () => {
   assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: true, options: { name: 'sneaky' } }), ['--session-id', 'session']);
 });
-test('resume and fork ignore the launch name', () => {
-  assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: false, options: {}, name: 'Task' }), ['--resume', 'session']);
+test('resume omits a stored name that is not canonical, which a fresh launch would still pass', () => {
+  assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: false, options: {}, name: ' "a" "b" ' }), ['--resume', 'session']);
+});
+test('resume passes the launch name and fork ignores it', () => {
+  assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: false, options: {}, name: 'Task' }), ['--resume', 'session', '--name', 'Task']);
   assert.deepEqual(claudeArgs({ sessionId: 'session', isNew: true, options: { forkFrom: 'source' }, name: 'Task' }),
-    ['--resume', 'source', '--fork-session']);
+    ['--resume', 'source', '--fork-session', '--session-id', 'session']);
 });
 test('a launch name that is not a nonempty string is not passed', () => {
   for (const name of [{ toString: () => 'x' }, 5, '', null, ['a']]) {

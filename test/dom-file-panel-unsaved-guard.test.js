@@ -45,6 +45,11 @@ function fakeEditor(initial) {
 function setup() {
   const dom = new JSDOM(INDEX_HTML, { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true });
   const { window } = dom;
+  const nodeModules = path.dirname(path.dirname(require.resolve('marked/package.json')));
+  for (const file of ['marked/lib/marked.umd.js', 'dompurify/dist/purify.min.js']) {
+    const filename = path.join(nodeModules, file);
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), dom.getInternalVMContext(), { filename });
+  }
   const disk = new Map();
   const calls = { openFile: null, check: null, reason: null, acks: [], answers: [], saves: [], confirms: [], reasonDone: [], reasonDoneTokens: [] };
   let editor = null;
@@ -94,7 +99,7 @@ function setup() {
     return el;
   };
 
-  for (const f of ['modal-stack.js', 'viewer-toolbar.js', 'viewer-panel.js', 'splitter.js', 'session-state.js', 'session-status-projection.js', 'session-activity-dom.js', 'session-activity.js', 'shortcuts.js', 'header-controls.js', 'tool-bar.js', 'choice-dialog.js', 'file-panel.js', 'touched-files-view.js']) {
+  for (const f of ['setting-defaults.js', 'task-registry.js', 'modal-stack.js', 'viewer-toolbar.js', 'viewer-panel.js', 'splitter.js', 'session-state.js', 'session-status-projection.js', 'session-activity-dom.js', 'session-activity.js', 'shortcuts.js', 'header-controls.js', 'tool-bar.js', 'choice-dialog.js', 'file-panel.js', 'touched-files-view.js']) {
     const sourcePath = f === 'file-panel.js' && process.env.EXIT_FILE_PANEL_SOURCE || path.join(PUBLIC_DIR, f);
     vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), dom.getInternalVMContext(), { filename: sourcePath });
   }
@@ -171,7 +176,7 @@ const B = '/repo/b.md';
 const C = '/repo/c.md';
 
 function exitDetail(action = 'quit', rows = null) {
-  rows ||= [{ id: 'session-id', type: 'session', generation: 'g1', cwd: '/repo/project', canBackground: true, background: 'ready', reason: null }];
+  rows ||= [{ id: 'session-id', type: 'session', generation: 'g1', cwd: '/repo/project', canBackground: false, background: 'busy', reason: 'Claude is working.' }];
   const counts = { sessions: 0, plain: 0, panels: 0, attached: 1 };
   for (const row of rows) counts[row.type === 'panel' ? 'panels' : row.type === 'plain' ? 'plain' : 'sessions']++;
   return { attempt: 1, version: 1, action, external: false, snapshot: { rows, counts, remote: { vps: 2 } } };
@@ -227,7 +232,7 @@ function exitRuntime(ctx) {
     w.openSessions.set(id, entry);
     w.sessionMap.set(id, entry.session);
   }
-  return exitDetail('quit', ['one', 'two'].map(id => ({ id, type: 'session', background: 'ready', cwd: '/repo', generation: id })));
+  return exitDetail('quit', ['one', 'two'].map(id => ({ id, type: 'session', background: 'busy', reason: 'Claude is working.', cwd: '/repo', generation: id })));
 }
 
 async function clickMove(ctx) {
@@ -298,11 +303,11 @@ test('H2b an all-move dialog omits Stops while a mixed dialog names what stops',
   try {
     const detail = exitRuntime(ctx);
     ctx.calls.check(320, 'quit', detail); await flush();
-    assert.doesNotMatch(ctx.window.document.querySelector('.choice-dialog').textContent, /Stops:/);
+    assert.doesNotMatch(ctx.window.document.querySelector('.choice-dialog').textContent, /Stops after moving:/);
     ctx.window.document.querySelector('.choice-dialog-cancel').click(); await flush();
     const mixed = exitDetail('quit', [...detail.snapshot.rows, { id: 'plain', type: 'plain' }]);
     ctx.calls.check(321, 'quit', mixed); await flush();
-    assert.match(ctx.window.document.querySelector('.choice-dialog').textContent, /Stops:.*Plain terminal/);
+    assert.match(ctx.window.document.querySelector('.choice-dialog').textContent, /Stops after moving: 1 plain terminal.*Plain terminal/);
   } finally { ctx.destroy(); }
 });
 
@@ -321,7 +326,7 @@ test('H2b a new attempt after cancelled logoff restores typed background rekey a
     await flush();
     callbacks.forEach(cb => cb('two', 'Choose Background or Stay'));
     assert.equal(ctx.window.document.querySelector('[data-notice-id="background-progress:two"]'), null);
-    const next = exitDetail('quit', [{ id: 'two', type: 'session', background: 'ready' }]); next.attempt = 2;
+    const next = exitDetail('quit', [{ id: 'two', type: 'session', background: 'busy', reason: 'Claude is working.' }]); next.attempt = 2;
     ctx.calls.check(323, 'quit', next); await flush();
     ctx.window.document.querySelector('.choice-dialog-cancel').click(); await flush();
     callbacks.forEach(cb => cb('two', 'Choose Background or Stay'));
@@ -369,7 +374,7 @@ test('H2b re-ask then Stop requires a checked save of the earlier moves', async 
     ctx.window.document.querySelector('.choice-dialog-confirm').click(); await flush();
     assert.equal(ctx.calls.answers.at(-1).proceed, false, 'Stop must fail when the moved working set cannot be saved');
     assert.equal(ctx.calls.attaches.length, 2);
-    assert.match(ctx.window.document.querySelector('[data-notice-id="exit-background-failure"]').textContent, /could not save them.*disk full after re-ask/);
+    assert.match(ctx.window.document.querySelector('[data-notice-id="exit-background-failure"]').textContent, /Check the save error in Details before trying again\. Moved sessions keep running in the background\.[\s\S]*disk full after re-ask/);
   } finally { ctx.destroy(); }
 });
 
@@ -447,7 +452,9 @@ test('C6 Move lists busy, subagents, refusal and shells, counts only eligible ro
     ];
     ctx.calls.check(300, 'quit', exitDetail('quit', rows)); await flush();
     const d = ctx.window.document.querySelector('.choice-dialog');
-    assert.equal(d.querySelector('.choice-dialog-secondary')?.textContent, 'Move 1 session to background, stop 2 sessions, 1 plain terminal and 1 panel shell, and quit');
+    assert.equal(d.querySelector('.choice-dialog-secondary')?.textContent, 'Move to background, stop the rest and quit');
+    assert.ok([...d.querySelectorAll('.choice-dialog-body p')].some(p => p.textContent === 'Move to background: 1 session'));
+    assert.ok([...d.querySelectorAll('.choice-dialog-body p')].some(p => p.textContent === 'Stops after moving: 2 sessions, 1 plain terminal and 1 panel shell'));
     assert.match(d.textContent, /waits for its turn to end \(up to 10 minutes\)/);
     assert.match(d.textContent, /1 running subagent may stop/);
     assert.match(d.textContent, /needs permission/);
@@ -489,7 +496,7 @@ for (const code of ['needs-answer', 'busy-timeout', 'failed', 'unknown']) test(`
     assert.equal(ctx.calls.attaches[0][0], 'one-bg');
     assert.equal(vm.runInContext('exitingApp', ctx.context), false);
     const text = ctx.window.document.getElementById('app-notices').textContent;
-    assert.match(text, /Switchboard stayed open. 1 of 2 sessions moved to the background; nothing was stopped/);
+    assert.match(text, /Switchboard stayed open\.\nCheck Details for each session, then try again or stop it\. 1 of 2 sessions could not move to the background\./);
     assert.match(text, /two:/);
     assert.match(text, code === 'needs-answer' ? /needs an answer/ : code === 'busy-timeout' ? /still working after 10 minutes/ : /backend broke/);
     assert.equal(ctx.calls.saves.length, 0);
@@ -564,7 +571,7 @@ for (const error of ['disk', 'unread', 'timeout']) test(`checked save ${error} r
     assert.equal(ctx.calls.attaches.length, 2);
     assert.equal(vm.runInContext('exitingApp', ctx.context), false, 'recovery must release the 10 second hold');
     assert.equal(vm.runInContext('exitingAppTimer', ctx.context), null);
-    assert.match(ctx.window.document.getElementById('app-notices').textContent, /could not save them for the next start/);
+    assert.match(ctx.window.document.getElementById('app-notices').textContent, /Check the save error in Details before trying again\. Moved sessions keep running in the background\./);
   } finally { ctx.destroy(); }
 });
 
@@ -640,17 +647,20 @@ test('A2 named exit question covers each intent and platform, identities and hon
       ctx.calls.check(200, 'quit', exitDetail(action)); await flush();
       const d = ctx.window.document.querySelector('.choice-dialog');
       assert.ok(d, 'local work must be named before approving the exit');
+      assert.equal(d.querySelector('.choice-dialog-body p').textContent, 'Move to background: 1 session');
+      assert.equal(d.querySelector('.choice-dialog-confirm').textContent, 'Stop and ' + (action === 'update' ? 'update' : action === 'close' ? 'close' : platform === 'win32' ? 'exit' : 'quit'));
+      assert.equal([...d.querySelectorAll('.choice-dialog-body p')].find(p => p.textContent.startsWith('Moved sessions')).textContent, "Moved sessions keep running in the background. They can reopen at the next start according to your startup restore setting, unless it is set to Don't restore.");
       const verb = action === 'update' ? 'restart to update' : action === 'close' ? platform === 'darwin' ? 'close the window' : 'close Switchboard' : platform === 'win32' ? 'exit' : 'quit';
       assert.equal(d.querySelector('h2').textContent, `Stop 1 session and ${verb}?`);
       assert.match(d.textContent, /<img src=x>.*project.*session/);
       assert.equal(d.querySelector('img'), null, 'names are text');
-      assert.match(d.textContent, /Their processes end, idle or working/);
+      assert.equal([...d.querySelectorAll('.choice-dialog-body p')].find(p => p.textContent.startsWith('Stop and')).textContent, `Stop and ${action === 'update' ? 'update' : action === 'close' ? 'close' : platform === 'win32' ? 'exit' : 'quit'} ends 1 session, idle or working, and anything running in it. Conversations are kept and can be resumed.`);
       assert.match(d.textContent, /1 session attached here is detached/);
       assert.match(d.textContent, /2 sessions from vps keep running on vps/);
       const label = action === 'update' ? 'update' : action === 'close' ? 'close' : platform === 'win32' ? 'exit' : 'quit';
-      assert.equal(d.querySelector('.choice-dialog-secondary')?.textContent, `Move 1 session to background and ${label}`);
-      assert.match(d.textContent, /Moves to the background:/);
-      assert.doesNotMatch(d.textContent, /Stops:/);
+      assert.equal(d.querySelector('.choice-dialog-secondary')?.textContent, `Move to background and ${label}`);
+      assert.match(d.textContent, /Move to background: 1 session/);
+      assert.doesNotMatch(d.textContent, /Stops after moving:/);
       assert.doesNotMatch(d.textContent, /Send to background/);
       assert.doesNotMatch(d.textContent, /open here|Every session running in it stops/);
       assert.equal(ctx.window.document.activeElement, d.querySelector('.choice-dialog-cancel'));
@@ -665,8 +675,8 @@ test('A2 named exit question covers each intent and platform, identities and hon
     const text = ctx.window.document.querySelector('.choice-dialog')?.textContent || '';
     assert.match(text, /1 plain terminal and 1 panel shell/);
     assert.match(text, /Panel shell of "owner-id"/);
-    assert.match(text, /Their shells end/);
-    assert.doesNotMatch(text, /Their processes end|Send to background|attached here/);
+    assert.match(text, /Stop and close ends 1 plain terminal and 1 panel shell and anything running in them\./);
+    assert.doesNotMatch(text, /idle or working|Conversations are kept|Send to background|attached here/);
     assert.equal(ctx.window.document.querySelector('.choice-dialog-secondary'), null);
     ctx.window.document.querySelector('.choice-dialog-cancel').click(); await flush();
     ctx.calls.check(202, 'quit', exitDetail('quit', [])); await flush();
@@ -1313,7 +1323,7 @@ for (const reason of ['quit', 'close', 'reload']) {
     const ctx = setup();
     try {
       loadAppDialogs(ctx);
-      for (const f of ['setting-defaults.js', 'dialogs.js']) {
+      for (const f of ['dialogs.js']) {
         const filename = path.join(PUBLIC_DIR, f);
         vm.runInContext(fs.readFileSync(filename, 'utf8'), ctx.context, { filename });
       }
@@ -1520,4 +1530,176 @@ test('the close question opens on top of another question and Escape returns to 
     await flush();
     assert.equal(answered, false, 'Escape now reaches the other question');
   } finally { ctx.destroy(); }
+});
+
+function idleExit(ctx, action = 'quit') {
+  const detail = exitRuntime(ctx);
+  detail.action = action;
+  for (const row of detail.snapshot.rows) Object.assign(row, { canBackground: true, background: 'ready', reason: null });
+  return detail;
+}
+
+for (const action of ['quit', 'close']) test(`#1023 idle resumable sessions skip the ${action} dialog and save the original restore list`, async t => {
+  const ctx = setup();
+  t.after(() => ctx.destroy());
+  const detail = idleExit(ctx, action);
+  const logs = [];
+  ctx.window.api.logUiNotice = event => logs.push(event);
+  const checking = ctx.calls.check(1023, action, detail);
+  await flush();
+  assert.equal(ctx.window.document.querySelector('.choice-dialog'), null, 'idle resumable sessions must not show an exit dialog');
+  await checking;
+  assert.deepEqual(ctx.calls.answers, [{ id: 1023, proceed: true }], 'quit proceeds without a user choice');
+  assert.deepEqual(ctx.calls.writes.at(-1).map(row => [row.sessionId, !!row.bg]), [['one', false], ['two', false]], 'plain quit preserves the original restore list');
+  assert.deepEqual(ctx.calls.batches, [], 'skip must not move sessions to the background');
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].event, 'action');
+  assert.equal(logs[0].source, 'session-exit');
+  assert.match(logs[0].text, /exit.*dialog.*skipped.*idle.*restore.*no tracked work/i, 'the log explains why the dialog was skipped');
+});
+
+for (const loss of ['plain terminal', 'panel shell', 'busy turn', 'subagent', 'background Bash', 'backgroundUnknown', 'refused session', 'unknown inventory', 'Codex session', 'renderer refusal']) test(`#1023 ${loss} keeps the exit dialog`, async t => {
+  const ctx = setup();
+  t.after(() => ctx.destroy());
+  const detail = idleExit(ctx);
+  if (loss === 'plain terminal') detail.snapshot.rows.push({ id: 'plain', type: 'plain' });
+  if (loss === 'panel shell') detail.snapshot.rows.push({ id: 'panel', type: 'panel', owner: 'one' });
+  if (loss === 'busy turn') Object.assign(detail.snapshot.rows[1], { background: 'busy', canBackground: false, reason: 'Claude is working.' });
+  if (loss === 'subagent') ctx.window.activeSubagentsByParent = new Map([['two', new Set(['child'])]]);
+  if (loss === 'background Bash' || loss === 'backgroundUnknown') {
+    ctx.window.taskRegistry.applySnapshot({ parentSessionId: 'two', revision: 1, known: true,
+      backgroundUnknown: loss === 'backgroundUnknown',
+      tasks: loss === 'background Bash' ? [{ id: 'shell1', kind: 'bash', terminal: false, at: 1 }] : [] });
+    ctx.window.activeSubagentsByParent = ctx.window.taskRegistry.agentView;
+    assert.equal(ctx.window.activeSubagentsByParent.has('two'), false, 'background shell work is absent from the agent view');
+    assert.equal(ctx.window.taskRegistry.background('two'), true);
+  }
+  if (loss === 'refused session') Object.assign(detail.snapshot.rows[1], { background: 'refused', canBackground: false, reason: 'Send or clear the unsent text, then try again.' });
+  if (loss === 'unknown inventory') detail.snapshot.unknown = true;
+  if (loss === 'Codex session') ctx.window.openSessions.get('two').session.runtime = 'codex';
+  if (loss === 'renderer refusal') ctx.window.backgroundActionReason = id => id === 'two' ? 'Moving to the background…' : null;
+  const checking = ctx.calls.check(1024, 'quit', detail);
+  await flush();
+  const question = ctx.window.document.querySelector('.choice-dialog');
+  assert.ok(question, `${loss} must keep the exit dialog`);
+  assert.equal(ctx.window.document.activeElement, question.querySelector('.choice-dialog-cancel'));
+  assert.deepEqual(ctx.calls.answers, []);
+  assert.deepEqual(ctx.calls.writes, []);
+  question.querySelector('.choice-dialog-cancel').click();
+  await checking;
+  assert.deepEqual(ctx.calls.answers, [{ id: 1024, proceed: false }]);
+});
+
+test('#1023 idle update retains Move to background and update', async t => {
+  const ctx = setup();
+  t.after(() => ctx.destroy());
+  const detail = idleExit(ctx, 'update');
+  const checking = ctx.calls.check(1025, 'quit', detail);
+  await flush();
+  const move = ctx.window.document.querySelector('.choice-dialog-secondary');
+  assert.ok(move, 'idle update must still offer Move to background and update');
+  assert.equal(move.textContent, 'Move to background and update');
+  move.click();
+  await flush();
+  assert.deepEqual(Array.from(ctx.calls.batches[0][2]), ['one', 'two']);
+  ctx.calls.finishBatch([moved('one'), moved('two')]);
+  await checking;
+  assert.deepEqual(ctx.calls.answers, [{ id: 1025, proceed: true }]);
+  assert.deepEqual(ctx.calls.writes.at(-1).map(row => [row.sessionId, row.bg]), [['one-bg', true], ['two-bg', true]]);
+});
+
+for (const choice of ['cancel', 'save', 'discard']) test(`#1023 idle quit still asks about unsaved edits: ${choice}`, async t => {
+  const ctx = setup();
+  t.after(() => ctx.destroy());
+  const detail = idleExit(ctx);
+  await dirtyTab(ctx, 'one', A);
+  const checking = ctx.calls.check(1026, 'quit', detail);
+  await flush();
+  assert.ok(dialog(ctx), 'unsaved edits must still be asked before an idle quit');
+  assert.equal(ctx.window.document.querySelector('.choice-dialog'), null);
+  assert.deepEqual(ctx.calls.answers, []);
+  assert.deepEqual(ctx.calls.writes, []);
+  button(ctx, 'unsaved-' + choice).click();
+  await flush();
+  assert.equal(ctx.window.document.querySelector('.choice-dialog'), null, 'answering unsaved edits must not add an idle exit dialog');
+  await checking;
+  assert.deepEqual(ctx.calls.answers, [{ id: 1026, proceed: choice !== 'cancel' }]);
+  assert.equal(ctx.calls.saves.length, choice === 'save' ? 1 : 0);
+  assert.equal(ctx.calls.writes.length, choice === 'cancel' ? 0 : 1);
+  if (choice === 'save') assert.equal(ctx.disk.get(A), 'x0\nmine');
+});
+
+test('#1023 a failing skip check shows the exit dialog instead of cancelling the quit', async t => {
+  const ctx = setup();
+  t.after(() => ctx.destroy());
+  const detail = idleExit(ctx);
+  ctx.window.api.getSetting = async () => { throw new Error('settings unavailable'); };
+  const checking = ctx.calls.check(1028, 'quit', detail);
+  await flush();
+  const question = ctx.window.document.querySelector('.choice-dialog');
+  assert.ok(question, 'a failing skip check must fall back to the exit dialog');
+  question.querySelector('.choice-dialog-cancel').click();
+  await checking;
+  assert.deepEqual(ctx.calls.answers, [{ id: 1028, proceed: false }]);
+});
+
+for (const [startup, current] of [['off', 'off'], ['auto', 'off'], ['off', 'auto']]) {
+  test('#1023 restore mode ' + startup + ' at startup then ' + current + ' at quit uses the current setting', async t => {
+    const ctx = setup();
+    t.after(() => ctx.destroy());
+    const detail = idleExit(ctx);
+    let settings = { restoreOnStartup: startup };
+    ctx.window.api.getSetting = async key => {
+      assert.equal(key, 'global');
+      return settings;
+    };
+    loadAppFunctions(ctx.context, { functions: ['restoreWorkingSet'], declarations: ['restoreMode'] });
+    ctx.window.createRestorePlanner = () => ({ isSettled: () => true });
+    ctx.window.tickRestorePlanner = async () => {};
+    ctx.window.api.getIndexingState = async () => ({ finished: false });
+    await ctx.window.restoreWorkingSet();
+    assert.equal(vm.runInContext('restoreMode', ctx.context), startup);
+    settings = { restoreOnStartup: current };
+    const checking = ctx.calls.check(1027, 'quit', detail);
+    await flush();
+    const question = ctx.window.document.querySelector('.choice-dialog');
+    if (current === 'off') {
+      assert.ok(question, 'restore mode ' + startup + ' at startup then off at quit must keep the exit dialog');
+      assert.deepEqual(ctx.calls.answers, []);
+      assert.deepEqual(ctx.calls.writes, []);
+      question.querySelector('.choice-dialog-cancel').click();
+      await checking;
+      assert.deepEqual(ctx.calls.answers, [{ id: 1027, proceed: false }]);
+    } else {
+      assert.equal(question, null, 'enabling restore after startup allows an idle quit without the dialog');
+      await checking;
+      assert.deepEqual(ctx.calls.answers, [{ id: 1027, proceed: true }]);
+    }
+  });
+}
+
+for (const [scenario, rows, total, ending] of [
+  ['session', [{ id: 'one', type: 'session' }], '1 session', 'Stop and quit ends 1 session, idle or working, and anything running in it. Conversations are kept and can be resumed.'],
+  ['plain', [{ id: 'plain', type: 'plain' }], '1 plain terminal', 'Stop and quit ends 1 plain terminal and anything running in it.'],
+  ['panel', [{ id: 'panel', type: 'panel', owner: 'owner' }], '1 panel shell', 'Stop and quit ends 1 panel shell and anything running in it.'],
+  ['unknown', [], 'local work', 'Stop and quit ends local work and anything running in it.'],
+]) {
+  for (const field of ['title', 'ending']) test('1023 exit ' + scenario + ' pins ' + field, async t => {
+    const ctx = setup();
+    t.after(() => ctx.destroy());
+    const detail = exitDetail('quit', rows);
+    if (scenario === 'unknown') detail.snapshot.unknown = true;
+    ctx.calls.check(1700, 'quit', detail); await flush();
+    const dialog = ctx.window.document.querySelector('.choice-dialog');
+    if (field === 'title') assert.equal(dialog.querySelector('h2').textContent, 'Stop ' + total + ' and quit?');
+    else assert.equal([...dialog.querySelectorAll('.choice-dialog-body p')].find(p => p.textContent.startsWith('Stop and')).textContent, ending);
+  });
+}
+
+test('1023 moved sessions explain conditional startup restore', async t => {
+  const ctx = setup();
+  t.after(() => ctx.destroy());
+  ctx.calls.check(1701, 'quit', exitDetail()); await flush();
+  const paragraphs = [...ctx.window.document.querySelectorAll('.choice-dialog-body p')];
+  assert.equal(paragraphs.find(p => p.textContent.startsWith('Moved sessions')).textContent, "Moved sessions keep running in the background. They can reopen at the next start according to your startup restore setting, unless it is set to Don't restore.");
 });

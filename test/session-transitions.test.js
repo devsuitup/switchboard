@@ -1461,3 +1461,430 @@ test('a held header-only file is read again only when it changes', () => {
     cleanup(tmp);
   }
 });
+
+const fork302 = fs.readFileSync(path.join(__dirname, 'fixtures/fork-2.1.302.jsonl'), 'utf8');
+
+function fork302Fixture(tmp, extra = {}) {
+  const folder = 'fork-302-project';
+  const dir = path.join(tmp, folder);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'source-id.jsonl'), fork302.replaceAll('fork-302', 'source-id'));
+  const h = setupForkDetection(tmp, extra);
+  const session = makePtySession(folder, {
+    forkFrom: 'source-id', knownJsonlFiles: new Set(['source-id.jsonl']), pty: { pid: 9 },
+  });
+  h.activeSessions.set('temp-id', session);
+  return { ...h, folder, dir, session };
+}
+
+function assertFork302(h) {
+  assert.equal(h.activeSessions.get('fork-302'), h.session, 'CLI 2.1.302 fork must replace the temporary tab key');
+  assert.equal(h.activeSessions.has('temp-id'), false);
+  assert.equal(h.session.realSessionId, 'fork-302');
+  assert.deepEqual(h.events.filter(e => e.channel === 'session-forked').map(e => e.args),
+    [['temp-id', 'fork-302', 'fork']], 'the existing renderer re-key event must be emitted once');
+}
+
+test('fork detection: CLI 2.1.302 custom-title first, new sessionId everywhere, no forkedFrom', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const entries = fork302.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(entries[0].type, 'custom-title');
+    assert.ok(entries.every(e => !e.sessionId || e.sessionId === 'fork-302'));
+    assert.ok(entries.every(e => !Object.hasOwn(e, 'forkedFrom')));
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+    fs.writeFileSync(path.join(h.dir, 'later-fork.jsonl'), fork302.replaceAll('fork-302', 'later-fork'));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+for (const difference of ['uuid', 'message', 'missing-uuid']) {
+  test('fork detection: concurrent session differing in ' + difference + ' is not the CLI 2.1.302 fork', () => {
+    const tmp = mkTmp();
+    try {
+      const h = fork302Fixture(tmp);
+      const unrelated = fork302.trim().split('\n').map(line => {
+        const entry = JSON.parse(line);
+        if (entry.sessionId) entry.sessionId = 'a-unrelated';
+        if (entry.type === 'user') {
+          if (difference === 'uuid') entry.uuid = '33333333-3333-4333-8333-333333333333';
+          if (difference === 'missing-uuid') delete entry.uuid;
+          if (difference === 'message') entry.message.content = 'A different conversation';
+        }
+        return JSON.stringify(entry);
+      }).join('\n') + '\n';
+      fs.writeFileSync(path.join(h.dir, 'a-unrelated.jsonl'), unrelated);
+      fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assert.equal(h.activeSessions.has('a-unrelated'), false, 'an unrelated concurrent transcript must not steal the tab');
+      assertFork302(h);
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork detection: a CLI 2.1.302 title-only write remains eligible when copied messages arrive', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const firstLineEnd = fork302.indexOf('\n') + 1;
+    const file = path.join(h.dir, 'fork-302.jsonl');
+    fs.writeFileSync(file, fork302.slice(0, firstLineEnd));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.has('temp-id'), true);
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false);
+    fs.appendFileSync(file, fork302.slice(firstLineEnd));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+
+test('fork fallback: skips large metadata and matches a compact summary over 8 MiB behind the source tail', async t => {
+  const tmp = mkTmp();
+  try {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.mock.method(process, 'cpuUsage', () => ({ user: 0, system: 0 }));
+    const h = fork302Fixture(tmp);
+    const { source, fork, head } = require('./fixtures/compacted-fork.cjs').writeCompactedFork(h.dir);
+    assert.equal(fork.split('\n')[299].includes('isCompactSummary'), true);
+    assert.equal(fork.indexOf('{"type":"user"'), 1817552);
+    assert.equal(Buffer.byteLength(head), 1067278);
+    assert.throws(() => JSON.parse(head.slice(0, 512 * 1024).split('\n').at(-1)), SyntaxError);
+    assert.throws(() => JSON.parse(fork.slice(0, 512 * 1024).split('\n').at(-1)), SyntaxError);
+    const sourceText = fs.readFileSync(source, 'utf8');
+    assert.ok(Buffer.byteLength(sourceText.slice(sourceText.indexOf('{"type":"user","uuid":"44444444'))) > 8 * 1024 * 1024,
+      'the compact summary must be more than 8 MiB behind EOF');
+    const asyncOpen = fs.promises.open;
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const file = await asyncOpen(...args);
+      const read = file.read.bind(file);
+      file.read = async (...readArgs) => {
+        const result = await read(...readArgs);
+        now += 1000;
+        return result;
+      };
+      return file;
+    });
+    const sourceFds = new Set();
+    const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
+    let sourceBytes = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (file === source) sourceFds.add(fd);
+      return fd;
+    });
+    t.mock.method(fs, 'readSync', (fd, ...args) => {
+      const bytes = read(fd, ...args);
+      if (sourceFds.has(fd)) sourceBytes += bytes;
+      return bytes;
+    });
+    t.mock.method(fs, 'closeSync', fd => { sourceFds.delete(fd); return close(fd); });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    await settleForkScan(h.session);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('fork-302'), h.session, 'compacted fork must match a summary more than 8 MiB behind EOF');
+    assert.ok(sourceBytes < 2 * 1024 * 1024, 'deep source scan must use async reads, not sync reads on the main thread');
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+test('fork fallback: an incomplete last line preserves earlier legacy signals', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'),
+      JSON.stringify({ type: 'mode', forkedFrom: { sessionId: 'source-id' } }) + '\n{"type":"api-request-blob","data":"partial');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('fork-302'), h.session, 'truncated tail must not erase a complete forkedFrom signal');
+  } finally { cleanup(tmp); }
+});
+
+for (const signal of ['copied-turn', 'forkedFrom', 'parentSessionId']) {
+  test('fork fallback: simultaneous forks keep distinct files with ' + signal, () => {
+    const tmp = mkTmp();
+    try {
+      const h = fork302Fixture(tmp);
+      const second = makePtySession(h.folder, { forkFrom: 'source-id', knownJsonlFiles: new Set(['source-id.jsonl']) });
+      h.activeSessions.set('temp-two', second);
+      for (const id of ['a-fork', 'b-fork']) {
+        const content = signal === 'copied-turn' ? fork302.replaceAll('fork-302', id)
+          : JSON.stringify({ type: 'user', ...(signal === 'forkedFrom'
+            ? { forkedFrom: { sessionId: 'source-id' } } : { sessionId: 'source-id' }) }) + '\n';
+        fs.writeFileSync(path.join(h.dir, id + '.jsonl'), content);
+      }
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assert.equal(h.activeSessions.size, 2, 'simultaneous forks must not overwrite the first assigned tab');
+      assert.deepEqual(new Set(h.activeSessions.keys()), new Set(['a-fork', 'b-fork']));
+      assert.deepEqual(new Set(h.activeSessions.values()), new Set([h.session, second]));
+      assert.equal(second.knownJsonlFiles.has('a-fork.jsonl'), false, 'occupied candidates stay eligible for other tabs');
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork fallback: even an exited keyed candidate cannot be overwritten and remains eligible', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const occupied = makePtySession(h.folder, { exited: true });
+    h.activeSessions.set('fork-302', occupied);
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('fork-302'), occupied, 'a keyed candidate must not be overwritten even when exited');
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false);
+    h.activeSessions.delete('fork-302');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+  } finally { cleanup(tmp); }
+});
+
+test('fork launch: its own transcript settles identity before a matching sibling is considered', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    fs.writeFileSync(path.join(h.dir, 'a-sibling.jsonl'), fork302.replaceAll('fork-302', 'a-sibling'));
+    fs.writeFileSync(path.join(h.dir, 'temp-id.jsonl'), '');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('temp-id'), h.session, 'the requested transcript id must win over a sibling fork');
+    assert.equal(h.session.realSessionId, 'temp-id', 'own transcript must end pending fork detection');
+    assert.equal(h.events.filter(e => e.channel === 'session-forked').length, 0);
+    fs.writeFileSync(path.join(h.dir, 'later.jsonl'), fork302.replaceAll('fork-302', 'later'));
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('temp-id'), h.session);
+  } finally { cleanup(tmp); }
+});
+
+async function settleForkScan(session) {
+  while (session._forkScanBusy) await new Promise(resolve => realSetTimeout(resolve, 1));
+}
+
+async function pollFork(predicate) {
+  const until = performance.now() + 2000;
+  while (!predicate() && performance.now() < until) await new Promise(resolve => realSetTimeout(resolve, 5));
+}
+
+for (const repair of [true, false]) {
+  test('fork fallback: capped scan gets exactly one later retry, repair=' + repair, async t => {
+    const tmp = mkTmp();
+    try {
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      t.mock.method(process, 'cpuUsage', () => ({ user: 0, system: 0 }));
+      const timers = [];
+      const h = fork302Fixture(tmp, { setTimeout: fn => { timers.push(fn); return { unref() {} }; } });
+      const source = path.join(h.dir, 'source-id.jsonl');
+      const turn = { type: 'user', uuid: 'buried-turn', message: { role: 'user', content: 'buried' } };
+      const row = JSON.stringify(turn) + '\n';
+      fs.writeFileSync(source, JSON.stringify({ type: 'user', uuid: 'head', message: { content: 'head' } }) + '\n' + row);
+      const padding = JSON.stringify({ type: 'api-request', data: 'x'.repeat(1024 * 1024) }) + '\n';
+      for (let i = 0; i < 68; i++) fs.appendFileSync(source, padding);
+      fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), JSON.stringify({ type: 'custom-title', sessionId: 'fork-302' }) + '\n' + row);
+      sessionTransitions.detectSessionTransitions(h.folder);
+      await settleForkScan(h.session);
+      assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false, 'cap miss must keep the candidate eligible for one retry');
+      assert.equal(timers.length, 1, 'cap miss must schedule a later retry');
+      if (repair) fs.writeFileSync(source, row);
+      now += 1001;
+      timers.shift()();
+      await settleForkScan(h.session);
+      if (timers.length) timers.shift()();
+      if (repair) assertFork302(h);
+      else {
+        assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), true, 'second cap miss must be terminal');
+        for (let i = 0; i < 5; i++) sessionTransitions.detectSessionTransitions(h.folder);
+        assert.equal(timers.length, 0, 'exhausted cap retries must not loop');
+      }
+    } finally { cleanup(tmp); }
+  });
+}
+
+for (const signal of ['copied-turn', 'forkedFrom', 'parentSessionId']) {
+  test('fork grace: a foreign ' + signal + ' cannot steal the requested id before 10 seconds', t => {
+    const tmp = mkTmp();
+    try {
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      const timers = [];
+      const h = fork302Fixture(tmp, { setTimeout: fn => { timers.push(fn); return { unref() {} }; } });
+      h.session._openedAt = now;
+      const content = signal === 'copied-turn' ? fork302 : JSON.stringify({ type: 'user',
+        ...(signal === 'forkedFrom' ? { forkedFrom: { sessionId: 'source-id' } } : { sessionId: 'source-id' }) }) + '\n';
+      fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), content);
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assert.equal(h.activeSessions.get('temp-id'), h.session, 'foreign fork must wait while the requested id is pending');
+      assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false, 'grace must retain the foreign candidate');
+      assert.equal(timers.length, 1, 'grace must arrange a later detection even without another file event');
+      now += 9999;
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assert.equal(h.activeSessions.get('temp-id'), h.session, 'grace must last the full 10 seconds');
+      now++;
+      timers.shift()();
+      assertFork302(h);
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork grace: requested file arriving after a foreign fork settles the original tab', () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    h.session._openedAt = Date.now();
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    fs.writeFileSync(path.join(h.dir, 'temp-id.jsonl'), '');
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.equal(h.activeSessions.get('temp-id'), h.session, 'late requested file must retain its allocated tab');
+    assert.equal(h.session.realSessionId, 'temp-id');
+    assert.equal(h.events.length, 0);
+  } finally { cleanup(tmp); }
+});
+
+test('header budget: ordinary detection stays at 512 KiB and a pending fork upgrades the cached header', t => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    h.session.forkFrom = null;
+    const candidate = path.join(h.dir, 'fork-302.jsonl');
+    fs.writeFileSync(candidate, JSON.stringify({ type: 'api-request', data: 'x'.repeat(600 * 1024) }) + '\n'
+      + JSON.stringify({ type: 'user', sessionId: 'source-id', message: { role: 'user', content: 'copied' } }) + '\n');
+    const fds = new Set();
+    const open = fs.openSync, read = fs.readSync, close = fs.closeSync;
+    let bytes = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => { const fd = open(file, ...args); if (file === candidate) fds.add(fd); return fd; });
+    t.mock.method(fs, 'readSync', (fd, ...args) => { const n = read(fd, ...args); if (fds.has(fd)) bytes += n; return n; });
+    t.mock.method(fs, 'closeSync', fd => { fds.delete(fd); return close(fd); });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assert.ok(bytes <= 512 * 1024, 'ordinary candidates must read no more than 512 KiB');
+    h.session.forkFrom = 'source-id';
+    sessionTransitions.detectSessionTransitions(h.folder);
+    assertFork302(h);
+    assert.ok(bytes > 512 * 1024, 'pending fork must reread a header cached under the smaller budget');
+  } finally { cleanup(tmp); }
+});
+
+
+test('fork fallback: backward search stops at the latest compact boundary', async () => {
+  const tmp = mkTmp();
+  try {
+    const h = fork302Fixture(tmp);
+    const source = path.join(h.dir, 'source-id.jsonl');
+    fs.writeFileSync(source, JSON.stringify({ type: 'user', uuid: 'old-head', message: { content: 'old' } }) + '\n'
+      + fork302.replaceAll('fork-302', 'source-id')
+      + JSON.stringify({ type: 'system', subtype: 'compact_boundary' }) + '\n'
+      + JSON.stringify({ type: 'user', uuid: 'new-summary', message: { content: 'new' } }) + '\n');
+    fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), fork302);
+    sessionTransitions.detectSessionTransitions(h.folder);
+    await pollFork(() => { sessionTransitions.detectSessionTransitions(h.folder); return h.session.knownJsonlFiles.has('fork-302.jsonl'); });
+    assert.equal(h.activeSessions.get('temp-id'), h.session, 'a copied turn before the latest compact boundary must not match');
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), true, 'boundary miss is terminal, not capped');
+  } finally { cleanup(tmp); }
+});
+
+function backwardForkFixture(tmp, extra = {}) {
+  const h = fork302Fixture(tmp, extra);
+  const turn = { type: 'user', sessionId: 'fork-302', uuid: 'backward-target', message: { content: 'copied' } };
+  const source = path.join(h.dir, 'source-id.jsonl');
+  fs.writeFileSync(source, JSON.stringify({ type: 'user', uuid: 'head', message: { content: 'head' } }) + '\n'
+    + JSON.stringify(turn) + '\n'
+    + (JSON.stringify({ type: 'assistant', uuid: 'irrelevant', message: { content: 'x'.repeat(1024) } }) + '\n').repeat(1200));
+  fs.writeFileSync(path.join(h.dir, 'fork-302.jsonl'), JSON.stringify(turn) + '\n');
+  return { ...h, source, turn };
+}
+
+for (const contract of ['prefilter', 'read-slice']) {
+  test('fork fallback: backward scan bounds ' + contract + ' work', async t => {
+    const tmp = mkTmp();
+    try {
+      t.mock.method(process, 'cpuUsage', () => ({ user: 0, system: 0 }));
+      t.mock.method(Date, 'now', () => 100000);
+      const h = backwardForkFixture(tmp);
+      const parse = JSON.parse, open = fs.promises.open;
+      let scanning = false, unrelatedParses = 0, largestRead = 0;
+      t.mock.method(fs.promises, 'open', async (...args) => {
+        const file = await open(...args);
+        const read = file.read.bind(file);
+        file.read = async (buffer, offset, length, position) => {
+          scanning = true;
+          largestRead = Math.max(largestRead, length);
+          return read(buffer, offset, length, position);
+        };
+        return file;
+      });
+      t.mock.method(JSON, 'parse', (line, ...args) => {
+        if (scanning && line.includes('irrelevant')) unrelatedParses++;
+        return parse(line, ...args);
+      });
+      sessionTransitions.detectSessionTransitions(h.folder);
+      await settleForkScan(h.session);
+      scanning = false;
+      sessionTransitions.detectSessionTransitions(h.folder);
+      assertFork302(h);
+      if (contract === 'prefilter') assert.equal(unrelatedParses, 0, 'irrelevant backward lines must not reach JSON.parse');
+      else assert.ok(largestRead <= 512 * 1024, 'backward reads must stay within a 512 KiB slice');
+    } finally { cleanup(tmp); }
+  });
+}
+
+test('fork fallback: CPU time cap is deterministic and excludes async wait time', async t => {
+  const tmp = mkTmp();
+  try {
+    let cpu = 0;
+    t.mock.method(Date, 'now', () => 100000);
+    t.mock.method(process, 'cpuUsage', previous => ({ user: cpu - (previous?.user || 0), system: 0 }));
+    const timers = [];
+    const h = backwardForkFixture(tmp, { setTimeout: fn => { timers.push(fn); return { unref() {} }; } });
+    fs.appendFileSync(h.source, JSON.stringify({ type: 'assistant', uuid: 'different', message: { content: h.turn.uuid } }) + '\n');
+    const parse = JSON.parse, open = fs.promises.open;
+    let scanning = false, reads = 0;
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const file = await open(...args);
+      const read = file.read.bind(file);
+      file.read = (...args) => { scanning = true; reads++; return read(...args); };
+      return file;
+    });
+    t.mock.method(JSON, 'parse', (line, ...args) => {
+      if (scanning && line.includes('different')) cpu += 251000;
+      return parse(line, ...args);
+    });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    await settleForkScan(h.session);
+    assert.equal(h.session._forkScans.get('fork-302.jsonl').result, 'capped', '251 ms of scan CPU must cap the attempt');
+    assert.equal(reads, 1, 'CPU exhaustion must stop before the next read');
+    assert.equal(timers.length, 1, 'CPU cap must schedule a retry');
+    assert.equal(h.session.knownJsonlFiles.has('fork-302.jsonl'), false);
+  } finally { cleanup(tmp); }
+});
+
+test('fork fallback: a rejected completion releases the busy flag and handles its rejection', async t => {
+  const tmp = mkTmp();
+  try {
+    const h = backwardForkFixture(tmp);
+    const then = Promise.prototype.then, open = fs.promises.open;
+    const rejections = [];
+    t.mock.method(Promise.prototype, 'then', function (...args) {
+      const next = then.apply(this, args);
+      then.call(next, undefined, error => { rejections.push(error); });
+      return next;
+    });
+    let closed;
+    const finished = new Promise(resolve => { closed = resolve; });
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      const file = await open(...args);
+      const close = file.close.bind(file);
+      file.close = () => {
+        void close().then(closed);
+        throw new Error('injected close failure');
+      };
+      return file;
+    });
+    sessionTransitions.detectSessionTransitions(h.folder);
+    await finished;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.session._forkScanBusy, false, 'a rejected scan must release the busy flag');
+    assert.ok(rejections.some(error => error.message === 'injected close failure'), 'the injected completion rejection must be exercised');
+  } finally { cleanup(tmp); }
+});

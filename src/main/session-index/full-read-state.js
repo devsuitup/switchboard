@@ -67,7 +67,7 @@ function matchesFullRead(file, serialized, runtime = 'claude', relativePath, tit
   const dependencies = stamp.dependencies;
   if (!dependencies || typeof dependencies !== 'object') return false;
   if (runtime === 'codex') {
-    const codex = require('../../../harnesses/codex');
+    const codex = require('../harnesses/codex');
     const snapshot = titleSnapshot === undefined ? codex.readTitleSnapshot() : titleSnapshot;
     if (!snapshot || !Object.hasOwn(dependencies, 'title')
       || (dependencies.title !== null && typeof dependencies.title !== 'string')
@@ -87,7 +87,7 @@ function sourceRelativePath(row) {
     if (stamp?.format === 1 && stamp.runtime === 'claude' && (row.runtime || 'claude') === 'claude' && safeRelativePath(stamp.relativePath)) return stamp.relativePath;
     if (stamp?.format === 1 && stamp.runtime === 'codex' && row.runtime === 'codex') {
       const file = startupSourcePath('', row.folder, stamp.relativePath);
-      const codex = require('../../../harnesses/codex');
+      const codex = require('../harnesses/codex');
       if (file && row.sessionFile && path.resolve(row.sessionFile) === file && codex.sessionIdFromPath(file) === row.sessionId) return stamp.relativePath;
     }
   } catch {}
@@ -96,7 +96,7 @@ function sourceRelativePath(row) {
 
 function startupFolderPath(projectsDir, folder) {
   if (typeof folder !== 'string') return null;
-  const harness = require('../../../harnesses').harnessForFolder(folder);
+  const harness = require('../harnesses').harnessForFolder(folder);
   if (harness.folderPrefix && folder.startsWith(harness.folderPrefix)) return harness.folderPath(folder);
   return folder && folder !== '.' && folder !== '..' && !/[\\/:]/.test(folder) ? path.join(projectsDir, folder) : null;
 }
@@ -104,7 +104,7 @@ function startupFolderPath(projectsDir, folder) {
 function startupSourcePath(projectsDir, folder, relativePath) {
   const dir = startupFolderPath(projectsDir, folder);
   if (!dir || !safeRelativePath(relativePath)) return null;
-  const harness = require('../../../harnesses').harnessForFolder(folder);
+  const harness = require('../harnesses').harnessForFolder(folder);
   if (harness.folderPrefix && folder.startsWith(harness.folderPrefix) && (relativePath.includes('/') || !harness.sessionIdFromPath(relativePath))) return null;
   return path.join(dir, relativePath);
 }
@@ -139,7 +139,7 @@ function deferStartupSources(result, paths) {
   const rows = [...result.inventory.rows, ...result.sessions];
   const deferred = new Set([...(result.deferred || []), ...paths]);
   const rejected = new Set([...deferred].map(relativePath => {
-    const harness = require('../../../harnesses').harnessForFolder(result.folder);
+    const harness = require('../harnesses').harnessForFolder(result.folder);
     if (harness.folderPrefix && result.folder.startsWith(harness.folderPrefix)) return harness.sessionIdFromPath(relativePath);
     const known = rows.find(row => sourceRelativePath(row) === relativePath);
     if (known) return known.sessionId;

@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setupSidebarDom } = require('./dom-setup');
 const { loadAppFunctions } = require('./app-source');
-const { getHarness } = require('../harnesses');
+const { getHarness } = require('../src/main/harnesses');
 
 function setup(t, effective = {}, platform = 'linux') {
   const ctx = setupSidebarDom();

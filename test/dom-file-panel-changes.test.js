@@ -2398,8 +2398,8 @@ test('a genuine refresh failure still reaches the notice bar in the failure colo
 
 // --- The panel's own X is a second close path -------------------------------
 // `handleClose` clears currentTab and hides the panel directly, without passing
-// through toggleChangesTab — see .ai/contexts/changes-view.md ("Withdrawal
-// reuses the tab's own close control").
+// through toggleChangesTab — see .ai/contexts/changes-view.md ("A dirty
+// buffer is never overwritten, and never lied to").
 
 test('the panel X closes a Changes tab on its own path, not through toggleChangesTab', async () => {
   const ctx = setupFilePanelDom();

@@ -688,7 +688,7 @@ async function runRestore(list, { retryAfterIndexing = !restoreIndexingDone } = 
 }
 
 
-async function prepareBackgroundRestore(session, item, { attachOnly = false, interactive = false, onRefused,
+async function prepareBackgroundRestore(session, item, { attachOnly = false, interactive = false, onRefused, afterRespawn = false,
   pause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const RESTORE_BACKGROUND_VERB_RECONCILE_DESCRIPTOR_CHECK_TIMEOUT_MS = 120000;
   const RESTORE_BACKGROUND_TRANSITIONAL_STATE_MS = 30000;
@@ -696,7 +696,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   let attempts = 0;
   let live;
   let recovery;
-  let respawned = false;
+  let respawned = afterRespawn;
   let unusableFirst = false;
   let polling = false;
   let pollStarted = false;
@@ -752,18 +752,43 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   if (unusableFirst && !respawned && result?.action === 'refuse' && !result.recovery && typeof result.jobId === 'string' && result.jobId
     && /worker is not live/i.test(result.reason || '')) result = { ...result, recovery: 'respawn' };
   const id = sessionActionNoticeId('Restore', session);
+  const nextStep = 'Check the Agents view. Open a conversation from the sidebar to retry attaching or resume an ended session.';
+  const jobLine = (reason, log) => `${sessionActionDescription(session, { log })}, job ${result?.jobId || item.attachJobId || 'unknown'}: ${reason}`;
   const report = (reason, actionLabel, onAction, kind = 'error') => {
-    const member = { id, kind, actionLabel, onAction, session, logText: `${sessionActionDescription(session, { log: true })}, job ${result?.jobId || item.attachJobId || 'unknown'}: ${reason}`, text: `${sessionActionDescription(session)}, job ${result?.jobId || item.attachJobId || 'unknown'}: ${reason}` };
+    const member = { id, kind, actionLabel, onAction, session, label: sessionActionLabel(session), logText: jobLine(reason, true), text: jobLine(reason, false) };
     showAppNotice({ id: 'Restore:background',
       members: [member], mergeMembers: true, persistent: true,
       memberOptions: members => {
         const errors = members.filter(value => value.kind === 'error');
-        return { kind: errors.length ? 'error' : 'info', actionLabel: errors.length === 1 ? errors[0].actionLabel : undefined,
-          onAction: errors.length === 1 ? errors[0].onAction : undefined };
+        const actionable = errors.length ? errors : members.filter(value => value.onAction);
+        return { kind: errors.length ? 'error' : 'info', persistent: errors.length > 0,
+          actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
+          onAction: actionable.length === 1 ? actionable[0].onAction : undefined };
       },
-      message: current => `Background session restore: ${current.map(value => value.text).join('; ')}. Check the Agents view. Open a conversation from the sidebar to retry attaching or resume an ended session.`,
-      logText: current => `Background session restore: ${current.map(value => value.logText).join('; ')}. Check the Agents view. Open a conversation from the sidebar to retry attaching or resume an ended session.`,
+      message: current => {
+        const gone = current.every(value => value.kind !== 'error');
+        const title = current.length === 1
+          ? gone ? `The background worker of ${current[0].label} is gone.` : `Could not reattach ${current[0].label}.`
+          : gone ? `The background workers of ${current.length} sessions are gone.` : `Could not reattach ${current.length} background sessions.`;
+        return `${title}\n${nextStep}`;
+      },
+      details: current => current.map(value => value.text).join('\n'),
+      logText: current => `Background session restore: ${current.map(value => value.logText).join('; ')}. ${nextStep}`,
       dismissOnAction: false });
+  };
+  const reportEnded = reason => {
+    showAppNotice({ id: 'Restore:ended', kind: 'info', mergeMembers: true,
+      members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false) }],
+      message: current => current.length === 1
+        ? '1 ended background job was removed from your open sessions.\nIts conversation stays in the sidebar.'
+        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar.`,
+      details: current => current.map(value => value.text).join('\n'),
+      logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.` });
+  };
+  const release = () => {
+    skippedWorkingSetEntries.delete(item.sessionId);
+    clearDormantRow(item.sessionId);
+    restoreInFlight.delete(item.sessionId);
   };
   const logFailure = outcome => {
     const logId = value => String(value || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
@@ -775,14 +800,20 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     return null;
   }
   if (result?.action === 'retire') {
-    skippedWorkingSetEntries.delete(item.sessionId);
-    clearDormantRow(item.sessionId);
-    restoreInFlight.delete(item.sessionId);
+    release();
     clearAppNotice(id);
-    if (result.reason) report(result.reason, undefined, undefined, 'info');
+    if (result.reason) reportEnded(result.reason);
     schedulePersistWorkingSet();
     return interactive ? { retired: true } : null;
   }
+  if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
+    release();
+    clearAppNotice(id);
+    reportEnded(result.reason);
+    schedulePersistWorkingSet();
+    return null;
+  }
+  const refusalKind = result?.action === 'refuse' && result.workerGone === true && !respawned ? 'info' : 'error';
   const recover = async respawn => {
     if (respawn) {
       try {
@@ -790,7 +821,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
         if (!verb?.ok) { report(verb?.error || 'Respawn returned no result', 'Respawn', () => retry(true)); return null; }
       } catch (err) { report(err.message || String(err), 'Respawn', () => retry(true)); return null; }
     }
-    return prepareBackgroundRestore(session, item, { attachOnly: true });
+    return prepareBackgroundRestore(session, item, { attachOnly: true, afterRespawn: respawn === true });
   };
   const retry = async respawn => {
     const background = await recover(respawn);
@@ -810,17 +841,15 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   }
   if (result?.action === 'respawned-not-attached') report('Respawned, not attached: no live background descriptor within 15 seconds', 'Attach', () => retry(false));
   else if (result?.missing === true) {
-    skippedWorkingSetEntries.delete(item.sessionId);
-    clearDormantRow(item.sessionId);
-    restoreInFlight.delete(item.sessionId);
-    report('The background job no longer exists. Open the conversation from the sidebar to resume it');
+    release();
+    reportEnded('The background job no longer exists. Open the conversation from the sidebar to resume it');
     schedulePersistWorkingSet();
   }
-  else if (result?.recovery === 'respawn') report(result.reason, 'Respawn', () => retry(true));
+  else if (result?.recovery === 'respawn') report(result.reason, 'Respawn', () => retry(true), refusalKind);
   else if (recovery && result?.action === 'refuse' && /worker liveness unknown|background descriptor|worker is not live/i.test(result.reason || '')) {
-    report(`${respawned ? 'Respawned, not attached: ' : ''}${result.reason}`, recovery === 'respawn' ? 'Respawn' : 'Attach', () => retry(recovery === 'respawn'));
+    report(`${respawned ? 'Respawned, not attached: ' : ''}${result.reason}`, recovery === 'respawn' ? 'Respawn' : 'Attach', () => retry(recovery === 'respawn'), refusalKind);
   }
-  else report(result?.reason || 'The background restore backend is unavailable or returned no result');
+  else report(result?.reason || 'The background restore backend is unavailable or returned no result', undefined, undefined, refusalKind);
   return null;
 }
 
@@ -1862,8 +1891,8 @@ async function detachSession(sessionOrId, btn, retryTargets) {
       const noticeId = sessionActionNoticeId('Detach undo', reattach.session);
       const logText = `Detached from ${sessionActionDescription(reattach.session, { log: true })}. ${target.remote
         ? `The session keeps running on ${remoteHostLabel(target.alias)}.` : 'The background session keeps running.'}`;
-      const message = `Detached from ${sessionActionDescription(reattach.session)}. ${target.remote
-        ? `The session keeps running on ${remoteHostLabel(target.alias)}.` : 'The background session keeps running.'}`;
+      const message = `Detached from the session.\n${target.remote
+        ? `The session keeps running on ${remoteHostLabel(target.alias)}.` : 'The background session keeps running.'}\n${sessionActionDescription(reattach.session)}`;
       if (target.remote ? !reattach.session.remoteAttachable
         : typeof reattach.options.jobId !== 'string' || !/^[0-9a-f]{8}$/.test(reattach.options.jobId)) {
         showAppNotice({ id: noticeId, kind: 'info', sessions: [reattach.session],
@@ -1873,7 +1902,7 @@ async function detachSession(sessionOrId, btn, retryTargets) {
       showAppNotice({ id: noticeId, kind: 'undo', sessions: [reattach.session],
         message, logText,
         actionLabel: 'Undo', onAction: async () => {
-          showAppNotice({ id: noticeId, kind: 'info', sessions: [reattach.session], message: `Reattaching to ${sessionActionDescription(reattach.session)}…`, logText: `Reattaching to ${sessionActionDescription(reattach.session, { log: true })}…` });
+          showAppNotice({ id: noticeId, kind: 'info', sessions: [reattach.session], message: `Reattaching to the session…\n${sessionActionDescription(reattach.session)}`, logText: `Reattaching to ${sessionActionDescription(reattach.session, { log: true })}…` });
           if (reattach.entry && !reattach.entry.closed && result?.error !== 'not running') {
             const detachExitTimeoutMs = 3000;
             let detachTimer;
@@ -1887,20 +1916,20 @@ async function detachSession(sessionOrId, btn, retryTargets) {
           }
           if (reattach.entry && openSessions.get(id) === reattach.entry && !reattach.entry.closed) {
             showAppNotice({ id: noticeId, kind: 'error', sessions: [reattach.session],
-              message: `The session is still detaching from ${sessionActionDescription(reattach.session)}. Open it from the sidebar to retry.`, logText: `The session is still detaching from ${sessionActionDescription(reattach.session, { log: true })}. Open it from the sidebar to retry.` });
+              message: `The session is still detaching.\nOpen it from the sidebar to retry.\n${sessionActionDescription(reattach.session)}`, logText: `The session is still detaching from ${sessionActionDescription(reattach.session, { log: true })}. Open it from the sidebar to retry.` });
             return;
           }
           let check;
           try { if (!target.remote) check = await window.api.bgAgentLiveJob?.(id); } catch {}
           if (check?.known === true && !check.job) {
             showAppNotice({ id: noticeId, kind: 'error', sessions: [reattach.session],
-              message: `The background job has ended for ${sessionActionDescription(reattach.session)}; there is nothing to reattach.`, logText: `The background job has ended for ${sessionActionDescription(reattach.session, { log: true })}; there is nothing to reattach.` });
+              message: `The background job has ended.\nThere is nothing to reattach.\n${sessionActionDescription(reattach.session)}`, logText: `The background job has ended for ${sessionActionDescription(reattach.session, { log: true })}; there is nothing to reattach.` });
             return;
           }
           try {
             const row = sessionMap.get(reattach.session.sessionId) || reattach.session;
             if (target.remote && !row.remoteAttachable) {
-              showAppNotice({ id: noticeId, kind: 'info', message: `The session is no longer attachable on ${remoteHostLabel(target.alias)}. Open it from the sidebar to view its transcript.` });
+              showAppNotice({ id: noticeId, kind: 'info', message: `Cannot reattach to the session.\nOpen it from the sidebar to view its transcript.\nHost: ${remoteHostLabel(target.alias)}.`, logText: `The session is no longer attachable on ${remoteHostLabel(target.alias)}. Open it from the sidebar to view its transcript.` });
               return;
             }
             const opened = target.remote
@@ -1910,11 +1939,11 @@ async function detachSession(sessionOrId, btn, retryTargets) {
               clearAppNotice(noticeId);
               return false;
             }
-            showAppNotice({ id: noticeId, kind: 'info', sessions: [reattach.session], message: `Reattached to ${sessionActionDescription(reattach.session)}.`, logText: `Reattached to ${sessionActionDescription(reattach.session, { log: true })}.` });
+            showAppNotice({ id: noticeId, kind: 'info', sessions: [reattach.session], message: `Reattached to the session.\n${sessionActionDescription(reattach.session)}`, logText: `Reattached to ${sessionActionDescription(reattach.session, { log: true })}.` });
             return opened;
           } catch (error) {
             showAppNotice({ id: noticeId, kind: 'error', sessions: [reattach.session],
-              message: `Could not reattach to ${sessionActionDescription(reattach.session)}: ${error?.message || error || 'unknown error'}.`, logText: `Could not reattach to ${sessionActionDescription(reattach.session, { log: true })}: ${error?.message || error || 'unknown error'}.` });
+              message: `Could not reattach to the session.\nOpen the session from the sidebar to retry.\n${sessionActionDescription(reattach.session)}: ${error?.message || error || 'unknown error'}.`, logText: `Could not reattach to ${sessionActionDescription(reattach.session, { log: true })}: ${error?.message || error || 'unknown error'}.` });
           }
         } });
     }
@@ -2000,14 +2029,18 @@ async function attachBackgroundContinuation(entry, background) {
       clearAppNotice(sessionActionNoticeId('Attach background', entry.session));
       syncPtySizeAfterOpen(entry, result);
     } else showSessionActionFailure('Attach background', entry.session, entry.openError,
-      'The conversation now runs in the background. Open it from the sidebar to retry attaching.');
+      'The conversation now runs in the background. Open it from the sidebar to retry attaching.', undefined,
+      { message: `Could not attach to the background session.\nOpen it from the sidebar to retry attaching.\n"${sessionActionLabel(entry.session)}" now runs in the background.`,
+        details: `${sessionActionDescription(entry.session)}\n${entry.openError}` });
   } catch (err) {
     if (openSessions.get(sessionId) !== entry) return;
     settlePtyOpen(sessionId, null);
     entry.closed = true;
     entry.openError = err.message;
     showSessionActionFailure('Attach background', entry.session, err,
-      'The conversation now runs in the background. Open it from the sidebar to retry attaching.');
+      'The conversation now runs in the background. Open it from the sidebar to retry attaching.', undefined,
+      { message: `Could not attach to the background session.\nOpen it from the sidebar to retry attaching.\n"${sessionActionLabel(entry.session)}" now runs in the background.`,
+        details: `${sessionActionDescription(entry.session)}\n${err?.message || err || 'The backend is unavailable or returned no result'}` });
   } finally {
     schedulePersistWorkingSet();
     pollActiveSessions();
@@ -2030,7 +2063,7 @@ function markExitBackground(enrollment, sessionId, background) {
 function exitBackgroundFailure(name, result) {
   const reason = result?.code === 'busy-timeout' ? 'still working after 10 minutes. Quit again once it is idle, or stop it.'
     : result?.code === 'needs-answer' ? 'needs an answer in its terminal. Answer it, then quit again, or stop it.'
-      : result?.error || (result?.code === 'cancelled' ? 'Moving was cancelled.' : result?.code === 'pending' ? 'The handoff is not confirmed.' : 'The handoff backend is unavailable or returned no confirmed result.');
+      : result?.error || (['cancelled', 'declined'].includes(result?.code) ? 'Moving was cancelled.' : result?.code === 'pending' ? 'The handoff is not confirmed.' : 'The handoff backend is unavailable or returned no confirmed result.');
   return name + ': ' + reason;
 }
 
@@ -2038,8 +2071,8 @@ function showExitBackgroundProgress(batch) {
   if (batch.external || batch.finished) return;
   const confirmed = [...batch.entries.values()].filter(row => row.result?.ok).length;
   const verb = batch.detail.action === 'update' ? 'update' : batch.detail.action === 'close' ? 'close' : window.api.platform === 'win32' ? 'exit' : 'quit';
-  const lines = [`Moving ${batch.entries.size} to background before ${verb}: ${confirmed} of ${batch.entries.size} confirmed`];
-  const logLines = [...lines];
+  const lines = [];
+  const logLines = [];
   for (const row of batch.entries.values()) {
     if (row.result && !row.result.ok) lines.push(exitBackgroundFailure(row.name, row.result));
     else if (row.phase === 'waiting') lines.push(row.name + ' waits for its turn to end');
@@ -2049,6 +2082,9 @@ function showExitBackgroundProgress(batch) {
     else if (row.phase === 'waiting') logLines.push(id + ' waits for its turn to end');
     else if (row.phase === 'confirming') logLines.push(id + ' asks you to confirm in its terminal');
   }
+  const header = ['Moving sessions to the background.', `Switchboard is preparing to ${verb}.${lines.length ? ' Check the sessions below.' : ''} ${confirmed} of ${batch.entries.size} confirmed.`];
+  lines.unshift(...header);
+  logLines.unshift(...header);
   showAppNotice({ id: 'exit-background', kind: 'info', persistent: true, dismissible: false,
     sessions: [...batch.entries.values()].map(row => ({ sessionId: row.id, name: row.name })),
     message: lines.join('\n'), logText: logLines.join('\n'), actionLabel: 'Cancel', dismissOnAction: false,
@@ -2129,12 +2165,17 @@ async function recoverExitBackground(batch) {
     row.entry.backgroundAttach = attachBackgroundContinuation(row.entry, row.result);
     return row.entry.backgroundAttach;
   }));
+  const lines = name => [...failures.map(row => exitBackgroundFailure(name(row), row.result)),
+    ...(confirmed.length ? ['Moved: ' + confirmed.map(name).join(', ')] : [])].join('\n');
+  const verb = batch.detail.action === 'update' ? 'Update' : batch.detail.action === 'close' ? 'Close' : window.api.platform === 'win32' ? 'Exit' : 'Quit';
   const message = batch.saveError
-    ? 'The moved sessions run in the background, but Switchboard could not save them for the next start, so it stayed open: ' + batch.saveError
-    : `Switchboard stayed open. ${confirmed.length} of ${batch.entries.size} sessions moved to the background; nothing was stopped.` + (failures.length ? '\n' + failures.map(row => exitBackgroundFailure(row.name, row.result)).join('\n') : '');
-  const logText = batch.saveError ? message
-    : `Switchboard stayed open. ${confirmed.length} of ${batch.entries.size} sessions moved to the background; nothing was stopped.` + (failures.length ? '\n' + failures.map(row => exitBackgroundFailure(row.id.slice(0, 8), row.result)).join('\n') : '');
-  showAppNotice({ id: 'exit-background-failure', kind: 'error', message, logText,
+    ? 'Switchboard stayed open.\nCheck the save error in Details before trying again. Moved sessions keep running in the background.'
+    : failures.length
+      ? `Switchboard stayed open.\nCheck Details for each session, then try again or stop it. ${failures.length} of ${batch.entries.size} sessions could not move to the background.`
+      : `Switchboard stayed open.\n${verb} again when you are ready. ${confirmed.length} of ${batch.entries.size} sessions moved to the background and keep running there.`;
+  const details = batch.saveError || lines(row => row.name);
+  const logText = `${message}\nSessions: ${[...batch.entries.values()].map(row => row.id.slice(0, 8)).join(', ')}\n${batch.saveError || lines(row => row.id.slice(0, 8))}`;
+  showAppNotice({ id: 'exit-background-failure', kind: 'error', message: `${message}\nSessions: ${[...batch.entries.values()].map(row => row.name).join(', ')}`, details, logText,
     sessions: [...batch.entries.values()].map(row => ({ sessionId: row.id, name: row.name })) });
 }
 
@@ -2172,6 +2213,36 @@ function clearExternalExitBackground() {
 window.clearExternalExitBackground = clearExternalExitBackground;
 
 function initExitBackgroundControl() {
+  const questions = new Map();
+  window.api.onBgContinuationChoiceCancel?.(token => {
+    const cancel = questions.get(token);
+    questions.delete(token);
+    cancel?.(null);
+  });
+  window.api.onBgContinuationChoice?.(async (token, sessionId, jobs) => {
+    let choice = 'cancel';
+    const closeWith = new Promise(resolve => questions.set(token, resolve));
+    try {
+      const session = openSessions.get(sessionId)?.session || sessionMap.get(sessionId) || { sessionId };
+      const label = session.name || session.aiTitle || session.summary || sessionId;
+      const messageParts = [
+        ['An older background job may still be running.'],
+        ['Session: ', { session, label }],
+        ...jobs.map(job => ['Old job: ', { session: { sessionId: job.sessionId }, label: job.name || job.id }, ' (' + job.id + ').']),
+        ['Cancel keeps this session in the foreground. Other sessions in the batch continue.'],
+      ];
+      const result = await appChoose({ title: 'Choose what to do with the old background job.', messageParts,
+        sessions: [session, ...jobs.map(job => ({ sessionId: job.sessionId, name: job.name }))],
+        options: [
+          { id: 'stop', label: 'Stop the old job', detail: 'Stop it, check that it ended, then move this session to the background.' },
+          { id: 'keep', label: 'Keep it and continue', detail: 'Continue with another job that may share the same name and receive different messages.' },
+        ], selectedId: 'stop', confirmLabel: 'Continue', closeWith,
+        onShown: () => window.api.showBgContinuationChoice(token) });
+      if (result && ['stop', 'keep'].includes(result.choice)) choice = result.choice;
+    } catch {} finally {
+      if (questions.delete(token)) window.api.answerBgContinuationChoice(token, choice);
+    }
+  });
   window.api.onExitBackgroundProgress?.((attempt, event) => {
     const batch = exitBackgroundAttempts.get(attempt);
     const row = batch?.entries.get(event.id);
@@ -2197,7 +2268,10 @@ async function sendSessionToBackground(sessionId) {
     const pending = !!openSessions.get(sessionId)?.backgrounding;
     showSessionActionFailure('Send to background', source, reason,
       pending ? 'Wait for the handoff to finish and check this terminal.' : 'Continue working in its own terminal, or open the session from the sidebar to check its state.',
-      undefined, pending ? { headline: 'Moving to the background', kind: 'info' } : {});
+      undefined, { headline: pending ? 'Moving to the background' : undefined, kind: pending ? 'info' : 'error',
+        message: pending ? 'Moving to the background.\nWait for it to finish and check this terminal.'
+          : `Could not send this session to the background.\n${reason}.`,
+        details: `${sessionActionDescription(source)}\n${pending ? 'Wait for the handoff to finish and check this terminal.' : 'Continue working in its own terminal, or open the session from the sidebar to check its state.'}` });
     return;
   }
   const oldEntry = openSessions.get(sessionId);
@@ -2212,10 +2286,11 @@ async function sendSessionToBackground(sessionId) {
     let result = await window.api.sendSessionToBackground(sessionId);
     if (result?.code === 'busy') {
       // see .ai/contexts/bg-agents.md ("Send to background")
-      if (!await appConfirm({ title: 'Send to background now?', message: 'Claude is working in this session. Sending /bg now interrupts the running tool: Claude sees it as killed and finishes the turn in the background. Wait for the turn to end, or send it now.', confirmLabel: 'Send now' })) return;
+      if (!await appConfirm({ title: 'Sending now stops the running command.', message: 'Claude ends this turn in the background. To avoid this, cancel and send again when Claude is idle.', confirmLabel: 'Send now' })) return;
       if (openSessions.get(sessionId) !== oldEntry) return;
       result = await window.api.sendSessionToBackground(sessionId, { force: true });
     }
+    if (result?.code === 'declined') return;
     if (!result?.ok) throw new Error(result?.error || 'The handoff backend is unavailable or returned no result');
     destination = { ...source, sessionId: result.sessionId };
     clearAppNotice(sessionActionNoticeId('Send to background', source));
@@ -2223,7 +2298,9 @@ async function sendSessionToBackground(sessionId) {
     if (openSessions.get(result.sessionId) === oldEntry && oldEntry.backgroundAttach) {
       await oldEntry.backgroundAttach;
       if (oldEntry.closed) showSessionActionFailure('Attach background', destination, oldEntry.openError,
-        'The conversation now runs in the background. Open it from the sidebar to retry attaching.');
+        'The conversation now runs in the background. Open it from the sidebar to retry attaching.', undefined,
+        { message: `Could not attach to the background session.\nOpen it from the sidebar to retry attaching.\n"${sessionActionLabel(destination)}" now runs in the background.`,
+          details: `${sessionActionDescription(destination)}\n${oldEntry.openError || 'The backend is unavailable or returned no result'}` });
       else {
         clearAppNotice(sessionActionNoticeId('Attach background', destination));
         showRestoreNotice('background-info:' + result.sessionId, `${name} now runs in the background. Closing this tab detaches it; the session keeps running.`, { ...destination, name }, { logText: `${result.sessionId.slice(0, 8)} now runs in the background. Closing this tab detaches it; the session keeps running.` });
@@ -2267,10 +2344,13 @@ async function sendSessionToBackground(sessionId) {
       clearAppNotice(sessionActionNoticeId('Attach background', destination));
       showRestoreNotice('background-info:' + result.sessionId, `${name} now runs in the background. Closing this tab detaches it; the session keeps running.`, { ...destination, name }, { logText: `${result.sessionId.slice(0, 8)} now runs in the background. Closing this tab detaches it; the session keeps running.` });
     } else showSessionActionFailure('Attach background', destination, attachError || entry?.openError || 'the attach tab did not open',
-      'The conversation now runs in the background. Open it from the sidebar to retry attaching.');
+      'The conversation now runs in the background. Open it from the sidebar to retry attaching.', undefined,
+      { message: `Could not attach to the background session.\nOpen it from the sidebar to retry attaching.\n"${sessionActionLabel(destination)}" now runs in the background.`,
+        details: `${sessionActionDescription(destination)}\n${attachError || entry?.openError || 'the attach tab did not open'}` });
   } catch (err) {
     showSessionActionFailure(destination ? 'Attach background' : 'Send to background', destination || source, err,
-      'Open the conversation from the sidebar to check where it is running, then retry the action.');
+      'Open the conversation from the sidebar to check where it is running, then retry the action.', undefined,
+      destination ? {} : { message: `Could not send this session to the background.\n${err?.message || err || 'The backend is unavailable or returned no result'}`, details: `${sessionActionDescription(source)}\nOpen the conversation from the sidebar to check where it is running, then retry the action.` });
   } finally {
     oldEntry.backgrounding = false;
     updateTerminalHeader();
@@ -3066,7 +3146,9 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
           await new Promise(resolve => setTimeout(resolve, 500));
         }
         if (!current) {
-          showSessionActionFailure('Attach background', session, error || `Job ${jobId} was respawned but has no live background descriptor`, 'Check the background session in the Agents view.');
+          showSessionActionFailure('Attach background', session, error || `Job ${jobId} was respawned but has no live background descriptor`, 'Check the background session in the Agents view.', undefined,
+            { message: `${error ? 'Respawn failed.' : 'The respawned job did not appear.'}\nCheck the job in the Agents view.\nSession: "${sessionActionLabel(session)}".`,
+              details: `${sessionActionDescription(session)}\n${error || `Job ${jobId} was respawned but has no live background descriptor`}` });
           return false;
         }
         customOptions = { type: 'attach', jobId, cwd: current.cwd || session.projectPath };
@@ -3221,7 +3303,9 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
     if (automatic || entry.attach) {
       showSessionActionFailure(automatic ? 'Restore' : 'Attach background', session, backgroundRestoreJobId ? `Job ${backgroundRestoreJobId}: ${result.error}` : result.error,
         entry.attach ? 'Check the background session in the Agents view, then open it from the sidebar to retry attaching.'
-          : 'Check the transcript and connection, then open the session from the sidebar to retry restoring.');
+          : 'Check the transcript and connection, then open the session from the sidebar to retry restoring.', undefined,
+        automatic ? {} : { message: `Could not attach to the background session.\nCheck it in the Agents view, then open it from the sidebar to retry attaching.\nSession: "${sessionActionLabel(session)}".`,
+          details: `${sessionActionDescription(session)}\n${backgroundRestoreJobId ? `Job ${backgroundRestoreJobId}: ${result.error}` : result.error}` });
       const held = skippedWorkingSetEntries.get(sessionId);
       const index = restoreSavedIndex.get(sessionId) ?? [...openSessions.keys()].indexOf(sessionId);
       onOpenError?.(result.error);

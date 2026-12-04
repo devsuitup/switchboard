@@ -196,6 +196,7 @@ const rendererCrossFileGlobals = {
   clearAppNotice: 'readonly',
   sessionActionNoticeId: 'readonly',
   sessionActionDescription: 'readonly',
+  sessionActionLabel: 'readonly',
   showSessionActionFailure: 'readonly',
   SIDEBAR_WORKTREE_RE: 'readonly',
   worktreeParentPath: 'readonly',
@@ -836,7 +837,6 @@ module.exports = [
   {
     files: [
       '*.js',
-      'harnesses/**/*.js',
       'workers/**/*.js',
       'scripts/**/*.{js,cjs}',
       'src/main/**/*.js',
@@ -860,7 +860,7 @@ module.exports = [
 
   // Tests: node:test, Node globals
   {
-    files: ['test/**/*.js', 'test/**/*.test.js', 'test/fixtures/trigger-*.cjs', 'test/get-projects-handler.cjs'],
+    files: ['test/**/*.js', 'test/**/*.test.js', 'test/fixtures/trigger-*.cjs', 'test/fixtures/assert-named-test-blocked.cjs', 'test/fixtures/assert-named-test-overflow.cjs', 'test/get-projects-handler.cjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'commonjs',

@@ -9,7 +9,7 @@ const {
   dispatchRefusal, isHostedJob, SESSION_ID_RE, sessionIdFromLinkScanPath, sessionIdField,
 } = require('./bg-agents-roster');
 const { resolveProjectRoots, projectRootFromPattern, worktreeRootFromPattern } = require('../../../project-root');
-const { classifyWorkerLiveness, workerTimestamp } = require('./bg-worker-liveness');
+const { classifyWorkerLiveness, liveWorkerIdentity, workerIdentityEnded, workerTimestamp } = require('./bg-worker-liveness');
 const { createContinuationReader } = require('./bg-handoff');
 
 const DEFAULT_JOBS_DIR = path.join(os.homedir(), '.claude', 'jobs');
@@ -358,8 +358,10 @@ function transcriptAvailable(entry) {
 async function workerSample(force = false) {
   const sessionState = cliSessionState;
   const rosterFile = daemonRosterPath;
-  try { await sessionState?.refreshProcessTable?.({ force }); } catch {}
-  const processEvidence = sessionState?.readWorkerProcessEvidence?.() || {};
+  let refreshFailed = false;
+  try { await sessionState?.refreshProcessTable?.({ force }); } catch { refreshFailed = true; }
+  const processEvidence = { ...sessionState?.readWorkerProcessEvidence?.() };
+  if (refreshFailed) processEvidence.processTableFresh = false;
   let daemonRoster = null;
   try {
     const raw = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
@@ -377,27 +379,30 @@ function unchangedWorkerJob(job) {
     && (!latest.sessionId || latest.sessionId === job.sessionId);
 }
 
-async function workerEvidence(job, allStates = false) {
-  if (!allStates && !['running', 'working', 'blocked'].includes(job.state)) return undefined;
+async function workerEvidence(job, allStates = false, { previousWorker, fresh = false } = {}) {
+  if (!allStates && !['running', 'working', 'blocked'].includes(job.state)) return {};
   const gen = generation;
-  const first = await workerSample();
-  if (gen !== generation) return 'unknown';
+  const first = await workerSample(fresh);
+  if (gen !== generation) return { liveness: 'unknown' };
   const evidence = classifyWorkerLiveness(job, first);
-  if (evidence === 'dead') return unchangedWorkerJob(job) ? 'dead' : 'unknown';
-  if (evidence !== 'unknown' || !first.processTableFresh || !first.roster
+  if (evidence === 'live') return { liveness: 'live', workerIdentity: liveWorkerIdentity(job, first) };
+  if (evidence === 'dead' || workerIdentityEnded(job, previousWorker, first)) {
+    return { liveness: unchangedWorkerJob(job) ? 'dead' : 'unknown' };
+  }
+  if (fresh || !first.processTableFresh || !first.roster
     || !Number.isInteger(first.roster.supervisorPid) || first.roster.supervisorPid <= 0
     || typeof first.tableEntry !== 'function' || first.tableEntry(first.roster.supervisorPid)
-    || !(workerTimestamp(first.roster.updatedAt) >= workerTimestamp(job.updatedAt))) return evidence;
+    || !(workerTimestamp(first.roster.updatedAt) >= workerTimestamp(job.updatedAt))) return { liveness: evidence };
   for (let round = 0, wait = 1000; round < 2 && wait > 0; round++) {
     await new Promise(resolve => setTimeout(resolve, wait));
-    if (gen !== generation) return 'unknown';
+    if (gen !== generation) return { liveness: 'unknown' };
     wait = Math.min(1000, first.observedAt + 1000 - Date.now());
   }
   const confirmed = classifyWorkerLiveness(job, first, await workerSample(true));
-  return gen !== generation || confirmed === 'dead' && !unchangedWorkerJob(job) ? 'unknown' : confirmed;
+  return { liveness: gen !== generation || confirmed === 'dead' && !unchangedWorkerJob(job) ? 'unknown' : confirmed };
 }
 
-async function conversationCheck(id, { workerLiveness = true } = {}) {
+async function conversationCheck(id, { workerLiveness = true, previousWorker, freshWorker = false } = {}) {
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { known: false, reason: 'invalid background session id' };
   const gen = generation;
   let job, resumeSessionId, raw;
@@ -418,18 +423,22 @@ async function conversationCheck(id, { workerLiveness = true } = {}) {
     .filter(Boolean))];
   if (!sessionIds.length) return { known: false, reason: `job ${id} does not name its conversation` };
   const identified = { ...job, id, sessionId: job.sessionId || entry?.sessionId };
-  const evidence = workerLiveness ? await workerEvidence(identified, workerLiveness === 'all') : undefined;
+  const { liveness: evidence, workerIdentity } = workerLiveness
+    ? await workerEvidence(identified, workerLiveness === 'all', { previousWorker, fresh: freshWorker }) : {};
   if (gen !== generation) return { known: false, reason: 'background agent service changed while checking the worker' };
-  return { known: true, sessionIds, state: job.state, workerLiveness: evidence,
+  return { known: true, sessionIds, state: job.state, workerLiveness: evidence, workerIdentity,
     continuationSessionIds: [...new Set([...sessionIds.filter(sid => SESSION_ID_RE.test(sid)), resumeSessionId].filter(Boolean))],
     hosted: isHostedJob(identified, liveDescriptors(), evidence) };
 }
 
-async function continuationJobCheck(sessionId, { excludeJobId, workerLiveness = new Map() } = {}) {
+async function continuationJobCheck(sessionId, { excludeJobId, workerLiveness = new Map(), previousWorkers = new Map(), stoppedJobIds = new Set() } = {}) {
   const pending = [sessionId], seen = new Set(), owners = new Map();
   const evidence = new Map(workerLiveness);
+  const unknownJobs = [];
+  let uncertain = null;
   // see .ai/contexts/bg-agents.md ("Continuations already hosted")
-  const unknown = reason => ({ known: false, reason, ...(owners.size ? { jobs: [...owners.values()] } : {}) });
+  const unknown = reason => ({ known: false, reason, ...(owners.size ? { jobs: [...owners.values()] } : {}),
+    ...(unknownJobs.length ? { unknownJobs } : {}) });
   while (pending.length) {
     const id = pending.shift().toLowerCase();
     if (seen.has(id)) continue;
@@ -439,22 +448,27 @@ async function continuationJobCheck(sessionId, { excludeJobId, workerLiveness = 
       let names;
       try { names = fs.readdirSync(jobsDir); }
       catch (err) { if (err.code !== 'ENOENT') return unknown('cannot read background jobs'); names = []; }
-      let uncertain = null;
       for (const jobId of names.filter(name => JOB_ID_RE.test(name) && name !== excludeJobId)) {
         let job;
         try { job = parseJobState(fs.readFileSync(path.join(jobsDir, jobId, 'state.json'), 'utf8')); } catch {}
         const sid = job?.sessionId || roster.find(entry => entry.id === jobId)?.sessionId;
         if (sid?.toLowerCase() !== id) continue;
-        if (['stopped', 'failed'].includes(job?.state)) continue;
+        if (['stopped', 'failed'].includes(job?.state) && !stoppedJobIds.has(jobId)) continue;
         const candidate = { ...job, id: jobId, sessionId: sid };
-        const liveness = await workerEvidence(candidate, true);
+        const { liveness } = await workerEvidence(candidate, true, { previousWorker: previousWorkers.get(jobId), fresh: previousWorkers.has(jobId) });
+        if (liveness === 'live' && stoppedJobIds.has(jobId)) return unknown('worker for stopped job ' + jobId + ' is live again');
+        if (['stopped', 'failed'].includes(job?.state)) continue;
         if (liveness === 'live' && isHostedJob(candidate, liveDescriptors(), liveness)) owners.set(jobId, { id: jobId, state: job?.state, sessionId: id });
-        if (liveness !== 'live' && liveness !== 'dead') { uncertain ??= 'worker liveness unknown for continuation job ' + jobId; continue; }
+        if (liveness !== 'live' && liveness !== 'dead') {
+          unknownJobs.push({ id: jobId, name: job?.name || roster.find(entry => entry.id === jobId)?.name || '', sessionId: id, state: job?.state });
+          uncertain ??= 'worker liveness unknown for continuation job ' + jobId;
+          continue;
+        }
         evidence.set(jobId, liveness);
       }
-      if (uncertain) return unknown(uncertain);
-      const owner = liveJobCheck(id, { workerLiveness: evidence, excludeJobId });
-      if (!owner.known) return unknown(owner.reason);
+      const owner = liveJobCheck(id, { workerLiveness: evidence, excludeJobId,
+        excludeJobIds: new Set(unknownJobs.map(job => job.id)) });
+      if (!owner.known) uncertain ??= owner.reason;
       if (owner.job) owners.set(owner.job.id, { ...owner.job, sessionId: id });
     }
     const file = resolveTranscriptPath?.(id);
@@ -465,6 +479,7 @@ async function continuationJobCheck(sessionId, { excludeJobId, workerLiveness = 
     if (!ids) return unknown('cannot read conversation continuations for ' + id);
     pending.push(...ids);
   }
+  if (uncertain) return unknown(uncertain);
   if (owners.size > 1) return unknown('multiple live continuation jobs; check the Agents view');
   return { known: true, job: owners.values().next().value || null };
 }
@@ -575,7 +590,7 @@ async function runVerb(verb, id) {
   try { fresh = parseJobState(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')); } catch {}
   const job = { ...live, ...fresh, id, state: fresh?.state || live?.state,
     sessionId: fresh?.sessionId || live?.sessionId };
-  const evidence = verb === 'stop' ? undefined : await workerEvidence(job);
+  const { liveness: evidence } = verb === 'stop' ? {} : await workerEvidence(job);
   if (gen !== generation) return { ok: false, refused: true, error: 'background agent service changed while checking the worker; retry the action' };
   if (verb !== 'stop' && job.state === 'running' && evidence === 'unknown') {
     return { ok: false, refused: true, error: `cannot tell whether job ${id}'s worker is running — not ${verb === 'rm' ? 'deleted' : 'respawned'}` };
@@ -615,7 +630,8 @@ async function dispatch(fields) {
   } finally { admission.release(); }
 }
 
-function liveJobCheck(sessionId, { workerLiveness = new Map(), excludeJobId } = {}) {
+function liveJobCheck(sessionId, { workerLiveness = new Map(), excludeJobId, excludeJobIds = new Set() } = {}) {
+  const excluded = new Set([...excludeJobIds, excludeJobId]);
   const key = typeof sessionId === 'string' ? sessionId.toLowerCase() : '';
   if (!key) return { known: true, job: null };
   const sameSession = (sid) => typeof sid === 'string' && sid.toLowerCase() === key;
@@ -624,13 +640,13 @@ function liveJobCheck(sessionId, { workerLiveness = new Map(), excludeJobId } = 
   let names;
   try { names = fs.readdirSync(jobsDir); } catch (err) {
     if (!(err && err.code === 'ENOENT')) return { known: false, reason: `cannot read ${jobsDir}: ${err && err.message}` };
-    const cached = roster.find(e => e.id !== excludeJobId && isHostedJob(e, descriptors, workerLiveness.get(e.id)) && sameSession(e.sessionId));
+    const cached = roster.find(e => !excluded.has(e.id) && isHostedJob(e, descriptors, workerLiveness.get(e.id)) && sameSession(e.sessionId));
     return { known: true, job: cached ? { id: cached.id, state: cached.state } : null };
   }
   let unknown = null;
   const read = new Set();
   for (const id of names) {
-    if (!JOB_ID_RE.test(id) || id === excludeJobId) continue;
+    if (!JOB_ID_RE.test(id) || excluded.has(id)) continue;
     let parsed;
     try { parsed = parseJobState(fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8')); } catch (err) {
       if (!(err && err.code === 'ENOENT')) unknown = unknown || `cannot read job ${id}`;
@@ -644,7 +660,7 @@ function liveJobCheck(sessionId, { workerLiveness = new Map(), excludeJobId } = 
     if (!sid) { unknown = unknown || `live job ${id} does not name its session`; continue; }
     if (sameSession(sid)) return { known: true, job: { id, state: parsed.state } };
   }
-  const cached = roster.find(e => e.id !== excludeJobId && !read.has(e.id) && isHostedJob(e, descriptors, workerLiveness.get(e.id)) && sameSession(e.sessionId));
+  const cached = roster.find(e => !excluded.has(e.id) && !read.has(e.id) && isHostedJob(e, descriptors, workerLiveness.get(e.id)) && sameSession(e.sessionId));
   if (cached) return { known: true, job: { id: cached.id, state: cached.state } };
   return unknown ? { known: false, reason: unknown } : { known: true, job: null };
 }

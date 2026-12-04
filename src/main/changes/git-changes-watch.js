@@ -90,4 +90,4 @@ function createChangesWatchRegistry(deps) {
   return { watch, unwatch, closeAll, size: () => entries.size };
 }
 
-module.exports = { createChangesWatchRegistry, DEFAULT_DEBOUNCE_MS };
+module.exports = { createChangesWatchRegistry };

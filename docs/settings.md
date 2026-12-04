@@ -1,3 +1,9 @@
+---
+covers:
+  - "public/setting-defaults.js"
+  - "public/settings-panel.js"
+---
+
 # Settings Reference
 
 Switchboard has **Global Settings** (the gear in the sidebar's tab row) and
@@ -181,7 +187,12 @@ project has been indexed. See [Remote hosts](remote-hosts.md).
 |---|---|---|---|
 | Send session activity to ActivityWatch | `activityReporting` | off | *Live.* Reports session time to a local ActivityWatch — see [ActivityWatch](activitywatch.md) |
 
-The **What is sent** explanation expands when selected.
+The **What is sent** explanation expands when selected. It names the two
+buckets: your attention, which stops while Settings, Agent Files, Stats, the
+Agents view or another full-page view replaces the terminals; and what ran,
+every Claude or Codex session Switchboard opens in a terminal on this machine
+and the scheduled runs it starts, without remote sessions or other background
+jobs not open in a terminal. See [ActivityWatch](activitywatch.md#two-buckets).
 
 ### Archived
 
@@ -240,6 +251,10 @@ explicit action. See [Activity trace](activity-trace.md#deleting-older-log-files
   **Dangerous Skip** applies to one launch.
 - `remoteTriggers` (default off): lets a trigger reach a session of an enabled
   remote host — see [Automation](automation.md#remote-trigger-targets).
+- `stopCheckCommand` (default none): the argv array of the command a stop
+  trigger with `finalCheck` runs to confirm the session's note and last turn
+  before stopping it; no settings field sets it — see
+  [Automation](automation.md#stop-final-check).
 - `lastSeenVersion` (default none): the last version whose **What's new** was
   shown — see [Changelog](changelog.md#whats-new-in-the-app).
 
@@ -273,8 +288,11 @@ includes its host alias; unarchiving it does not register a local schedule.
 **Delete Project** opens the same preview as **Delete** on the project header.
 Choose whether to discard session names, pins and app metadata (initially off)
 and project settings (initially on when available). Unselected session metadata
-is archived. Shared path-only settings cannot be deleted. Only confirmed,
-available choices are remembered; Cancel changes nothing.
+is archived. Worktree session metadata grouped under the project follows that
+choice too, whether or not you remove the worktree folder. Independently owned
+worktree history is kept in Switchboard. Shared path-only settings cannot be
+deleted. Only confirmed, available choices are remembered; Cancel changes
+nothing.
 
 The preview shows the full host and path, counts, and expandable complete
 targets and effects. Project files, schedules, memory and `.work-files` stay on

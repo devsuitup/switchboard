@@ -1,3 +1,12 @@
+---
+covers:
+  - "public/app-dialogs.js"
+  - "public/modal-stack.js"
+  - "public/shortcuts.js"
+  - "public/viewer-toolbar.js"
+  - "src/main/app/window-frame.js"
+---
+
 # Keyboard Shortcuts
 
 "Primary" below is `Cmd` on macOS and `Ctrl` on Windows and Linux.

@@ -1,3 +1,17 @@
+---
+covers:
+  - ".github/workflows/build.yml"
+  - ".github/workflows/pr-title.yml"
+  - ".github/workflows/release-provenance.yml"
+  - ".github/workflows/test.yml"
+  - "package.json"
+  - "scripts/check-release-provenance.js"
+  - "scripts/check-release-tag.js"
+  - "scripts/lint-pr-title.js"
+  - "scripts/platform-tests.js"
+  - "scripts/publish-release.sh"
+---
+
 # Build and release workflow
 
 ## Advisory PR title check
@@ -245,7 +259,7 @@ actual postinstall is `scripts/postinstall.js`; `scripts/**` also covers the
 entitlements and the DMG background. The builder configuration is inline in
 `package.json`; there is no separate electron-builder config. Dependencies are
 covered by the lockfile. The filter is packaging only: application source
-(`*.js`, `src/**`, `workers/**`, `public/**`, `harnesses/**`) and `CHANGELOG.md`
+(`*.js`, `src/**`, `workers/**`, `public/**`) and `CHANGELOG.md`
 are deliberately absent, so a code PR builds no installers. A packaging break
 caused by source surfaces at the tag, where strict publish blocks it (accepted
 risk, maintainer decision).
@@ -306,24 +320,54 @@ pushes to `main` and `release/*` run Node 22/Linux+Windows. Matrix keys remain `
 `os`, with no job-name override, retaining contexts such as
 `test (22, ubuntu-latest)`. No step depends on a Node 20 or Windows/Node 20
 cell. Linux real-bwrap enforcement stays on every Linux test cell; patch
-coverage stays on PR Node 22/Linux only. Lint and e2e still run for every PR
+coverage stays on PR Node 22/Linux only. Lint, deadcode, docs-refs and e2e still run for every PR
 and push to these branches; changelog and docs stay PR-only. Test jobs have 25 minutes; lint,
-changelog, docs and e2e have 10 each.
+deadcode, changelog, docs, docs-refs and e2e have 10 each. `docs-refs` runs
+`node scripts/check-doc-refs.js` on Node 20 with no install step (the script has
+no dependency) and is blocking; its rules are in
+[changelog.md](../../docs/changelog.md#doc-references).
 
 The `docs` job invokes `scripts/check-docs.js` with the PR base/head SHAs and
-repository/PR number, full checkout history and `GH_TOKEN`. It reuses
-`check-changelog.js`'s app-path classification and label validation, reads a
-NUL-delimited `git diff --name-only --no-renames <base>...<head>`, and fetches
-current labels via `gh api`. App changes need a changed `docs/`, `.ai/contexts/`
-or `README.md` path, or the exact `no-docs` label; non-app changes pass.
-Errors reading inputs fail closed with exit 2; missing docs exits 1.
-`test/check-docs.test.js` loads the real script with plain require and a VM
-with a filename, substituting only command execution for the CLI checks.
-The rule and PR-body requirements are in [changelog.md](../../docs/changelog.md#documentation-in-the-same-pr).
-The gate does not assess relevance, require both doc categories, or parse the
-PR body. Adding the label requires a job rerun, as for `no-changelog`.
-Creating the label and making `docs` a required check are separate repository
-administration actions; this workflow does neither.
+repository/PR number, full checkout history and `GH_TOKEN`. Node 22 installs
+locked dependencies with lifecycle scripts disabled for the existing js-yaml
+parser. The gate reuses the changelog app-path classification, reads a
+NUL-delimited diff with renames disabled and fetches live labels and PR body.
+Covered non-hub app changes need a changed doc whose `covers` matches them.
+The explicit hub list in the checker accepts any eligible coverage doc with a
+non-whitespace body change. The gate reads docs from the PR head and compares
+bodies with the merge base, ignoring metadata and whitespace-only edits.
+Uncovered non-hub app files accept any changed eligible coverage doc; ADRs,
+product pages, `_issues.md` and READMEs do not count. Uncovered files are printed
+as an advisory inventory.
+The exact `no-docs` label requires a nonempty `no docs: <reason>` body line.
+Unknown metadata keys, malformed covers or globs without a tracked match fail
+even a docs-only PR. Metadata is validated here so the gate cannot rely on
+invalid declarations. Operational failures exit 2; missing docs or invalid
+coverage exit 1. Unit tests load the real script with plain require and a VM
+with a filename; only CLI command/filesystem boundaries are substituted.
+The rule is in [changelog.md](../../docs/changelog.md#documentation-in-the-same-pr).
+Review still assesses the prose. Adding the label or editing the reason needs
+a rerun. Required-check settings and label creation remain separate actions.
+
+The `deadcode` job blocks on any finding (#1356). It runs one
+cell, Node 22 on `ubuntu-latest`, installs locked dependencies with
+`npm ci --ignore-scripts` (knip needs no native rebuild and no Electron
+download), then runs the locked knip with `npx --no-install`, so the version
+is the one pinned in `package.json`. The markdown report goes to the log and to
+the job summary through `tee`. The step sets `shell: bash` for pipefail, so
+knip's non-zero exit fails the step through `tee`; neither the step nor the
+job sets `continue-on-error`, so a finding fails the workflow. Nothing `needs`
+it. Whether it is a required status check is a repository ruleset setting, not
+part of the workflow. False positives are dropped one (file, export) pair at a time by
+`scripts/knip-preprocessor.js`, the `preprocessor` of `knip.json`; knip
+computes its exit code from the counters the preprocessor returns, and a
+listed pair knip no longer reports fails the run.
+`test/deadcode-report.test.js` checks the pin, the job's shape, the absence
+of `continue-on-error` and of any file-wide or global ignore, that neither the
+task nor the step overrides the preprocessor, and that no gate task or job
+depends on it; `test/knip-preprocessor.test.js` checks the filtering. What knip analyses,
+its known false positives and how to add one are in
+[development.md](../../docs/development.md#dead-code-report).
 
 Linux runs the full Node suite with coverage. Every non-Linux runner runs
 `node scripts/run-tests.js --platform-only` without c8; its matrix and job

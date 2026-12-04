@@ -1,452 +1,422 @@
+---
+verified: 62134edb 2026-11-29
+covers:
+  - "main.js"
+  - "preload.js"
+  - "public/window-strip.js"
+  - "src/main/app/session-exit.js"
+  - "src/main/app/unsaved-guard.js"
+  - "src/main/app/window-frame.js"
+---
+
 # Context: window-frame
 
-**Purpose**: the window has no system title bar and no Electron menu bar. Its
-first row is a strip the app draws: the sidebar's row of tabs, which carries the
-menu button, the tabs, the drag region, and, on Windows and Linux, the window
-controls drawn over the top-right corner. The top header of whatever the main
-area shows (terminal, grid, settings, stats, transcript, file viewers) extends
-the same strip across the rest of the window.
+**Purpose**: no system title bar, no Electron menu bar. The first row is a
+strip the app draws: `#sidebar-tabs` (menu button, tabs, drag region), the
+main area's top header, and on Windows and Linux the window controls over the
+top-right corner.
 
 ## Key files
 
 | File | Role |
 |---|---|
-| `src/main/app/window-frame.js` | `windowFrameOptions(platform)` (the `BrowserWindow` options), `applicationMenuTemplate(appName, { onWhatsNew, onQuit, platform })` (the menu; Help → What's new calls `onWhatsNew`, see `docs/changelog.md`; Quit/Exit calls `onQuit`, see "Closing the window"), `KEYBOARD_ROLES`, `STRIP_HEIGHT`, `zoomKey()` and `nextZoomLevel()` (the zoom keys), `menuPopupPoint()` (where the menu button pops the menu up). |
-| `src/main/app/window-theme.js` | `installWindowTheme()`: the theme palette for the overlay and the window background, refreshed on a saved theme or an OS change. See [theme.md](theme.md). |
-| `main.js` | Spreads `windowFrameOptions(process.platform)` into the `BrowserWindow`; `buildMenu()` installs the template; the `popup-app-menu` IPC opens it under the menu button. |
-| `preload.js` | `window.api.popupAppMenu(x, y)`. |
-| `public/window-strip.js` | Marks `<body>` with `window-frameless`, `platform-<os>` and, while full screen, `window-full-screen`; wires `#app-menu-btn`. Dual-mode: a classic `<script>`, `require()`-d by the test. |
-| `public/style.css` | The "WINDOW STRIP" section: drag regions, the insets that keep content out from under the controls, the `no-drag` exemptions. |
-| `test/window-frame.test.js` | Pins the menu roles, the menu installation, the frame options and the CSS contract. |
-| `public/header-controls.js` | `HEADER_CONTROLS` (the session header's row, in order), `placeHeaderControl()`, `createHeaderToggle()`, `setHeaderToggle()`. Dual-mode, `require()`-d by `test/header-controls.test.js`. |
+| `src/main/app/window-frame.js` | `windowFrameOptions(platform)`, `applicationMenuTemplate(appName, { onWhatsNew, onQuit, platform })` (What's new: `docs/changelog.md`; Quit/Exit: "Closing the window"), `KEYBOARD_ROLES`, `STRIP_HEIGHT`, `zoomKey()`, `nextZoomLevel()`, `menuPopupPoint()`. |
+| `src/main/app/window-theme.js` | `installWindowTheme()`: overlay and background palette, refreshed on a saved theme or an OS change ([theme.md](theme.md)). |
+| `main.js`, `preload.js` | Window options, `buildMenu()`, `popup-app-menu`, zoom keys, `before-quit`, shutdown; the preload's exit handshake. |
+| `public/window-strip.js` | Body classes `window-frameless`, `platform-<os>`, `window-full-screen`; wires `#app-menu-btn`. Dual-mode. |
+| `public/style.css` | Strip variables in `:root`; the "WINDOW STRIP" section. |
+| `public/header-controls.js` | `HEADER_CONTROLS`, `placeHeaderControl()`, `createHeaderToggle()`, `setHeaderToggle()`. Dual-mode. |
+| `src/main/app/unsaved-guard.js`, `session-exit.js` | Exit attempt, check, hung-page bounds; inventory, handoff batch. |
+| `public/file-panel.js`, `public/app.js` | Renderer side: `confirmSessionExit`, `reportNativeDialogs`; `moveSessionsForExit`, `flushStateForExit`. |
 
 ## The frame options, per platform
 
-Appearance adds a palette override before BrowserWindow construction and refreshes
-the background/caption overlay on saved theme or OS changes. The geometry stays
-in `src/main/app/window-frame.js`; the palette controller is `src/main/app/window-theme.js`. See [theme.md](theme.md).
-
 | Platform | Options | Controls |
 |---|---|---|
-| Windows | `titleBarStyle: 'hidden'`, `titleBarOverlay` | Native caption buttons drawn by Electron over the top-right corner, in the system order (minimise, maximise, close), with Snap Layouts on the maximise button. |
-| Linux | `titleBarStyle: 'hidden'`, `titleBarOverlay` | Electron's `OpaqueFrameView` draws minimise, maximise, close at the top-right. The order is fixed in Electron and does not follow `org.gnome.desktop.wm.preferences button-layout`. |
-| macOS | `titleBarStyle: 'hidden'`, `trafficLightPosition` | The system traffic lights, moved to sit vertically centred in the strip. |
+| Windows | `titleBarStyle: 'hidden'`, `titleBarOverlay` | Native caption buttons, Snap Layouts on maximise. |
+| Linux | same | Electron's `OpaqueFrameView`, fixed order (ignores GNOME `button-layout`). |
+| macOS | `titleBarStyle: 'hidden'`, `trafficLightPosition` | Traffic lights centred in the strip. |
 
-The overlay's height is `STRIP_HEIGHT` (32 DIP) and its colour matches
-`--surface-chrome` (`STRIP_COLOR` in the frame options, then the theme
-palette's `color` through `setTitleBarOverlay`), so it reads as part of the strip. `--strip-height` in
-`style.css` equals `STRIP_HEIGHT`, and the test holds that. The two units
-differ under zoom: the overlay stays 32 DIP, while 32 CSS px shrink below
-100 %. The strip and the headers therefore take
-`--strip-min-height: max(var(--strip-height), env(titlebar-area-height, 0px))`.
-`env(titlebar-area-height)` is the overlay's height in CSS px, so it grows as
-the zoom shrinks (measured on Linux, Electron 41: 46.98 CSS px at factor 0.69,
-39 at 0.83, 32 at 1, 23 at 1.44), and the strip is never shorter than the
-controls. Above 100 % the strip keeps its 32 CSS px and is taller than the
-controls. On macOS and in full screen the variable is undefined and the strip is
-`--strip-height`.
+- The overlay is `STRIP_HEIGHT` (32 DIP), coloured like `--surface-chrome` and
+  `--text-muted` (test-held) so it reads as strip. The theme palette is spread
+  into the `BrowserWindow` options after them, before the window is built, and
+  later repaints it via `setTitleBarOverlay` (not on macOS). `--strip-height` equals `STRIP_HEIGHT`
+  (test-held).
+- Under zoom the overlay stays 32 DIP while 32 CSS px shrink, so the strip and
+  main headers take `--strip-min-height: max(var(--strip-height),
+  env(titlebar-area-height, 0px))` (the overlay's height in CSS px) and are
+  never shorter than the controls; above 100 % they keep 32 CSS px. On macOS
+  and in full screen the variable is undefined.
 
 ## Preventing focus from scrolling the app container
 
-`#app-container` shares the body's height with the fixed-height status bar.
-Its descendants use container-relative heights rather than `100vh`, which
-would extend below the available space. The container uses `overflow: clip`:
-unlike `hidden`, it cannot become a scroll container when `focus()` or
-`scrollIntoView()` targets content below the fold. This keeps the whole
-interface from sliding up under the title bar (#1204).
-
-`test/app-container-viewport-height-css.test.js` checks descendant heights,
-the status bar boundary, and the computed overflow parsed from the shipped
-CSS. jsdom does not model layout scrolling (zero geometry and no
-`scrollIntoView` in the local probe), so the overflow assertion protects the
-CSS contract; it does not verify browser focus scrolling. No existing e2e
-journey directly exercises this container scrolling boundary.
+`#app-container` shares the body's height with the fixed-height status bar;
+its descendants use container-relative heights, never `100vh`, which would
+reach below the available space. It is `overflow: clip`: unlike `hidden`, it
+cannot become a scroll container when `focus()` or `scrollIntoView()` targets
+content below the fold, so the interface cannot slide up under the title bar.
+`test/app-container-viewport-height-css.test.js` guards the CSS contract
+(heights, status bar boundary, computed overflow); jsdom models no scrolling
+and no e2e journey covers it.
 
 ## Keeping content out from under the controls
-
-The controls cover the window's top-right corner. The renderer learns their
-size through the Window Controls Overlay CSS environment variables:
 
 ```css
 --strip-inset-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
 ```
 
-The variables are in CSS pixels, so the inset follows the zoom level. They
-are undefined on macOS and when the window is full screen (the overlay hides
-its buttons then), and the fallback makes the inset 0. Every header that can be
-the top row of the main area gets `padding-right: calc(16px + var(--strip-inset-right))`.
-A new view whose first row reaches the top of `#main` must be added to that
-selector list, or its right-hand buttons will sit under the controls.
-
-On macOS the traffic lights cover the top-left corner instead:
-`--strip-inset-left` is 72px there, the sidebar strip is padded by it, and, when
-the sidebar is collapsed to its 42px column, the main headers take the
-remainder and the expand button moves below the strip. `window-full-screen`
-resets both insets, because the traffic lights leave with the title bar.
-
-A `.terminal-container` starts at the top of `#terminals`, never above it (its top padding is 3px, the gap the old `-5px` inset left): a negative top inset would put the container under the controls below 100 % zoom, where the header is only as tall as the overlay. The grid card keeps its own `top: -5px`, which sits under no window control.
+- CSS px, so it follows the zoom; 0 on macOS and in full screen, where the
+  overlay shows no buttons.
+- Every header that can be the main area's top row (the `:is(…)` list in
+  WINDOW STRIP: terminal, grid, agents, stats, settings, transcript, Memory and
+  Activity trace toolbars) gets `padding-right: calc(16px +
+  var(--strip-inset-right))`, `min-height: var(--strip-min-height)` and
+  `drag`; the test requires the three lists to match. A new view whose first
+  row reaches the top of `#main` must join it, or its right-hand buttons sit
+  under the controls.
+- macOS: the traffic lights cover the top-left. `--strip-inset-left` is 72px
+  and pads `#sidebar-tabs`; with the sidebar collapsed to 42px the main headers
+  take the remainder and the expand button moves below the strip.
+  `window-full-screen` resets both insets: the lights leave with the title bar.
+- A `.terminal-container` never starts above `#terminals` (`inset: 0 20px 0
+  0`, top padding 3px): a negative top would put it under the controls below 100 % zoom, where
+  the header is only as tall as the overlay (test-held). The grid card's
+  `top: -5px` sits under no control.
 
 ## Drag regions
 
-`-webkit-app-region: drag` is on `#sidebar-tabs`, on the collapsed sidebar
-column (the only piece of the strip left when the sidebar is hidden), and on
-the main-area headers listed above. Chromium subtracts `no-drag` boxes from
-`drag` boxes whatever their stacking order, so an element that is not `no-drag`
-inside a drag region never receives the mouse. `no-drag` is therefore set on:
+`drag` is on `#sidebar-tabs`, `#sidebar.collapsed` (the strip's only piece
+with the sidebar hidden) and the main headers. Chromium subtracts `no-drag`
+boxes from `drag` boxes whatever their stacking order, so an element in a drag
+region that is not `no-drag` never gets the mouse. The `no-drag` rule has
+three test-held lists:
 
-- every interactive element: `button, input, select, textarea, a, [role="button"], [contenteditable]`;
-- the text a user copies from a header, or whose `title` tooltip must show (the
-  renderer gets no hover inside a drag region): `#terminal-header-status`,
-  `#terminal-header-id`,
-  every session-header control (`#terminal-header-session [data-header-kind]`),
-  `#jsonl-viewer-session-id`, `.viewer-toolbar-path`, `#agents-viewer-header label`;
-- every overlay that can open over the strip: `.new-session-popover`,
-  `.terminal-context-menu`, `.new-session-overlay`, `.add-project-overlay`, `.whats-new-overlay`, `.modal-overlay`,
-  `.jsonl-screenshot-fullscreen`, `#update-toast`, `.restore-toast`. A new
-  popover, menu or dialog that can reach the top 32 pixels belongs in this list.
+- interactive elements (`button`, `input`, `select`, `textarea`, `a`,
+  `[role="button"]`, `[contenteditable]`);
+- header text a user copies or whose `title` must show, since a drag region
+  gets no hover (`#terminal-header-status`, `#terminal-header-id`,
+  `#terminal-header-session [data-header-kind]`, `#jsonl-viewer-session-id`,
+  `.viewer-toolbar-path`, `#agents-viewer-header label`);
+- overlays that can open over the strip (`.new-session-popover`,
+  `.terminal-context-menu`, `.new-session-overlay`, `.add-project-overlay`,
+  `.whats-new-overlay`, `.modal-overlay`, `.jsonl-screenshot-fullscreen`,
+  `#update-toast`, `.restore-toast`). A new popover, menu or dialog that can
+  reach the top 32 pixels belongs there.
 
-A clickable element that is none of these (a `div` or `span` with a click
-listener) placed in a drag region needs `no-drag` of its own.
+A clickable `div` or `span` in a drag region needs its own `no-drag`.
 
 ## The session header's controls
 
-Immediately after `#terminal-header-info`, `#terminal-header-session` holds
-Refresh, Send to background, Stop, Detach, Sandbox and IDE Emulation, in that order. The action ids,
-disabled logic, red Stop styling and divider are retained. The indicators are
-state only: coloured dots and words, with tooltips and no click action.
-`HEADER_CONTROLS` declares this order; `placeHeaderControl` inserts a declared
-control and refuses unknown ids. No tool toggle lives in the header.
-
-Changes, the conditional Diff, Touched and Shell are in `#tool-bar`, outside
-the strip, below the header and after the file panel. Their shared creation
-primitive is `createHeaderToggle`, exported by the bar as the same function
-object `createToolToggle`. See [tool-bar.md](tool-bar.md) for ownership,
-shortcuts, focus, Diff parking and overflow.
-
-The header aligns from the left, the info group shrinks without taking spare
-space, and the name has a `30vw` maximum. Refresh remains beside the session
-id while the header's right part stays a drag area with the overlay inset.
-
-The session state sits before `#terminal-header-name` in the shared 6 px
-`#terminal-header-status.session-icon` slot, with no visible text. Its 8 px
-top, bottom and left margins cover the largest shared blur or spread inside
-the clipping name containers. It is in the no-drag list so its tooltip shows.
-
-`updateTerminalHeader` (`app.js`) calls `paintTerminalHeaderStatus` (`public/session-activity-dom.js`) to put the
-shared activity and ranked lifecycle in the slot's `title` and `aria-label`
-(`role="img"`). `lifecycleLabel` in `public/process-exit.js` includes Open here,
-attachment and location, known job outcomes, recorded exits and unknown
-liveness. See [session-state.md](session-state.md) for the projection rules.
-
-`process-exited` carries the exit code, the signal's name and whether a Stop
-was asked for: main turns node-pty's signal number into a name with
-`ptyExitSignalName()` (`src/main/terminals/pty-ops.js`), and the `stop-session` and
-`remote-stop-session` handlers set `session.stopRequested` before they signal
-the process. `openSession` forgets the previous exit before it awaits
-`openTerminal`'s answer, so an exit that arrives while the relaunch is still
-opening (a pre-launch command that fails at once) is kept.
-The renderer records the last exit per session (`noteSessionExit`) and forgets
-it when the poll sees the process running again, before `openSession`
-relaunches the session, and in `destroySession`, so a relaunch never shows the
-exit of the process before it. The session's and the panel shell's exit banners
-use the same wording (`exitBannerPhrase`): `session stopped`,
-`session killed (SIGKILL)`, `shell exited (code 1)`, dim for a Stop or an exit
-with 0 and yellow otherwise.
-
-The header's vertical padding is 2 px around the 26 px buttons, so its content
-(31 px with the border) stays under `--strip-min-height` and the header is
-exactly as tall as the sidebar's strip. `test/header-controls.test.js` pins
-that arithmetic.
-
-The terminal container starts at the header's bottom, so the header's height
-decides how many rows fit. When the file panel opens or closes,
-`refitActiveTerminal` (`file-panel.js`) refits the session terminal with
-`safeFit`, the same clamped fit the container's ResizeObserver applies (see
-`clampRowsToContentBox` in `terminal-manager.js`). A raw `FitAddon.fit()` there
-counts the container's vertical padding as drawable space: whenever the
-container's height modulo the cell height is under that padding, the terminal
-is resized to N+1 rows, then back to N by the observer, and a resize while the
-panel shell's WebGL context comes up leaves the session terminal painted blank
-until its next refresh.
+- `#terminal-header-session`, after `#terminal-header-info`, holds Refresh,
+  Send to background, Stop, Detach, Sandbox, IDE Emulation, in the order
+  `HEADER_CONTROLS` declares. `placeHeaderControl` inserts a declared control
+  before the next one present and throws on an unknown id. Stop is red with a
+  divider before it; Sandbox and IDE Emulation are state only (dot, word,
+  tooltip, no click).
+- No tool toggle lives in the header: Changes, the conditional Diff, Touched
+  and Shell are in `#tool-bar`, outside the strip ([tool-bar.md](tool-bar.md)),
+  built by `createHeaderToggle`, which `tool-bar.js` exports as
+  `createToolToggle`.
+- Left-aligned, the info group shrinking, the name capped at `30vw`: Refresh
+  stays beside the id and the right part stays a drag area.
+- The state is the 6px `#terminal-header-status.session-icon` slot before the
+  name, without text; its 8px top, bottom and left margins cover the largest
+  shared blur or spread inside the clipping name containers. `no-drag` lets
+  its tooltip show. `updateTerminalHeader` calls `paintTerminalHeaderStatus`
+  (`session-activity-dom.js`) for its `title` and `aria-label` (`role="img"`),
+  with `lifecycleLabel` (`process-exit.js`: Open here, attachment and location,
+  job outcomes, recorded exits, unknown liveness); see
+  [session-state.md](session-state.md).
+- `process-exited` carries code, signal name (`ptyExitSignalName()`) and
+  whether a Stop was asked: `stop-session` and `remote-stop-session` set
+  `stopRequested` before signalling.
+- The renderer keeps the last exit per session (`noteSessionExit`) and
+  forgets it when `updateTerminalHeader` sees the active PTY running, in
+  `openSession` and in `destroySession`, so a relaunch never shows the old
+  process's exit. `openSession` forgets before awaiting `openTerminal`, so an
+  exit during the relaunch (a pre-launch command failing at once) is kept.
+- Session and panel-shell banners share `exitBannerPhrase` (`session stopped`,
+  `session killed (SIGKILL)`, `shell exited (code 1)`): dim for a Stop or an
+  exit with code 0 and no signal, yellow otherwise.
+- 2px vertical padding around 26px buttons gives 31px with the border, under
+  `--strip-min-height`, so the header is exactly the strip's height
+  (`test/header-controls.test.js` pins it).
+- The header's height decides how many rows fit. On file-panel open or close,
+  `refitActiveTerminal` uses `safeFit`, the ResizeObserver's clamped fit
+  (`clampRowsToContentBox`). Never a raw `FitAddon.fit()` there: it counts the
+  vertical padding as drawable, flipping to N+1 rows and back, and a resize
+  while the panel shell's WebGL context starts leaves the terminal blank until
+  its next refresh.
 
 ## What the platform does with the drag region
 
-A drag region is a caption area (`HTCAPTION`) to the window manager, so the
-behaviours a title bar gives come with it:
-
-- **Double-click** maximises and restores. On Linux, Chromium applies the
-  desktop's own setting (`action-double-click-titlebar`); on Windows and
-  macOS it is the system's caption behaviour. There is no renderer handler: the
-  renderer does not receive mouse events inside a drag region.
-- **Right-click** opens the system window menu on Windows and on Linux
-  (Chromium asks the compositor for it). `Alt`+`Space` is handled by Windows
-  itself and, on GNOME, by the shell's `activate-window-menu` binding.
-- **Resizing** from the edges: on Linux the frame view keeps a resize border
-  around the window (Wayland reports it in `outerWidth`/`outerHeight`: a
-  restored window measures 44 pixels larger than its content, 22 per side);
-  Windows keeps its native resize frame; macOS is unchanged.
+A drag region is a caption area (`HTCAPTION`), so the window manager, not
+app code, handles it: double-click maximises and restores (Linux:
+`action-double-click-titlebar`; Windows and macOS: the system's caption
+behaviour; the renderer gets no mouse events there); right-click opens the
+system window menu on Windows and Linux (`Alt`+`Space`: Windows itself,
+GNOME's `activate-window-menu`); Linux keeps a resize border, Windows its
+native resize frame, macOS is unchanged.
 
 ## The menu and its accelerators
 
-The menu stays installed as the application menu (`Menu.setApplicationMenu`)
-even though no platform but macOS draws it. Electron registers a menu's
-accelerators with the window's focus manager in `RootView::SetMenu` before it
-checks whether the window has a frame, and a frameless window simply gets no
-menu bar. `setApplicationMenu(null)`, `win.setMenu(null)` or `win.removeMenu()`
-would unregister every accelerator: Undo, Redo, Select All, the three zoom
-levels, DevTools and Full Screen. Cut, Copy and Paste are registered with
-`registerAccelerator: false` by Electron and handled by the web contents
-itself, so they do not depend on the menu, but they stay in it for the menu
-button.
-
-`#app-menu-btn` opens the same menu as a popup under itself
-(`Menu.popup`, coordinates scaled by the zoom factor; `menuPopupPoint()`
-replaces a non-finite coordinate with 0). macOS hides the button:
-the system menu bar shows the menu there.
-
-On Windows and Linux the menu has no keyboard route: `Alt` and `F10` do not
-open it, and the ☰ button opens it only when it is focused and activated. `F10`
-is a terminal key (htop and mc quit on it), and a bare `Alt` tap would need
-press/release tracking that `Alt`+`Tab`, `Alt`+drag and focus loss can
-mistrigger, so neither is bound.
-
-A synthetic key from `webContents.sendInputEvent` or CDP does not reach the
-focus manager, so a menu accelerator cannot be exercised that way; the test
-pins the menu instead.
+- The menu stays installed with `Menu.setApplicationMenu` though only macOS
+  draws it: Electron registers its accelerators with the focus manager
+  (`RootView::SetMenu`) before checking for a frame, and a frameless window
+  just shows no menu bar. `setApplicationMenu(null)`, `setMenu(null)` or
+  `removeMenu()` would unregister every accelerator (Undo, Redo, Select All,
+  zoom, DevTools, Full Screen); the test forbids them. Cut, Copy and Paste do
+  not depend on the menu (`registerAccelerator: false`) and stay for the button.
+- `#app-menu-btn` pops the menu up under itself at `menuPopupPoint()` (scaled
+  by the zoom factor, non-finite → 0). macOS hides it: its menu bar shows the
+  menu.
+- On Windows and Linux neither `Alt` nor `F10` opens the menu, only the
+  focused ☰ button: `F10` is a terminal key (htop and mc quit on it), and a
+  bare `Alt` tap needs press/release tracking that `Alt`+`Tab`, `Alt`+drag and
+  focus loss mistrigger.
+- Quit item: Quit Switchboard (Cmd+Q) on macOS, Quit (Ctrl+Q) on Linux, Exit
+  (no accelerator) on Windows; it calls `onQuit`, ☰ included.
+- A key from `webContents.sendInputEvent` or CDP does not reach the focus
+  manager, so a menu accelerator cannot be exercised that way; the test pins
+  the menu instead.
 
 ## Zoom keys
 
-The zoom roles' accelerators (`CommandOrControl+Plus`, `CommandOrControl+-`,
-`CommandOrControl+0`) are bound to the US key positions: on an AZERTY layout
-`-` and `0` are on other keys (`0` needs Shift), and the numeric keypad is never
-bound. So main also reads the zoom keys itself, in the `before-input-event`
-handler, through `zoomKey()` in `window-frame.js`: the character the key
-produced (`+`, `=`, `-`, `0`), the physical `Digit0` key, or the keypad's
-`NumpadAdd`, `NumpadSubtract` and `Numpad0`, with Ctrl (Cmd on macOS) held and
-Alt not. A match is applied in steps of 0.5, as the roles do, and the event is
-prevented, so neither the menu accelerator nor the terminal also receives it.
-`Digit0` counts only without Shift: on AZERTY `Ctrl`+`Shift`+`à` produces `0`
-and matches by its character, while on a US layout `Ctrl`+`Shift`+`0` produces
-`)` and reaches the terminal as before.
-
-The zoom roles themselves do not clamp (`webContents.zoomLevel += 0.5` in
-Electron 41), and `setZoomLevel` stores any level. Blink clamps only the
-applied factor, to [0.25, 5] (measured: level 10 stores 10 and renders at
-factor 5; level −10 renders at 0.25), so a stored level past that range makes
-the next presses in the other direction do nothing visible. `nextZoomLevel()`
-clamps the level to [−7.5, 8.5], the half-level steps inside Blink's range
-(factors 0.25 and 4.71).
-The roles stay in the menu for the menu button.
+- The zoom roles' accelerators sit on US key positions: on AZERTY `-` and `0`
+  are elsewhere and the keypad is never bound. So main reads them in
+  `before-input-event` via `zoomKey()`: key-down, Ctrl (Cmd on macOS), no Alt,
+  and the character `+`, `=`, `-`, `0`, the `Digit0` key, or `NumpadAdd`,
+  `NumpadSubtract`, `Numpad0`. `Digit0` counts only without Shift: AZERTY
+  `Ctrl`+`Shift`+`à` gives `0` and matches by character, US
+  `Ctrl`+`Shift`+`0` gives `)` and reaches the terminal.
+- A match steps 0.5 like the roles and is prevented, so neither the menu nor
+  the terminal also gets it.
+- `nextZoomLevel()` clamps to [−7.5, 8.5] (`ZOOM_MIN_LEVEL`,
+  `ZOOM_MAX_LEVEL`), the half levels inside Blink's factor range [0.25, 5]
+  (factors 0.25 and 4.71). Neither the roles nor `setZoomLevel` clamp the
+  stored level and Blink clamps only the factor, so a level past the range
+  would make the next presses back do nothing visible. The roles stay in the
+  menu for the button.
 
 ## States the window can be in
 
-`isMovable()`, `isResizable()`, `isMaximizable()`, `isMinimizable()` and
-`isFullScreenable()` are all true: nothing in the options turns them off, and
-the test forbids setting any of them to `false` in the window options. Leaving
-full screen returns to the previous state (maximised or restored) with the
-controls back, and the restored window keeps its saved bounds.
-
-If the drag region were unreachable, the window manager's own bindings still
-move and resize the window: `Super`+drag on GNOME, `Alt`+`F7`/`Alt`+`F8`, or
-`Alt`+`Space` then Move/Size on Windows.
+The options never set `resizable`, `movable`, `maximizable`, `minimizable` or
+`fullscreenable` to `false` (test-held); leaving full screen restores the
+previous state with the controls back, and restored bounds are kept. If the
+drag region were unreachable, the window manager still moves and resizes (`Super`+drag on GNOME, `Alt`+`F7`/`F8`, `Alt`+`Space` on
+Windows).
 
 ## Closing the window
 
-User menu Quit (Exit on Windows), Restart to update and window close enter
-one attempt in `src/main/app/session-exit.js` through `src/main/app/unsaved-guard.js`. Unsaved edits
-first ask Save/Discard/Cancel. Only after that choice does local work ask
-Stop/Move/Cancel when sessions can move, otherwise Stop/Cancel. Cancel stays
-focused; Enter on Cancel, Escape, the backdrop and × cancel.
-The named question replaces the generic close question and uses the existing
-queued `showChoiceDialog` with danger styling and text-only names.
+**Attempt.** Quit/Exit (`requestQuit`), Restart to update (`confirmQuit`) and
+the window's `close` enter one attempt (`createExitAttempts`) through
+`unsaved-guard.js`; an untagged `before-quit` enters as external. It binds
+window, id, action (close < quit < update), version and the displayed process
+generations: a same- or lower-rank gesture joins, a higher one upgrades and
+re-asks consent, another window's invalidates. A bare close is always user
+intent, even in the 60 s cancelled-logoff window.
 
-The inventory walks `activeSessions`, deduplicates process aliases, includes
-idle and busy local sessions, plain terminals and hidden panel shells, and
-excludes exited, dormant, attach, remote and daemon jobs. Attach counts and
-remote aliases explain what keeps running. Missing names fall back to the
-conversation label or id. Unknown inventory explicitly says it could not list
-the work; it never claims an empty inventory. The Move action requires both
-the main background classification (ready or busy) and renderer eligibility
-checks to pass. It lists moves and stops separately, with refusal reasons,
-the busy wait and running subagents that may stop. Plain terminals and panel
-shells always remain on the Stop side. Unknown inventory offers no Move.
+**Order.** Unsaved edits (Save/Discard/Cancel), session question, renderer flush
+(`EXIT_FLUSH_BOUND_MS`, 2 s), commit. A generation new, replaced or re-keyed
+before commit re-asks (`{ reask: true }`), except for external attempts and
+bound-ended checks. Launches stay allowed while the attempt is uncommitted
+(`launchAllowed()`); a committed attempt refuses interactive launches
+(`spawnPty`, `open-terminal`, remote attach, triggers), pending completions
+included; schedules bypass the gate. Non-macOS close carries its token
+through `window-all-closed`; Quit keeps the 1500 ms drain and 250 ms worker
+bounds. macOS close stops the window's PTYs but keeps the Dock app's writer
+and services and releases the gate. Cancel returns focus (`returnFocus`).
 
-Move starts the main-owned batch with a persistent Cancel notice. Busy rows
-wait at most ten minutes; reaching a permission prompt fails
-immediately and cancels other unwritten rows. Written handoffs finish before
-user cancellation settles. A successful row re-keys and marks its tab as a
-closed background attach, preserving its position without spawning a PTY.
-The final save is checked and bounded to two seconds; only confirmed jobs
-are saved with `bg: true`. Stop keeps the unchecked save.
+**No session question** (`confirmSessionExit`) for an external attempt or a
+known inventory without local rows (only attach or remote clients), whatever
+the action. For user Quit/Exit and close, never Restart to update, it is also
+skipped when every row can move and is a ready Claude session with no
+refusal, running subagent or `taskRegistry.background(row.id)` work (Bash
+tasks, `backgroundUnknown`), and `restoreOnStartup`, read at quit time, is not
+`off`; that mode restores them. No CLI probe is made, so work Switchboard
+cannot see in an idle session (a Monitor, a session-only cron) ends with the
+quit. A skip returns `stop`, keeping flush and restore list, and logs
+`session-exit-skip` (`logUiNotice`). Only `test/dom-file-panel-unsaved-guard.test.js`
+covers it; e2e would need a real idle CLI descriptor.
 
-Any failed row, Cancel, failed checked save or updater error abandons the
-whole exit, stops nothing, releases the renderer exit hold and recovers each
-confirmed job as one attach tab. Failure notices name every failed row and
-its reason. A failed attach keeps the background restore entry and sidebar
-retry notice. A re-ask after success keeps marked tabs without attaching;
-`exit-attempt-invalidated` carries `{ reask: true }` for that case. A later
-Cancel recovers those tabs. Non-external upgrades wait for the batch before
-renewing consent; a partial result wins over an upgrade.
-Cancel accepts the original batch version after an upgrade, while checking
-the current uncommitted attempt, check id, window and sender. Starting a batch
-still requires the current version. A re-ask followed by Stop retains the
-checked save requirement for sessions already moved.
+**The question** replaces the generic close question: `showChoiceDialog` with
+`replace: true` and `closeWith` (closed by an upgrade or invalidation), danger
+styling, text-only names; Stop, Cancel and Move when rows can move. Cancel
+has the initial focus; Enter activates the focused button (on Cancel it
+cancels, on Stop it stops, on Move it moves); Escape, the backdrop and ×
+cancel. The title is `Stop <total> and <verb>?`
+(`local work` without counts). A conversation row reads `"<name>"` ·
+project · 8-character id (`Untitled conversation` without a name), a plain
+terminal `Plain terminal` · project · id, a panel shell `Panel shell of
+"<owner name, or owner id>"` · id, with no project; moves (`Move to background: …`) are
+listed apart from stops (`Stops after moving: …`) with refusal reasons, busy
+wait and subagents that may stop, and an unknown inventory's line comes
+first; `messageParts` indices follow from offset 0 (1 with unknown inventory),
+plus one per heading. Move reads `Move to background and <action>`, or `…,
+stop the rest and <action>` when rows stop. The Stop line says `idle or
+working` and that conversations are kept only with a positive session count,
+and names running commands (`them` for several items, `it` for one or `local
+work`). With moves, the body says moved sessions keep running and reopen at
+the next start by the startup restore setting. The exact wording is pinned in
+`test/dom-file-panel-unsaved-guard.test.js` and `test/dom-ui-notice-log.test.js`.
 
-Logoff invalidation carries `{ external: true }`; an external upgrade and
-`exit-flush` also mark the batch external. They retain already confirmed marks,
-drop late results, suppress late-event attach and flush unchecked. Pending
-jobs remain under the old id and rely on `continued-in` on the next start.
-The next renderer check clears external batch enrollments, preserving confirmed
-background restore marks, so a cancelled logoff cannot suppress a later typed
-`/bg` re-key, attach or Background/Stay notice. Late results of the old batch
-remain external and cannot start recovery.
+**Inventory** (`inventory()` over `activeSessions`): one row per PTY, aliases
+deduplicated, for idle and busy local sessions, plain terminals and hidden
+panel shells; exited, dormant, `backgrounded`, attach, remote and daemon
+records are not rows, attach and remote ones only add counts that say what
+keeps running. An unreadable snapshot is `unknown`: it says so, never claims
+none, offers no Move. Move needs main's `ready`/`busy` and the renderer's
+eligibility; plain terminals and panel shells always stay on the Stop side.
 
-Menu items call an explicit `onQuit`: Quit Switchboard with Cmd+Q on macOS,
-Quit with Ctrl+Q on Linux, Exit without an accelerator on Windows. The ☰ menu
-uses the same item. Bare close always counts as user intent, even during the
-60-second cancelled-logoff window. Closing on macOS stops the window's PTYs
-but keeps the Dock app's writer/services and releases the launch gate.
+**Move to background** starts the main-owned batch under a persistent notice
+with Cancel, asking the user to check the rows below, which can ask for
+confirmation in their terminal. Busy rows wait at most ten minutes. A row
+cancels the rows whose `send` has not started only when it fails before its
+own `send` starts (busy timeout, `needs-answer` for a permission prompt,
+`refused` for an unreadable status, or a user cancel) or when its `send`
+returns `refused`; a `send` that fails otherwise (`declined`, `cancelled`,
+`write-failed`, `failed`), even before `/bg` was typed, leaves the other rows
+running. Started sends finish before a user cancel settles
+([bg-agents.md](bg-agents.md#exit-handoff-batch-546-h1)). A success first
+re-keys its tab to the new session id (`rekeySessionTab`), then marks it a
+closed background attach in place (`markExitBackground`), with no PTY. The final save is
+checked and bounded to 2 s, saving only confirmed jobs with `bg: true`; Stop
+keeps the unchecked save. Any failed row, Cancel, failed checked save or
+updater error abandons the whole exit: nothing stops, the exit hold is
+released, each confirmed job is recovered as one attach tab, and the notice
+says `Switchboard stayed open.` (with all moves confirmed, `<Action> again
+when you are ready` and the moved count; reasons under Details, short ids in
+the log). It promises no attachment: recovery skips entries no longer open,
+and a failed attach keeps the restore entry and sidebar retry notice. A re-ask after success keeps marked tabs unattached; a
+later Cancel recovers them, a later Stop keeps the checked save. Non-external
+upgrades wait for the batch; a partial result wins over an upgrade.
 
-An attempt binds its window, id, action, version and displayed process
-generations. Repeated gestures join; close → Quit → Restart upgrades require
-renewed session consent. A new, replaced or re-keyed generation before commit
-asks again. Only then does the renderer flush (2-second bound) and main commit.
-Committed attempts refuse interactive launches, including pending spawn
-completions; scheduled admissions stay outside this path. Approved non-macOS
-close carries its token through window-all-closed, and normal Quit keeps the
-1500 ms drain and 250 ms worker termination bounds.
+**External exits.** Untagged `before-quit` skips only the session question
+(edits, flush, the no-ACK and hung escapes and bounded shutdown remain) and
+supersedes a pending user choice without granting installer consent. Force
+termination bypasses questions and flushing; `WM_CLOSE` is a close like the
+X button; bootstrap and windowless exits are non-interactive. Scheduled children are
+not inventoried, and their survival across an OS exit is not guaranteed.
 
-Installer failure, cancellation and invalidation revoke guard and renderer
-unload approval, release the launch gate and immediately resume working-set
-persistence. Windows verifies the native updater latch after invocation;
-Linux false install resets it; macOS deferred fetching releases after 30 s
-or error. Linux relaunch acknowledgement keeps the committed gate until exit.
-The release callback clears the install bypass only for an uncommitted attempt.
-Invalidating a committed attempt during macOS native window cleanup preserves
-`updateInstalling`; explicit installer failure still resets it.
+- Decided (JB, 2026-10-21): on macOS, Dock Quit and logout arrive untagged
+  and can stop local sessions without the Stop question when no edits are
+  dirty; app-menu Cmd+Q is tagged and asks.
+- Windows `query-session-end`/`session-end` invalidate pending choices
+  (`{ external: true }`), send `exit-flush` and start one coalesced, bounded,
+  non-destructive drain; they never veto the OS, stop services or close the
+  database, and await no ACK or choice. Then an untagged `before-quit` is
+  approved unchecked: for 60 s after `query-session-end`, for good after
+  `session-end`.
+- A batch marked external (logoff, an external upgrade, `exit-flush`) keeps
+  confirmed marks, drops late results, suppresses late attach and flushes
+  unchecked; its pending jobs rely on `continued-in` at the next start, and
+  its late results never start recovery. The next renderer
+  check clears external enrollments, keeping confirmed restore marks, so a
+  cancelled logoff cannot suppress a later `/bg` re-key, attach or
+  Background/Stay notice.
 
-Untagged before-quit is external and skips only the session question; edits,
-flush, no-ACK/hung escapes and bounded shutdown remain. It supersedes a pending
-user choice without granting installer consent. On macOS, Dock Quit and logout
-arrive untagged and can stop local sessions without the Stop question when
-there are no dirty edits. JB accepted this residual on 2026-10-21; app-menu
-Cmd+Q is tagged and asks. Force termination bypasses questions and flushing.
-WM_CLOSE has no origin and is handled like the X button. Bootstrap and
-windowless exits remain non-interactive. Scheduled children are not inventoried;
-their survival across every OS exit is not guaranteed.
-
-Windows query-session-end and session-end invalidate pending user choices,
-send exit-flush and start one coalesced, bounded, non-destructive main drain.
-They never veto the OS, stop services or close the database. Completion is
-best effort; no renderer ACK or human choice is awaited.
+**Updates.** Installer failure, cancellation and invalidation revoke unload
+approval, release the gate and resume working-set persistence at once.
+Windows checks the updater latch after `quitAndInstall()`; a false Linux
+`install()` resets; macOS releases after 30 s or an error; Linux relaunch
+acknowledgement keeps the gate until exit. The release callback clears
+`updateInstalling` only for an uncommitted attempt, so macOS window cleanup of
+a committed attempt keeps it; an installer failure still resets it.
 
 ### Exit handoff backend (#546, H1)
 
-The renderer's Move action calls this main-side contract through preload.
-Session inventory rows add `background: ready | busy | refused` and `reason`
-(the main refusal text or null); `canBackground` still means eligible now.
-Plain-terminal and panel-shell rows have neither new field. `inventory` accepts
-a refusal callback `(record, id, statusOverride)` and a status reader
-`(record, id)`, defaulting to `record.status`. A busy row qualifies only if the
-same refusal check with idle status succeeds. Main reads the real CLI id after
-a tab re-key. Confirmed background sources remain excluded by #769.
-
-`exit-background(event, checkId, detail, ids)` accepts only the pending check's
-webContents, current attempt/version, a user attempt that is not committed, and
-unique session ids classified ready or busy in its current snapshot. Invalid
-requests return null. The attempt enters the diagnostic `backgrounding` phase
-and owns one active batch; repeated valid calls join its promise. A settled
-batch releases that slot so renewed consent can move newly admitted sessions. Progress goes only
-to that webContents as `exit-background-progress(attemptId, event)`.
-`exit-background-cancel(event, checkId, detail)` keeps those ownership checks
-but accepts an earlier version of the current attempt so upgrades preserve Cancel.
-
-Invalidation, another window and an updater error on an update attempt abort
-the current batch as user cancellation. Close → quit → update upgrades preserve
-it. Logoff/session end and untagged before-quit abort all outstanding batches
-as external exits, including written handoffs still settling after a previous
-user cancellation or invalidation. An already aborted controller's reason is
-upgraded to external and its abort event is dispatched again for that case.
-An affirmative check completion also aborts outstanding batches as external
-before resolving consent, including when the renderer disappears. Busy rows
-cannot write after commit; written unresolved rows return `pending` immediately.
-Uncommitted attempts keep the launch gate open. Neither this backend nor its
-IPC stops processes, drains an update, grants consent or commits an attempt.
-See [bg-agents.md](bg-agents.md#exit-handoff-batch-546-h1) for row results and
-the bounded wait.
+- Session rows add `background: ready | busy | refused` and `reason` (main's
+  refusal or null); `canBackground` still means eligible now; plain and panel
+  rows have neither. `inventory` takes `refusal(record, id, statusOverride)`
+  and `status(record, id)`
+  (default `record.status`); a busy row qualifies only if the refusal with
+  status `idle` passes. Status is read by the real CLI id after a re-key.
+- `exit-background(event, checkId, detail, ids)` accepts only the pending
+  check's webContents, the current attempt and version, a non-external
+  uncommitted attempt, and unique non-empty ids classified ready or busy;
+  otherwise null. The attempt enters the `backgrounding` phase with one
+  active batch: repeated calls join it, a settled one frees the slot for
+  renewed consent. Progress goes only to that
+  sender (`exit-background-progress`).
+- `exit-background-cancel` makes the same checks but accepts an earlier
+  version of the current attempt, so an upgrade keeps Cancel working.
+- Invalidation, another window or an updater error on an update attempt
+  abort the batch as user
+  cancellation; upgrades keep it. Logoff, session end and untagged
+  `before-quit` abort every outstanding batch as external, sends still
+  settling after an earlier cancel included (the reason is upgraded and the
+  abort dispatched again); so does an affirmative check completion, before
+  consent resolves, renderer gone included. Rows still waiting therefore
+  never send after commit; rows whose `send` started and has not resolved
+  return `pending` at once.
+- The backend never stops processes, drains an update, grants consent or
+  commits.
 
 ### A window that stops answering
 
 A hung page would hold a close for good: nothing bounds a `'close'` check
-before the acknowledgement, and after it the guard waits for the answer
-without a limit, since a person may take their time. So the guard ends the
-check as a yes and destroys the window (`win.destroy()`; a `close()` would wait
-for the hung page's `beforeunload`) in two cases only:
+before the acknowledgement, and after it the guard waits without a limit,
+since a person may take their time. So the guard ends the check as a yes and
+destroys the window (`win.destroy()`; `close()` would wait for the hung
+page's `beforeunload`) in two cases only:
 
-- **Electron reports the page `unresponsive`** while the check is not
-  acknowledged, or while a ping (below) waits for its answer. An acknowledged
-  check with no ping out ignores it: the user may be reading the question.
-  Electron does not report a page that hung before the close, since the guard
-  holds the close and nothing else is waiting on the page: in CI
-  (`e2e/hung-window.spec.js` with a single close, run 38070586412) the window
-  was still there 60 s later. So in practice a hung page is ended by the next
-  case.
-- **The user closes the window again.** A close that arrives while the check
-  is still not acknowledged 2.5 s after it was sent (`DEFAULT_TIMEOUT_MS`;
-  `entry.overdue`) ends it; one that comes sooner, a double click on the close
-  button, does nothing. Once the page has acknowledged, a close that arrives
-  while the check is pending sends `unsaved-ping`; the preload answers it with
-  `unsaved-pong` on the renderer's main thread (the listener is added with
-  `onUnsavedCheck`), so a page that hangs cannot. Only a pong from the probed
-  window's own `webContents` counts, and it marks the page responsive again.
-  A ping that has gone unanswered for 1.5 s (`DEFAULT_PROBE_MS`) is overdue,
-  and the next close ends the check. Neither delay destroys anything by
-  itself: a page busy for 10 s survives unless the user closes it again. A
-  ping that cannot be sent ends the check at once.
+- **Electron reports `unresponsive`** while the check is unacknowledged or a
+  ping waits. An acknowledged check with no ping out ignores it: the user may
+  be reading the question. Electron does not report a page that hung before
+  the close, since nothing waits on it (`e2e/hung-window.spec.js`), so in
+  practice the next case ends it.
+- **The user closes again.** Unacknowledged, a close 2.5 s or more after the
+  check (`DEFAULT_TIMEOUT_MS`, `entry.overdue`) ends it; a sooner one (a double
+  click) does nothing. Acknowledged, a close sends `unsaved-ping`, which the
+  preload answers with `unsaved-pong` on the renderer's main thread (listener
+  added by `onUnsavedCheck`), so a hung page cannot. Only the probed window's
+  own `webContents` counts, and its pong marks the page responsive. A ping
+  unanswered for 1.5 s (`DEFAULT_PROBE_MS`) is overdue and the next close ends
+  the check. Neither delay destroys by itself: a page busy for 10 s survives
+  unless closed again. A ping that cannot be sent ends the check at once.
 
-Only the window's own `close` event counts as a repeated close: a quit
-(`before-quit`, `SIGTERM`) or an update install joining the check never pings,
-so neither can be taken for the user insisting.
+Only the window's own `close` counts as a repeated close: a quit
+(`before-quit`, `SIGTERM`) or update install joining the check never pings, so
+it cannot pass for the user insisting.
 
-A check the page never acknowledged for a quit ends at the 2.5 s bound; the
-window is then closed the usual way and destroyed only once Electron reports
-it unresponsive or it is closed again ([viewer-panel](viewer-panel.md),
-"Bounded"). Electron reports a page about 5 s after a close it has not
-completed and cannot tell a busy page from a hung one, so a page still busy
-about 7.5 s after the quit (the 2.5 s bound, then those 5 s) is destroyed, and
-its debounced working-set save is lost. The force waits for the quit to close
-the window: a quit still held by another `before-quit` handler (the
-ActivityWatch flush) is not cut short. `taskkill` without `/F` sends a close and gets the question like
-any close; `taskkill /F` (and an installer that escalates to it) ends the
-process without the quit cleanup, as it did before.
-
-Cancel on the close question or on the unsaved-edits dialog gives the focus
-back to the element that had it (`returnFocus`), usually the terminal.
+A quit or update check unacknowledged after 2.5 s ends as a yes; the window is
+closed the usual way and destroyed only once Electron reports it unresponsive
+(about 5 s after an uncompleted close, busy and hung alike, so a page still
+busy about 7.5 s after the quit loses its debounced working-set save) or it
+is closed again ([viewer-panel](viewer-panel.md), "Bounded"). The force waits
+for the quit to close the window, so a quit held by another `before-quit`
+handler (the ActivityWatch flush) is not cut short. `taskkill` without `/F` is
+a close and asks; `/F` (or an installer escalating to it) skips quit
+cleanup.
 
 ### A native dialog pauses the bounds
 
-A native `alert()`, `confirm()` or `prompt()` blocks the page's main thread
-until it is answered, and the preload's listeners run on that thread, so a page
-showing one can neither acknowledge a check nor answer a ping. The check's own
-path shows none (the close question and the unsaved-edits dialog are in-page,
-and their saves report failures in the dialog), and since #589 no renderer code
-does either: every question goes through `public/app-dialogs.js`
-(`appConfirm`, `appAlert`; see [app-dialogs.md](app-dialogs.md)), and
-`eslint.config.js` refuses a bare `confirm`, `alert` or `prompt`. The reporting
-below stays in place for a native dialog that still reaches the page.
+A native `alert()`, `confirm()` or `prompt()` blocks the page's main thread,
+where the preload's listeners run, so the page can neither acknowledge nor
+answer a ping. No renderer code shows one: the check's own dialogs are
+in-page (their saves report failures there), questions go through `public/app-dialogs.js` ([app-dialogs.md](app-dialogs.md)),
+and `eslint.config.js` refuses the three as globals or on `window`,
+`globalThis`, `self`. The reporting stays for one that still reaches the page.
 
-So the page reports them. `reportNativeDialogs` (`file-panel.js`, run by
-`initFilePanel`) wraps `window.alert`, `window.confirm` and `window.prompt`
-and sends `unsaved-dialog` `true` before the call and `false` after it
-(`window.api.unsavedDialog`); a bare `confirm(…)` resolves to the wrapper too.
-The `true` is sent before the thread blocks, so main has it before the dialog
-shows. Main keeps the reporting `webContents` in a set. While it is there, a
-repeated close sends no ping and ends nothing, `unresponsive` ends nothing,
-and a quit check's 2.5 s bound is replaced by a 5-minute ceiling
-(`DEFAULT_DIALOG_CEILING_MS`): the user can still answer the dialog, and a
-quit (`SIGTERM`, a Linux or macOS logout) cannot wait for ever. When the
-dialog closes, the bound that applies starts again from zero
-(`entry.arm()`), and the page handles the queued check within milliseconds. A
-crash or a navigation of that page clears its entry, so a dialog that never
-reported its end cannot pause the bounds for good. A Windows logoff is not
-affected, it approves the quit first.
+- `reportNativeDialogs` (`file-panel.js`, from `initFilePanel`) wraps the
+  three and sends `unsaved-dialog` `true` before the call, `false` after; a
+  bare `confirm(…)` hits the wrapper too. The `true` leaves before the thread
+  blocks, so main has it before the dialog shows.
+- Main keeps reporting `webContents` in a set. While a pending check's page is
+  in it, a repeated close neither pings nor ends, `unresponsive` ends nothing,
+  a close check gets no overdue mark, and a quit, update or reload check's
+  2.5 s bound becomes a 5-minute ceiling (`DEFAULT_DIALOG_CEILING_MS`): the
+  user can still answer, and a quit (`SIGTERM`, a Linux or macOS logout)
+  cannot wait for ever. The set does not shield a window whose quit check
+  already ended unanswered.
+- Each report re-arms the check (`entry.arm()`), so the bound restarts from
+  zero when the dialog closes. A crash or navigation clears the page's entry,
+  so a dialog that never reported its end cannot pause the bounds for good.
+- A Windows logoff is unaffected: it approves the quit first.
+
+## Tests
+
+`test/window-frame.test.js` (menu, options, CSS contract, zoom, popup point),
+`test/process-exit-status.test.js`,
+`test/unsaved-guard.test.js`, `test/session-exit*.test.js`, the two DOM tests
+above; in a running app, `e2e/close-window.spec.js`, `e2e/hung-window.spec.js`.

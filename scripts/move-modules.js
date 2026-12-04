@@ -89,6 +89,40 @@ function excerptOnly(join, tree) {
   return reads.length > 0 && reads.every(extracted);
 }
 
+function regexAtom(pattern, i) {
+  if (pattern[i] !== '\\') return { text: pattern[i], quote: /['"]/.test(pattern[i]), end: i + 1 };
+  const hex = pattern.slice(i + 1, i + 4);
+  if (/^x(27|22)$/.test(hex)) return { text: "'", quote: true, end: i + 4 };
+  const escaped = pattern[i + 1] ?? '';
+  if (/['"]/.test(escaped)) return { text: "'", quote: true, end: i + 2 };
+  if (/^[^\w]$/.test(escaped)) return { text: escaped, quote: false, end: i + 2 };
+  return { text: ' ', quote: false, end: i + 2 };
+}
+
+function regexText(pattern) {
+  let text = '';
+  for (let i = 0; i < pattern.length;) {
+    if (pattern[i] !== '[') {
+      const atom = regexAtom(pattern, i);
+      text += atom.quote ? "'" : atom.text;
+      i = atom.end;
+      continue;
+    }
+    let j = i + 1;
+    let quotes = true;
+    const members = [];
+    while (j < pattern.length && pattern[j] !== ']') {
+      const atom = regexAtom(pattern, j);
+      if (!atom.quote) quotes = false;
+      members.push(atom);
+      j = atom.end;
+    }
+    text += quotes && members.length ? "'" : ' ';
+    i = j + 1;
+  }
+  return text;
+}
+
 function rewrite(file, source, map, options = {}) {
   map = validateMap(map);
   const edits = [];
@@ -226,7 +260,7 @@ function rewrite(file, source, map, options = {}) {
       }
     };
     for (const { node } of tree) {
-      if (node.regex) warnSourceText(node, node.regex.pattern.replace(/\\([.\/()'"])/g, '$1'));
+      if (node.regex) warnSourceText(node, regexText(node.regex.pattern));
       if (node.type === 'TemplateElement') warnSourceText(node, node.value.cooked ?? node.value.raw);
       if (node.type !== 'Literal' || typeof node.value !== 'string' || handled.has(node)) continue;
       const value = node.value;

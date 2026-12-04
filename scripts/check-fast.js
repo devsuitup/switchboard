@@ -36,12 +36,16 @@ function runFast({ cwd = path.join(__dirname, '..'), files, env = process.env, s
     files = staged.stdout.split('\0').filter(Boolean);
   }
   const jsFiles = [...new Set(files.map(normalize).filter(file => /\.(js|cjs|mjs)$/.test(file)))].sort();
-  if (!jsFiles.length) return 0;
   const run = (args, timeout = 120000) => {
     const result = spawn(process.execPath, args, { cwd, env, stdio: 'inherit', timeout });
     if (result.error) throw result.error;
     return result.status === null ? 1 : result.status;
   };
+  if (files.some(file => /\.md$/i.test(file))) {
+    const refsStatus = run([path.join(__dirname, 'check-doc-refs.js'), '--root', cwd]);
+    if (refsStatus !== 0) return refsStatus;
+  }
+  if (!jsFiles.length) return 0;
   const eslint = path.join(path.dirname(require.resolve('eslint/package.json')), 'bin', 'eslint.js');
   const lintStatus = run([eslint, '--no-error-on-unmatched-pattern', '--', ...jsFiles]);
   if (lintStatus !== 0) return lintStatus;
