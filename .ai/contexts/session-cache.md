@@ -2541,7 +2541,7 @@ Delete only independently owned project data while preserving the selected metad
 - Historical metadata requires independent persisted links and never creates cache rows. Retained transcripts can
   reindex with metadata intact once the producer fence permits it.
 - Both choices invalidate only selected cache/metrics/session-search rows, continuation choices and temporary search
-  staging; other staged IDs and memory/work-file FTS survive.
+  staging (so an older unfinished publication cannot recreate those IDs); other staged IDs and memory/work-file FTS survive.
 - Remove folder markers only for exclusive ownership, never through a broad folder cascade. Request-journal tables
   remain outside this engine.
 - Computed effects retain the writer-revision guard; raw cache/search/metadata producers also carry project-epoch
@@ -2555,7 +2555,8 @@ Carry accepted sidebar membership evidence separately from session rows.
   both builds into `projection: { buildId, facts, removedInputs }`; `facts` maps opaque `scope|root` keys to deciding
   inputs shared by `defaultProjects` and `allProjects`. Session rows carry no `projectionFacts` (#742); direct/worker
   session payloads are equivalent.
-- Collect facts after background merging for every observed top-level conversation, including foreground rows, resolving
+- Collect facts after background merging for every observed top-level conversation, including foreground rows (so later background transitions,
+  splits and disappearances remain visible), resolving
   representatives to canonical roots by case-insensitive cache lookup. Subagents/plain terminals contribute neither
   facts nor exclusion inputs.
 - Use `indexProjectionFacts` for each proof's complete member set by scope/member ID in main and renderer. Main derives
@@ -2620,11 +2621,13 @@ Keep cached lists readable across deletion while refusing stale producer effects
   suppresses their empty-folder metadata writes. Reuse verified folder metadata or bounded cwd derivation; while blocked
   fences exist, unresolved Claude folders also skip reconciliation. Unrelated resolved folders still reconcile.
 - Accepted completed reconciliation advances `projectsReconciledAt`; ordinary admission uses main's inline 5000 ms
-  interval, duplicated by `RECONCILE_THROTTLE_MS = 5000` in `session-cache.js`. Keep them aligned and revisable.
+  interval (`projectsReconciledAt`); the worker reconciles with `throttle: false`, so `RECONCILE_THROTTLE_MS = 5000` in
+  `session-cache.js` is a separate guard.
   Explicit re-add admits fresh producers.
 - `PROJECT_EPOCH_STALE`/`DELETION_OWNERSHIP` discards the build for a fresh read-only snapshot. Progress failure latches
   staleness until final reply and stops speculative chunks. Fallback performs no reconciliation/effects, including
-  folder markers, preserving retry and caller/reconcile deadlines; already committed snapshots need one build.
+  folder markers created during view construction, preserving the retry budget, caller deadline and reconciliation hard
+  deadline; already committed snapshots need one build.
 - Pending reconcile requests keep their own writable dispatch instead of inheriting `readOnly`. Effect-free replies
   tolerate DB-only drift before/after apply; live-input changes still require retry.
 - Later independent requests can bind reopened epochs. Never rebind/replay old effects or weaken per-unit fences; cached
@@ -2751,15 +2754,16 @@ Route prefixed CLI folders through their adapter and isolate scan fixtures from 
   HOME/USERPROFILE and synthetic `.codex/sessions` with CODEX_HOME unset, never developer history; production defaults
   stay unchanged.
 - A prefixed key such as `codex/2026/08/26` belongs to an adapter outside the Claude projects store. `harnessForFolder`
-  selects it; raw `refreshFolder` dispatches to `refreshHarnessFolder(harness, folder)` before Claude continuation
+  (`src/main/harnesses/index.js`) selects it; raw `refreshFolder` dispatches to `refreshHarnessFolder(harness, folder)` before Claude continuation
   handling. Null malformed `harness.folderPath` is vanished and uses `dropFolderRows(folder, { search: true })`.
 - Refresh lists `harness.listTranscripts` and compares mtime, size and external title from
   `harness.readSessionTitles()`. Unchanged failure/exclusion witnesses skip reads; naming the file in `opts.files` or
   changed full-read/title evidence retries a witness. Without one, missing rows or changed mtime/size/title cause a full
   read; null parses retain any existing row until startup validation.
-- Vanished transcripts lose rows/search unless `keepIfRunning` retains them. `setFolderMeta(folder, null, stamp)`
+- Vanished transcripts lose rows/search unless `keepIfRunning` retains them ("A running session keeps its row" applies as is). `setFolderMeta(folder, null, stamp)`
   records no project because a harness folder spans projects.
-- `harnessFolderIndexMtimeMs` calls `getTranscriptsIndexMtimeMs(folderPath, files, extraMtimeMs)`: maximum of directory
+- `harnessFolderIndexMtimeMs` calls `getTranscriptsIndexMtimeMs(folderPath, files, extraMtimeMs)` in
+  `folder-index-state.js`: maximum of directory
   mtime, newest already-listed transcript mtime and optional `titleIndexMtimeMs()` (Codex `session_index.jsonl`),
   without re-enumeration; missing folder returns 0.
 - `reconciliationFolders` appends `harnessReconciliationFolders(metaMap)` for every enabled prefixed harness: refresh
@@ -2767,7 +2771,7 @@ Route prefixed CLI folders through their adapter and isolate scan fixtures from 
   available: a vanished sessions root drops cached rows/search through refresh, also in the Projects worker.
 - `workers/scan-projects.js` processes harness folders after Claude and emits `{type: 'folder', result}` for
   `writeScannedFolder`. Non-startup scans use `readHarnessFolder` and omit harnesses for explicit `folders` or remote
-  mirrors; startup uses `readStartupCodexFolder`, including scoped retries despite explicit `folders`.
+  mirrors; startup uses `readStartupCodexFolder` for Codex (other harnesses still use `readHarnessFolder`), including scoped retries despite explicit `folders`.
 - `startHarnessWatchers()` owns one recursive `fs.watch` per enabled existing prefixed root, maps events via
   `harness.watchFolderKey(parts)`, uses inline 500 ms debounce and flushes through `writer.refreshFolder(key)`.
   `prepareContinuationRefresh` is inert for these rows; cold-scan deferral remains as described above.
