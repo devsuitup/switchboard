@@ -64,6 +64,7 @@ home). This is a unit boundary: live launchers, Electron and Playwright stay CI 
   forwarded overrides; the remote adapter launches Claude, so Codex's field stays global-only.
 - `codexCommand` fixes its binary to Codex and delegates the shell encoding to `claudeCommand`; each receives
   only its own selected field.
+- No surface previews the assembled command before launch; main builds it.
 - Custom text is raw shell syntax appended after the generated argv, before prefix/cwd and SSH/tmux transport
   wrapping. It is not one argv token, and command-length checks include the suffix. Windows cmd/PowerShell
   schedules split literal quoted custom tokens, append them to the generated argv and keep the direct
@@ -78,7 +79,7 @@ home). This is a unit boundary: live launchers, Electron and Playwright stay CI 
   marker, even without `param()`, so the generated `--` is the one consumed and a `--` typed in custom text
   reaches the program, as when PowerShell runs a native command directly (Windows PowerShell 5.1 behaviour,
   external to the repo). A `-name:value` token is still split in two by PowerShell's parser before the helper
-  runs. The helper resolves whatever `Get-Command` finds (on Windows the npm shim, `codex.ps1`), and
+  runs. The helper resolves whatever `Get-Command` finds (for an npm install on Windows, the `codex.ps1` shim), and
   `powershellLaunch` takes the binary.
 - No custom arguments reach: attach to an already running daemon/remote process, internal Claude management
   commands, and background `--bg` dispatch through `runClaudeCommand`. No CLI or shell is executed to validate
@@ -113,7 +114,7 @@ flat adapter, with an optional UsageProvider. Provenance: the upstream paths `ha
   absolute directory, and `listTranscripts(dir)` takes that directory and returns absolute transcript paths.
   `folderForProject(projectPath)` may return null when a store does not group by project. Claude enumerates
   parent, preferred subagent and legacy subagent transcripts through the fork helper (`enumerateSessionFiles`).
-- Required members: boolean `groupsByProject`, `sessionIdFromPath(filePath)` (cache identity) and
+- Required members: boolean `groupsByProject` (Claude `true`, Codex `false`), `sessionIdFromPath(filePath)` (cache identity) and
   `needsIdDetection({isNew, options})` (launch predicate). Claude's identity is the basename without `.jsonl` for
   parents and `sub:<parent>:<agent>` (`subagentSessionId`) for subagent transcripts under its projects root,
   matched through `classifyTranscriptPath` to the parser's preferred and legacy subagent identities. Claude's
@@ -189,12 +190,12 @@ the SDK-entrypoint migration uses the same fixture instead of launching Electron
   every resume. `transcriptPath(row)` is `row.sessionFile` or null: a Codex path cannot be rebuilt from an id.
 - Parser: only `response_item` messages count (older versions duplicate them as `event_msg`); developer-role
   messages and injected user turns are skipped. Injected means the text starts with a lowercase tag
-  (`INJECTED_RE`, e.g. `<environment_context>`, `<turn_aborted>`) or with `# AGENTS.md instructions`: every
-  rollout opens with that record, so the tag rule alone would make it every summary. Subagent rollouts
+  (`INJECTED_RE`, e.g. `<environment_context>`, `<turn_aborted>`) or with `# AGENTS.md instructions`: rollouts commonly open with that record, which would otherwise become the
+  summary. The parser does not require it. Subagent rollouts
   (`thread_source==='subagent'`, `parent_thread_id`, `agent_path`, `agent_nickname`; `isSubagentMeta`) return
   null: Codex refuses to resume them. A rollout with no cwd, no summary or no counted message also returns null.
-  `created` is the earliest record timestamp and `modified` the latest counted message's, never the file's times
-  or usage records. The file is scanned one line at a time through `scanLines` (`jsonl-scan.js`), never read whole.
+  `created` is the earliest timestamp of any parsed record (usage records included), falling back to the file's
+  birth time; `modified` is the latest counted message's timestamp, falling back to `created`. The file is scanned one line at a time through `scanLines` (`jsonl-scan.js`), never read whole.
 - Row fields: `runtime: 'codex'`, `sessionFile`, `fileSize`, `customTitle: ''` and `entrypoint: ''` (known-empty,
   so the Claude title and SDK backfills never open a rollout through a Claude path), except that a rollout whose
   `session_meta.payload.originator` is in `HEADLESS_ORIGINATORS` (`codex_exec`, a non-interactive `codex exec`
