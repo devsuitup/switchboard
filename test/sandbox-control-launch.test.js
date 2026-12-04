@@ -77,7 +77,7 @@ for (const mode of ['new', 'resume', 'fork', 'schedule']) {
       scheduleProjects: () => ({ add: async () => {}, list: async () => [] }),
       resolveScheduleSandbox: () => true,
       scheduleLaunchRefusal: require('../src/main/schedules/schedule-runner').scheduleLaunchRefusal,
-      getHarness: require('../harnesses').getHarness,
+      getHarness: require('../src/main/harnesses').getHarness,
       isProjectSettingsArchived: () => false,
       log: { info() {}, warn() {}, error() {} },
       cliSessionState: { trackScheduleRun() {}, ensureWatching: () => true, deliveryPtyStart: () => null },

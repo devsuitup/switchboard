@@ -318,7 +318,7 @@ record → `permitView` (new mode only, frozen) → `open-terminal`, which reads
 from the consumed permit alone and hands it to `buildLaunchArgs({ name })`.
 Renderer options, defaults and placeholder labels cannot supply it. On resume,
 `open-terminal` reads `session_meta.name` for the session UUID.
-`harnesses/claude.js` validates it and turns a valid canonical name into
+`src/main/harnesses/claude.js` validates it and turns a valid canonical name into
 `--name <name>` for fresh launches and resumes; forks ignore it. The argv
 element is passed whole through the shell encoders
 (`quoteArgForShell`: POSIX single quotes, fish single quotes with doubled

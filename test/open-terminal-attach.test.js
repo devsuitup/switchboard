@@ -25,7 +25,7 @@ function launchFixture() {
     resolveShell: () => ({ path: '/bin/bash' }), isWslShell: () => false,
     log: { info() {}, warn() {}, error() {} },
     sessionTransitions: { snapshotContinuationsBeforeSpawn: async () => null }, armLaunchSweep() {},
-    sessionTranscriptExists: () => true, getHarness: require('../harnesses').getHarness,
+    sessionTranscriptExists: () => true, getHarness: require('../src/main/harnesses').getHarness,
     claudeCommand: (_shell, args, o = {}) => (o.prefix ? o.prefix + ' ' : '') + 'claude ' + args.join(' '), quoteArgvForShell: (_shell, args) => args.join(' '), shellArgs: (_shell, cmd) => [cmd],
     cleanPtyEnv: {}, scheduleProjects: () => ({ add: async () => {} }),
     activityReporter: { sessionStarted() {} },

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const codexPath = path.join(__dirname, '../harnesses/codex.js');
+const codexPath = path.join(__dirname, '../src/main/harnesses/codex.js');
 
 function rollout({ cwd, turns, meta, model }) {
   const lines = [
@@ -51,9 +51,9 @@ const ID = '01a03f6c-fdf9-7c83-86e3-c388f81d765c';
 const NAME = `rollout-2026-08-26T11-55-02-${ID}.jsonl`;
 
 test('the Codex adapter exists and is registered under its own runtime', () => {
-  assert.ok(fs.existsSync(codexPath), 'harnesses/codex.js must exist');
-  const codex = require('../harnesses/codex');
-  const { HARNESSES, getHarness, harnessForFolder } = require('../harnesses');
+  assert.ok(fs.existsSync(codexPath), 'src/main/harnesses/codex.js must exist');
+  const codex = require('../src/main/harnesses/codex');
+  const { HARNESSES, getHarness, harnessForFolder } = require('../src/main/harnesses');
   assert.equal(HARNESSES.codex, codex);
   assert.equal(getHarness('codex'), codex);
   assert.equal(harnessForFolder('codex/2026/08/26'), codex);
@@ -65,11 +65,11 @@ test('the Codex adapter exists and is registered under its own runtime', () => {
   assert.equal(codex.capabilities.subagents, false);
   assert.equal(codex.capabilities.continuations, false);
   assert.equal(codex.capabilities.deleteTranscript, false);
-  assert.equal(require('../harnesses/claude').capabilities.deleteTranscript, true);
+  assert.equal(require('../src/main/harnesses/claude').capabilities.deleteTranscript, true);
 });
 
 test('parses a rollout into the shape the cache expects', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withFixture({ [NAME]: rollout({ cwd: '/Users/me/proj',
     turns: [['user', 'fix the parser'], ['assistant', 'done'], ['user', 'thanks']] }) }, dir => {
     const s = codex.readSessionFile(path.join(dir, NAME), 'codex/2026/08/26');
@@ -89,7 +89,7 @@ test('parses a rollout into the shape the cache expects', () => {
 });
 
 test('a codex exec rollout is marked like an SDK session; interactive originators are not', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   const turns = [['user', 'review this change'], ['assistant', 'done']];
   withFixture({ [NAME]: rollout({ cwd: '/p', turns, meta: { originator: 'codex_exec', source: 'exec', thread_source: 'user' } }) }, dir => {
     assert.equal(codex.readSessionFile(path.join(dir, NAME), 'f').entrypoint, 'sdk-codex-exec');
@@ -107,7 +107,7 @@ test('a codex exec rollout is marked like an SDK session; interactive originator
 });
 
 test('the session id comes from the file name, not session_meta', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withFixture({ [NAME]: rollout({ cwd: '/p', turns: [['user', 'hi']] }) }, dir => {
     const s = codex.readSessionFile(path.join(dir, NAME), 'f');
     assert.equal(s.sessionId, ID);
@@ -116,7 +116,7 @@ test('the session id comes from the file name, not session_meta', () => {
 });
 
 test('injected user turns never become the summary', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   const injected = ['<environment_context>\nnoise\n</environment_context>', '<recommended_plugins>x</recommended_plugins>',
     '<turn_aborted>y</turn_aborted>', '<transcript>z</transcript>',
     '# AGENTS.md instructions for C:\\Serveur\\project\n\n<INSTRUCTIONS>\nread me\n</INSTRUCTIONS>'];
@@ -130,7 +130,7 @@ test('injected user turns never become the summary', () => {
 });
 
 test('a session with no user turn and a subagent rollout are skipped', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withFixture({ [NAME]: rollout({ cwd: '/p', turns: [] }) }, dir => {
     assert.equal(codex.readSessionFile(path.join(dir, NAME), 'f'), null);
   });
@@ -143,7 +143,7 @@ test('a session with no user turn and a subagent rollout are skipped', () => {
 });
 
 test('large tool output is streamed and a final Unicode turn needs no newline', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   const body = rollout({ cwd: '/p', turns: [['user', 'first']] })
     + JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: 'discard this tool output '.repeat(50000) } }) + '\n'
     + JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Finished 🦒 '.repeat(30000) }] } });
@@ -162,7 +162,7 @@ test('large tool output is streamed and a final Unicode turn needs no newline', 
 });
 
 test('a rollout with no cwd is skipped and a corrupt line does not lose the rest', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   const noCwd = JSON.stringify({ timestamp: '2026-08-26T10:00:00Z', type: 'session_meta', payload: { session_id: 'x' } }) + '\n'
     + JSON.stringify({ timestamp: '2026-08-26T10:00:01Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] } }) + '\n';
   withFixture({ [NAME]: noCwd }, dir => assert.equal(codex.readSessionFile(path.join(dir, NAME), 'f'), null));
@@ -175,7 +175,7 @@ test('a rollout with no cwd is skipped and a corrupt line does not lose the rest
 });
 
 test('created and modified come from conversation records, not the file or settings', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withFixture({ [NAME]: rollout({ cwd: '/p', turns: [['user', 'hello'], ['assistant', 'done']] }) }, dir => {
     const file = path.join(dir, NAME);
     const before = codex.readSessionFile(file, 'f');
@@ -200,7 +200,7 @@ test('created and modified come from conversation records, not the file or setti
 });
 
 test('daily metrics come from turn_context models and token_usage_record usage', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   const body = rollout({ cwd: '/p', turns: [['user', 'q'], ['assistant', 'a']], model: 'gpt-6' })
     + JSON.stringify({ timestamp: '2026-08-26T10:00:05.000Z', type: 'response_item', payload: { type: 'custom_tool_call', call_id: 'c1', name: 'exec', input: 'ls' } }) + '\n'
     + JSON.stringify({ timestamp: '2026-08-26T10:00:06.000Z', type: 'token_usage_record', payload: { usage: {
@@ -218,7 +218,7 @@ test('daily metrics come from turn_context models and token_usage_record usage',
 });
 
 test('only rollout files are listed, ids are read without opening them, and sessionFile is the only way back', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withFixture({ [NAME]: 'ignored', 'notes.jsonl': 'ignored', 'rollout-broken.jsonl': 'ignored' }, dir => {
     const found = codex.listTranscripts(dir);
     assert.deepEqual(found.map(f => path.basename(f)), [NAME]);
@@ -232,7 +232,7 @@ test('only rollout files are listed, ids are read without opening them, and sess
 });
 
 test('folder keys are date paths under the codex prefix and malformed keys resolve nowhere', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withCodexHome(home => {
     const sessions = path.join(home, 'sessions');
     assert.equal(codex.available(), false);
@@ -252,7 +252,7 @@ test('folder keys are date paths under the codex prefix and malformed keys resol
 });
 
 test('thread names come from session_index.jsonl, newest record first, a cleared name wins', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withCodexHome(home => {
     assert.deepEqual([...codex.readSessionTitles()], [], 'a missing index is an empty state');
     fs.writeFileSync(path.join(home, 'session_index.jsonl'), [
@@ -276,7 +276,7 @@ test('thread names come from session_index.jsonl, newest record first, a cleared
 });
 
 test('viewer entries map codex records onto the transcript shape the viewer renders', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   const entries = [
     { type: 'session_meta', payload: { cwd: '/p' } },
     { type: 'response_item', timestamp: 't1', payload: { type: 'message', role: 'developer', content: [{ type: 'text', text: 'scaffold' }] } },
@@ -303,12 +303,12 @@ test('viewer entries map codex records onto the transcript shape the viewer rend
   assert.equal(out[5].message.content[0].content, 'ok');
   assert.equal(codex.toViewerEntry(entries[1]), null);
   assert.deepEqual(codex.toViewerEntry(entries[3]), out[0]);
-  const claude = require('../harnesses/claude');
+  const claude = require('../src/main/harnesses/claude');
   assert.equal(claude.toViewerEntries(entries), entries);
   assert.equal(claude.toViewerEntry(entries[0]), entries[0]);
 });
 
 test('CODEX_HOME relocates the sessions root', () => {
-  const codex = require('../harnesses/codex');
+  const codex = require('../src/main/harnesses/codex');
   withCodexHome(home => assert.equal(codex.sessionsRoot(), path.join(home, 'sessions')));
 });

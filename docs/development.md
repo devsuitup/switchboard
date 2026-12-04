@@ -141,7 +141,7 @@ red.
   by `package.json`, `Taskfile.yaml`, a workflow, a test or by hand from a doc,
   or is required by one that is),
   `test/**/*.test.js` and `e2e/**/*.spec.js`.
-- **Project**: the root modules, `src/**`, `harnesses/**`, `workers/**` and
+- **Project**: the root modules, `src/**`, `workers/**` and
   `scripts/**`. `public/**` is ignored: renderer files share globals through
   `<script>` tags, which knip cannot see.
 
@@ -287,9 +287,8 @@ src/main/triggers/  The file-based trigger API and delivery context
 src/main/remote/   Remote inventory, mirror, watch, attach and stop
 src/main/integrations/mcp/  The IDE emulation MCP server
 src/main/app/      Window, menu, zoom, shutdown and changelog
-src/main/          Other contexts: bg-agents, browser, changes, cli, files,
+src/main/          Other contexts: bg-agents, browser, changes, cli, files, harnesses,
                    projects, session-index, shared, terminals, usage, viewer
-harnesses/         Claude and Codex CLI adapters
 remote-activity.js Remote activity state (still at root)
 e2e/               Playwright journeys
 resources/         Packaged runtime resources

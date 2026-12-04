@@ -4,10 +4,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { scanLines, readHead } = require('../jsonl-scan');
-const { observation, fullReadStamp } = require('../src/main/session-index/full-read-state');
-const { bodyRead, readAuxiliaryFile } = require('../src/main/session-index/read-counters');
-const { collectRefs, newestFirst } = require('../src/main/session-index/session-refs');
+const { scanLines, readHead } = require('../../../jsonl-scan');
+const { observation, fullReadStamp } = require('../session-index/full-read-state');
+const { bodyRead, readAuxiliaryFile } = require('../session-index/read-counters');
+const { collectRefs, newestFirst } = require('../session-index/session-refs');
 
 const id = 'codex';
 const label = 'Codex';
@@ -271,7 +271,7 @@ function readSessionFile(filePath, folder, opts) {
       aiTitle,
     };
   } catch (error) {
-    require('../src/main/session-index/read-counters').failedRead(filePath);
+    require('../session-index/read-counters').failedRead(filePath);
     if (opts?.startup) {
       opts.outcome.status = ['ENOENT', 'ENOTDIR'].includes(error.code) ? 'absent' : 'failed';
       opts.outcome.error = error.code || error.name || 'ReadError';

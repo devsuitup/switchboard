@@ -31,7 +31,7 @@ is what users see of #812. `BROWSER_MODES` lists `off`, `claude-in-chrome` and
 `claude-in-chrome`, an invalid value to `off` (main logs the warning once per
 scope and value, `normalizeStoredBrowserSettings`), and drops `chrome`. The
 Claude adapter adds `--chrome` only for `claude-in-chrome`
-(`harnesses/claude.js`). `managed` is filtered out of the Settings, New Session
+(`src/main/harnesses/claude.js`). `managed` is filtered out of the Settings, New Session
 and Resume pickers, and a stored `managed` shows and saves as Off: nothing
 launches the managed browser from the UI.
 

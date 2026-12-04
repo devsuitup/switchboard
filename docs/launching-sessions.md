@@ -1,6 +1,6 @@
 ---
 covers:
-  - "harnesses/*.js"
+  - "src/main/harnesses/*.js"
   - "public/dialogs.js"
   - "src/main/terminals/plain-terminal-shell.js"
   - "src/main/terminals/shell-profiles.js"

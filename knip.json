@@ -10,7 +10,6 @@
   "project": [
     "*.js!",
     "src/**/*.js!",
-    "harnesses/**/*.js!",
     "workers/**/*.js!",
     "scripts/**/*.{js,cjs}"
   ],

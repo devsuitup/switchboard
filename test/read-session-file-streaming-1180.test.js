@@ -81,7 +81,7 @@ for (const terminated of [false, true]) {
     const rollout = path.join(root, 'rollout-example-' + codex.ids[0] + '.jsonl');
     const largeMessage = JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'text', text: 'x'.repeat(300 * 1024) }] } });
     fs.writeFileSync(rollout, codex.body(root, 'good') + largeMessage + (terminated ? '\n' + codex.body(root, 'after') : ''));
-    const codexRow = require('../harnesses/codex').readSessionFile(rollout, 'codex/2026/08/26');
+    const codexRow = require('../src/main/harnesses/codex').readSessionFile(rollout, 'codex/2026/08/26');
     assert.equal(codexRow.messageCount, terminated ? 2 : 1);
   });
 }

@@ -303,7 +303,7 @@ test('Codex title-only changes select affected UUIDs',
     f.titles([[f.ids[2], 'unrelated']]);
     assert.equal((await f.restart()).ok, true);
     assert.equal(f.codexScans()[0].bytesRead, 0, 'unrelated title entries do not dirty bodies');
-    assert.equal(f.db.getFolderMeta(f.codexFolder).indexMtimeMs, require('../harnesses').harnessFolderIndexMtimeMs(require('../harnesses/codex'), require('../harnesses/codex').folderPath(f.codexFolder), require('../harnesses/codex').listTranscripts(require('../harnesses/codex').folderPath(f.codexFolder))));
+    assert.equal(f.db.getFolderMeta(f.codexFolder).indexMtimeMs, require('../src/main/harnesses').harnessFolderIndexMtimeMs(require('../src/main/harnesses/codex'), require('../src/main/harnesses/codex').folderPath(f.codexFolder), require('../src/main/harnesses/codex').listTranscripts(require('../src/main/harnesses/codex').folderPath(f.codexFolder))));
     await f.writer.renameSession(f.ids[0], 'useroverride');
     f.titles([[f.ids[0], 'hiddennewtitle']]);
     assert.equal((await f.restart()).ok, true);
@@ -377,7 +377,7 @@ test('Disabled Codex performs no startup I/O',
     assert.equal((await f.cache.populateCacheViaWorker()).ok, true);
     await f.writer.setSetting('global', { disabledHarnesses: ['codex'] });
     fs.unlinkSync(file);
-    const adapter = require('../harnesses/codex');
+    const adapter = require('../src/main/harnesses/codex');
     const spies = ['listFolders', 'listTranscripts', 'readSessionFile', 'readSessionTitles', 'readTitleSnapshot', 'titleIndexMtimeMs']
       .map(name => t.mock.method(adapter, name, () => assert.fail('disabled Codex called ' + name)));
     const inventory = [...f.db.getAllFolderMeta()].map(([folder, meta]) => ({ folder, meta, rows: f.db.getCachedByFolder(folder) }));

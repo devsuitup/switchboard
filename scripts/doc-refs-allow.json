@@ -35,7 +35,6 @@
   { "doc": "docs/decisions/0004-session-index-study.md", "ref": "line:*", "reason": "study line numbers are measurements at its stated baseline commits; db.js has since moved" },
   { "doc": "docs/decisions/0004-session-index-study.md", "ref": "probe-session-index.cjs", "reason": "throwaway probe of the study, never committed" },
   { "doc": "docs/decisions/0004-session-index-study.md", "ref": "symbol:*", "reason": "symbols are cited at their baseline-commit location (db.js:<line>); db.js has since moved" },
-  { "doc": "docs/decisions/0005-main-process-context-layout.md", "ref": "harnesses/claude/", "reason": "target layout this ADR plans, not yet reached" },
   { "doc": "docs/decisions/0005-main-process-context-layout.md", "ref": "src/main/main.js", "reason": "target layout this ADR plans, not yet reached" },
   { "doc": "docs/decisions/0005-main-process-context-layout.md", "ref": "src/preload/preload.js", "reason": "target layout this ADR plans, not yet reached" },
   { "doc": "docs/live-testing.md", "ref": "live.js", "reason": "script the reader writes in a scratch directory" },

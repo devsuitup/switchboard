@@ -259,7 +259,7 @@ actual postinstall is `scripts/postinstall.js`; `scripts/**` also covers the
 entitlements and the DMG background. The builder configuration is inline in
 `package.json`; there is no separate electron-builder config. Dependencies are
 covered by the lockfile. The filter is packaging only: application source
-(`*.js`, `src/**`, `workers/**`, `public/**`, `harnesses/**`) and `CHANGELOG.md`
+(`*.js`, `src/**`, `workers/**`, `public/**`) and `CHANGELOG.md`
 are deliberately absent, so a code PR builds no installers. A packaging break
 caused by source surfaces at the tag, where strict publish blocks it (accepted
 risk, maintainer decision).

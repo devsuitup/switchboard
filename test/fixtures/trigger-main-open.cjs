@@ -21,7 +21,7 @@ function fixture(overrides = {}) {
     isWslShell: () => false, log: { info() {}, warn() {}, error() {} },
     encodeProjectPath: () => 'folder', sessionTransitions: { snapshotContinuationsBeforeSpawn: async () => null },
     sessionTranscriptExists: () => false, isGitRepo: () => false,
-    getHarness: require('../../harnesses').getHarness,
+    getHarness: require('../../src/main/harnesses').getHarness,
     claudeCommand: (_shell, args, o = {}) => (o.prefix ? o.prefix + ' ' : '') + 'claude ' + args.join(' '), quoteArgvForShell: (_shell, args) => args.join(' '), shellArgs: (_shell, cmd) => [cmd],
     startMcpServer: async () => ({ port: 12345 }), shutdownMcpServer() {},
     cleanPtyEnv: {}, scheduleProjects: () => ({ add: async () => {} }),

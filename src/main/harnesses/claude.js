@@ -3,17 +3,17 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const transcripts = require('../read-session-file');
-const { classifyTranscriptPath } = require('../subagent-attribution');
-const projects = require('../derive-project-path');
-const { encodeProjectPath } = require('../encode-project-path');
-const { resolveContinuations, resolveContinuationsSync } = require('../session-continuations');
-const { liveElsewhere } = require('../cli-session-state');
-const { getCachedJobs } = require('../src/main/bg-agents/bg-agents');
-const { resolveWindowsClaude } = require('../claude-binary');
-const { classifyTitleActivity } = require('../classify-title-activity');
-const { normalizeBrowserSettings } = require('../public/setting-defaults');
-const { validCanonicalName } = require('../src/main/triggers/trigger-name');
+const transcripts = require('../../../read-session-file');
+const { classifyTranscriptPath } = require('../../../subagent-attribution');
+const projects = require('../../../derive-project-path');
+const { encodeProjectPath } = require('../../../encode-project-path');
+const { resolveContinuations, resolveContinuationsSync } = require('../../../session-continuations');
+const { liveElsewhere } = require('../../../cli-session-state');
+const { getCachedJobs } = require('../bg-agents/bg-agents');
+const { resolveWindowsClaude } = require('../../../claude-binary');
+const { classifyTitleActivity } = require('../../../classify-title-activity');
+const { normalizeBrowserSettings } = require('../../../public/setting-defaults');
+const { validCanonicalName } = require('../triggers/trigger-name');
 
 function parseAddDirs(value) {
   if (!value) return [];

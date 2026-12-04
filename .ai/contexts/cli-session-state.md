@@ -876,7 +876,7 @@ ownership and death evidence.
 ## Fork tab identity
 
 A Claude fork asks for the tab's UUID at launch:
-`--resume <sourceId> --fork-session --session-id <tabId>` (`harnesses/claude.js`),
+`--resume <sourceId> --fork-session --session-id <tabId>` (`src/main/harnesses/claude.js`),
 supplied by the shared Claude builder to local PTYs, shell wrappers, WSL and the
 Linux sandbox. The remote tmux launcher creates fresh conversations and has no fork
 path; Codex has its own adapter and fork arguments.
