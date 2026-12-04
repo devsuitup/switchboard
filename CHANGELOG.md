@@ -5,6 +5,7 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 ## Unreleased
 
 ### New
+- When Switchboard stops responding for more than 2 seconds, it now writes what it was doing and how long the freeze lasted to `main-hang.log`, next to `main.log`; with the activity trace on, clipboard copies and pastes also record how long they took. This helps find the cause of freezes. (#1351)
 - Moving a session to the background now asks whether to stop or keep an older job for the same conversation when Switchboard cannot tell if it is still running; Stop checks again before moving, and Cancel quietly keeps that session in the foreground while the rest of the batch continues. Cancellations from Claude and refusals after a choice still show their reason; Keep also checks for live jobs known only from the Agents list. Cancelled questions close, and waiting for a choice does not shorten the move’s confirmation time. (#1295)
 
 ### Changed

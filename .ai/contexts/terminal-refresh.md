@@ -3,6 +3,10 @@ covers:
   - "public/header-controls.js"
   - "public/terminal-manager.js"
   - "public/terminal-replay-queries.js"
+  - "src/main/app/clipboard-ipc.js"
+  - "src/main/app/ipc-activity.js"
+  - "src/main/app/main-hang-watchdog.js"
+  - "src/main/app/workers/main-hang-watchdog-worker.js"
   - "src/main/app/power-log.js"
   - "src/main/terminals/output-buffer.js"
   - "src/main/terminals/pty-size.js"
@@ -28,6 +32,10 @@ control starts a process. A hidden open terminal is revealed for refresh.
 | `src/main/terminals/pty-size.js` | The PTY size upper bounds (`MAX_COLS` 1000, `MAX_ROWS` 500). |
 | `src/main/terminals/output-buffer.js` | Main's reattach buffer, filtered with the same matcher. |
 | `src/main/app/power-log.js` | `createPowerLog`: the `[power]` log lines, the `terminal-backlog-request` on resume/unlock, validation of the renderer's `terminal-backlog` summary. |
+| `src/main/app/main-hang-watchdog.js` | The heartbeat buffer, the activity recorder, the stall detector, the bounded `main-hang.log` writer and `startMainHangWatchdog` (#1351). |
+| `src/main/app/workers/main-hang-watchdog-worker.js` | The watchdog thread: one detector check every 500 ms. |
+| `src/main/app/ipc-activity.js` | `instrumentIpcMain`: records the IPC channel as main's activity around every `ipcMain` invoke handler and every `ipcMain.emit` dispatch. |
+| `src/main/app/clipboard-ipc.js` | The clipboard IPC handlers, their activity names and their `clipboard.*` trace events. |
 | `public/header-controls.js` | The Refresh button's place in `#terminal-header-session`. |
 
 Tests are listed under "Verification" at the end.
@@ -112,6 +120,107 @@ Tests: `test/terminal-standby.test.js`, `test/power-log.test.js` and the existin
 terminal lifecycle, hidden replay, rekey and render-stat suites. Live S0 standby,
 GPU behavior and the size of the main-to-renderer IPC queue require a separately
 authorized live reproduction.
+
+## Main-process stall watchdog (#1351)
+
+The activity trace and `[power]` lines need main to run, so a frozen main
+leaves no trace of why. `main-hang-watchdog.js` adds a watcher on another
+thread. User-facing format: `docs/activity-trace.md`, "Main-process stalls".
+
+- **Shared state.** One `SharedArrayBuffer` (432 bytes): a heartbeat counter
+  and main's wall time at the last beat; the current activity path and the
+  last finished one, as UTF-8 truncated to 200 bytes, guarded by a seqlock
+  (odd sequence while main writes; the reader retries 4 times, then reports
+  `(changing)`); the wall time the last activity ended.
+- **Main side.** A 250 ms unref'd interval bumps the counter. The recorder
+  keeps an activity stack: `enter`/`exit`/`run` write the joined path
+  (`ipc clipboard-write-text > clipboard.writeText`). When the stack empties,
+  the most recent path entered becomes `last`.
+- **IPC.** `instrumentIpcMain` runs at the top of `main.js`, before
+  electron-log is required, so its `__ELECTRON_LOG__` handler and listener
+  are covered too. It replaces two things on the `ipcMain` instance:
+  - `handle` and `handleOnce` wrap the handler. Electron calls invoke
+    handlers from its private `_invokeHandlers` map, which exposes no
+    function identity; `handleOnce` calling `handle` passes through
+    unwrapped, so an activity is never nested in itself.
+  - `emit` runs the dispatch inside `ipc <channel>`. Electron 41 delivers
+    every `send`/`sendSync` message by calling `emit(channel, event, ...args)`
+    on the frame, the webContents and `ipcMain` (read in `electron.exe`'s
+    bundled `-ipc-message` handler). Listeners are never wrapped, so
+    `listeners`, `rawListeners`, `listenerCount(channel, fn)`,
+    `removeListener` and the `newListener`/`removeListener` events see the
+    original functions. `newListener`, `removeListener`, `error` and
+    non-string events are emitted without an activity. Listeners on
+    `webContents.ipc` or a frame's `ipc` are not covered; the app registers
+    none.
+  The activity covers only the synchronous part: an async handler's
+  continuation after its first `await` runs with no activity, and `last` is
+  then the only hint.
+- **Worker.** Every 500 ms it compares the counter. Unchanged for more than
+  2 s: one `stall-start` line, `stall-ongoing` at 10, 20, 40 s… of stall,
+  `stall-end` with the duration when the counter moves. If its own check
+  came more than 2.5 s late, the whole process was frozen: it writes
+  `watchdog-paused`, resets its baseline and reports no main stall for that
+  gap, so sleep and resume never read as a main stall. The pause check runs
+  before the counter comparison: a stall open when the pause begins ends at
+  the last check before it (`stall-end … endedBy=watchdog-paused`), and a
+  stall that resumes after it is dated from the pause, so the sleep is never
+  counted. Only the worker writes stall lines: `appendFileSync` to
+  `main-hang.log`, rotated to `main-hang.old.log` past 1 MiB; a failed write
+  is dropped. Main never copies them into `main.log`, since electron-log
+  writes synchronously there by default.
+- **Path.** `main-hang.log` sits in the directory of the file electron-log
+  actually writes. Right after electron-log is configured, `trackLogFile`
+  wraps `log.transports.file.resolvePathFn`, the function electron-log calls
+  on every write with its own memoised path variables. It records the
+  returned path, at the cost of one comparison per log line, and reports a
+  change. `app.getPath('logs')` is not used: Electron creates that directory
+  synchronously and can throw, and on a macOS dev run electron-log memoises
+  `~/Library/Logs/switchboard` before `app.setName('Switchboard (dev)')`, so
+  the two can differ. `getFile()` is not called either: for an uncached path
+  it runs a write test. If nothing has been logged by `app.whenReady`, the
+  worker starts without a path, keeps its last 32 lines, and main posts the
+  path (`{ logFile }`) when the first write resolves it. Lines are written
+  once it arrives.
+- **Lifecycle.** Started first thing in `app.whenReady`. The starter
+  checks the opt-out and `SharedArrayBuffer` first, then resolves the path
+  inside its own guard: a resolver that throws leaves the watchdog off, and
+  `whenReady` continues. Worker listener setup is guarded the same way.
+  Stopped with the
+  non-database resources at quit (`stop()` clears the heartbeat and
+  terminates the worker without awaiting it). The worker is unref'd, so it
+  never holds the process open: main attaches only `error` and `exit`
+  listeners, then calls `unref()`. A `message` listener would re-ref the
+  worker's port, so there is none. `SWITCHBOARD_MAIN_HANG_WATCHDOG=0`, a
+  missing `SharedArrayBuffer` or a `Worker` constructor that throws leaves a
+  stopped no-op. A worker `error`, or an `exit` not caused by `stop()`,
+  stops the heartbeat. These failures append one `watchdog-unavailable`,
+  `watchdog-error` or `watchdog-exited` line to `main-hang.log` with
+  `fs.promises.appendFile`, so main never blocks on that write.
+- **Idle cost.** Four timer wakeups per second on main, two on the worker;
+  two short buffer writes per IPC call. Nothing is written while main runs.
+- **No stack capture.** `inspector.Session.connectToMainThread()` from the
+  worker was left out. Inspector messages are dispatched to main through a
+  V8 interrupt, which only runs while main executes JavaScript: during a
+  synchronous native call (the clipboard, the leading suspect) it yields
+  nothing, and a `Debugger.pause` left unanswered by a dying worker would
+  itself freeze main.
+- **No renderer stack on `unresponsive`.** Electron's
+  `webContents.mainFrame.collectJavaScriptCallStack()` returns nothing unless
+  the `DocumentPolicyIncludeJSCallStacksInCrashReports` feature is on and the
+  page is served with `Document-Policy: include-js-call-stacks-in-crash-reports`,
+  which a `loadFile` page cannot receive; and it never settles when no
+  JavaScript runs. `power-log.js` is unchanged.
+
+Tests: `test/main-hang-watchdog.test.js` (recorder; a read taken inside the
+write's sequence window, through the `wallNow` hook, must report
+`(changing)`; detector with an injected clock, including a pause during a
+stall; rotation; start/stop and failure notices with a fake `Worker`; the
+real worker entry with a 150 ms threshold; and the production starter with a
+real worker in a child Node process, `test/fixtures/main-hang-watchdog-lifecycle.cjs`,
+which must exit on its own, idle or after `stop()`), `test/ipc-activity.test.js`
+(listener identity and the emitter events included), `test/clipboard-ipc.test.js`. No live Electron run: the asar worker path and
+the real Win32 clipboard are not exercised.
 
 ## Solo and shared tmux attachments
 
