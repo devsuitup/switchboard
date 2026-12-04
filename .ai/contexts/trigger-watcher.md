@@ -905,660 +905,301 @@ Named cases in `test/trigger-watcher.test.js`:
 
 ### Readiness and edge proof from the CLI descriptor (issue #407)
 
-Field case (2026-10-01): after a `/compact` chain step, the next step's text
-landed in the composer but its Enter became a line break, while the log said
-`Chain step 1 sent`. Two defects stacked. The level probe
-(`pollForBusyObserved`) accepts any `_cliBusy = true` within the window, and
-`_cliBusy` comes from OSC titles / OSC 9;4, so the spinner that ends a
-compaction satisfied it and the recovery Enter was never armed. And nothing
-waited for the CLI to be back at its prompt: #185 (settle), #190 (rise wait)
-and the `midBusy` gate all read the same terminal-derived signal, which is
-not the CLI's own account of its state (the 0.0.64 incident above: even a
-lone retry `\r` seconds later was absorbed).
+Purpose: gate PTY text on readiness and report observed submission evidence separately from written bytes.
 
-The CLI's own descriptor (`~/.claude/sessions/<pid>.json`, read by
-`cli-session-state.js`, see `cli-session-state.md`) is the better source:
-`status` is `idle` at the prompt, `waiting` when a dialog is open, `busy`
-while working, and `statusUpdatedAt` is written on change. The watcher reaches
-it through the optional `ctx.getCliStatus(sessionId)` (`trigger-context.js`,
-wired to `cliSessionState.getStatus` in `main.js`; `undefined` for a remote
-session, which has no local descriptor). No new watcher: it reuses the cache
-`cli-session-state.js` already keeps.
-
-- **Readiness.** (Extended to every step, see the next section.) A chain step that follows a `/compact` step first waits
-  (`waitForCliIdleAfter`) for `status: "idle"` with a `statusUpdatedAt` later
-  than the compact step's Enter. Bounded by the step's own deadline; on
-  expiry the step is not written (see the next section). Its time is counted
-  in the step's and the chain's `waited_ms`.
-- **Proof of submission by edge.** When a descriptor with an integer
-  `statusUpdatedAt` is available, a submission counts when the descriptor
-  shows a `busy` or `waiting` write with a `statusUpdatedAt` at or after the
-  moment of our Enter and the transcript holds the command's own entry
-  stamped at or after the Enter, matched strictly as below
-  (`cliReactionTiedToEnter`, `confirm_source` `descriptor`): a turn started
-  on our prompt, or our prompt opened a dialog. A `busy` or `waiting` alone
-  proves nothing when the transcript is readable (#1284, see "A turn the CLI
-  starts on its own"); it still counts alone when the transcript reader
-  returns nothing or no prompt list (no `ctx.getTranscriptTurn`, no file yet
-  for a new session). An `idle`
-  write at or after the Enter counts only when the transcript holds the
-  command's own entry stamped at or after the Enter, matched as below but
-  strictly (`promptMatches(…, { strict: true })`: a structured slash entry
-  must also carry the command's arguments in `<command-args>`, so a later
-  `/rename other` does not prove `/rename intended`; read without the
-  own-entry latch, which keeps the looser match) (`confirm_source` `transcript`): that is how a
-  turn too fast for a poll to see `busy` still confirms. An `idle` write alone
-  proves nothing (#1261): a CLI still starting rewrites its descriptor as part
-  of its own startup, and in the 2026-11-25 field case such a write, about a
-  second after an Enter the CLI never acted on, was read as the reaction and
-  the result said `submit_confirmed: true`, `turn_observed: true`. A spinner
-  on the level probe, or a status that began earlier, proves nothing either.
-  Otherwise the existing recovery applies (one bare `\r`, only into a free
-  composer, same window), and the reaction is looked for again. Still
-  nothing: `confirmed: false`, and `turn_observed: false`. The same rule
-  applies to a chain step pending while the CLI stays busy
-  (`waitForPendingConfirmation`).
-- **The recovery Enter is never written while the descriptor reads `waiting`
-  or `busy`** (`cliForbidsRecoveryEnter`, in edge and fallback modes, whenever
-  the descriptor has a status, even without a usable timestamp): a bare Enter
-  would answer the dialog with its default, or land in a running turn. The
-  step reports `recoverySkipped` and `confirmed: false`.
-- **A descriptor whose `statusUpdatedAt` is not an integer** is treated as no
-  descriptor for readiness and proof (old behaviour), not as one that never
-  matches.
-- **Result and log.** `submitWithVerify` returns `confirmed`: `true` (edge
-  seen), `false` (descriptor available, no edge even after the recovery Enter)
-  or `null` (no descriptor: the level probe decides, as before). `true` logs
-  `Chain step N submitted to ...` (single command: `Submitted command`);
-  `false` logs the warning `Chain step N not confirmed submitted to ...`
-  (`Command not confirmed submitted`) and never `sent`; `null` keeps `sent`.
-  A confirmed step reads `submitted: "confirmed"`; an unconfirmed one reads
-  `"assumed"`, so the chain fold drops to `assumed` too. The step carries
-  `submit_confirmed` and the chain result lists `unconfirmed_steps` (indexes)
-  when there are any. Both fields are absent without a descriptor.
-- **What it does not cover.** A command that never makes the CLI busy (a
-  local slash command that answers at once) and leaves no own entry in the
-  transcript cannot show a busy edge: it takes the recovery `\r` (a no-op on
-  an empty composer) and is reported unconfirmed. No transcript (a remote
-  session, `projectsDir` absent) means an `idle` never confirms. The descriptor is written by the CLI process; the edge is as
-  fresh as `cli-session-state.js`'s watch of that file.
-
-Unverified against a real CLI: whether waiting for the descriptor's idle
-actually makes the Enter after `/compact` submit. The deciding measurement
-(isolated instance, real CLI) is `/compact` then text with
-`SWITCHBOARD_SUBMIT_ENTER_DELAY_MS` 50 / 500 / 3000, with and without the
-readiness wait. Until then the fix guarantees the failure is recovered once or
-named, not that the first Enter always lands.
-
-Tests: `test/trigger-descriptor-proof.test.js` (fake timers and a fake
-descriptor for the helpers; the real watcher for the chain wiring).
+- Base `ctx.getCliStatus(sessionId)` uses `cliSessionState.getStatus` from the existing `cli-session-state.js` cache via
+  `main.js` → `createTriggerContext` (`src/main/triggers/trigger-context.js`); remote sessions return `undefined`.
+  Descriptor path: `~/.claude/sessions/<pid>.json`; see `cli-session-state.md`. Pinned delivery rechecks ownership,
+  retains its last waiting status until another usable status, and sandbox v1 instead uses its verified observed writer.
+  No separate watcher is created.
+- UNVERIFIABLE (external CLI): descriptor `idle` denotes the prompt, `waiting` a dialog, `busy` work, with
+  `statusUpdatedAt` written on change. Descriptor freshness depends on the CLI and its file watch; settled idle cannot
+  guarantee that the first Enter after `/compact` submits.
+- Readiness uses `waitForCliIdleAfter` before every chain step; after `/compact`, descriptor idle must be strictly newer
+  than its Enter. Readiness time counts in the step `waited_ms` and chain `total_waited_ms`, within the step deadline.
+- **Proof of submission by edge.** For ordinary commands, `cliReactionTiedToEnter` requires an integer `statusUpdatedAt
+  >= enterAt` and a matching own prompt stamped at/after Enter: `busy`/`waiting` yields `confirm_source: "descriptor"`;
+  `idle` yields `"transcript"`. Earlier status or a spinner alone proves nothing. `pollForBusyObserved` alone is a level
+  probe, not proof of an edge.
+- Strict proof uses `promptMatches(..., { strict: true })` without the own-entry latch; structured slash arguments must
+  match `<command-args>`. With no transcript or no `prompts` array, `busy`/`waiting` may confirm alone, but `idle` never
+  does (#1261). A readable empty prompt list is evidence of no match.
+- Recovery checks `cliForbidsRecoveryEnter` before the composer wait: raw `busy`/`waiting` with even an invalid
+  timestamp sets `recoverySkipped`. Otherwise it waits for a free composer and writes at most one bare `\r`, never text,
+  then repeats the verification window. This status check is not atomic with the later write.
+- No qualifying reaction leaves ordinary edge-mode `confirmed: false` and `turn_observed: false`;
+  `waitForPendingConfirmation` uses the same edge helper. `/compact` instead requires its boundary evidence and sends no
+  recovery Enter; see "Compaction evidence".
+- `readCliStatus` rejects non-integer timestamps for readiness/edge proof; raw status still gates recovery. Initial
+  descriptor absence only bypasses ordinary readiness when tracked input is not holding it; startup requires fresh
+  descriptor evidence. Losing a usable descriptor after a read never restores the bypass.
+- Ordinary `submitWithVerify.confirmed` is `true` for proof, `false` for unproved edge mode, `null` for level fallback.
+  Logs distinguish `Chain step N submitted to ...` / `Submitted command`, warnings `Chain step N not confirmed submitted
+  to ...` / `Command not confirmed submitted`, and fallback `sent` / `Sent command`.
+- Edge-confirmed ordinary steps report `submitted: "confirmed"`; unconfirmed ones report `"assumed"` and weaken the
+  chain fold. Written steps carry `submit_confirmed` in edge mode; ordinary level fallback omits it. `unconfirmed_steps`
+  is emitted at the chain final fold, not on earlier exits. Compaction emits explicit confirmation even without a
+  descriptor.
+- A local slash command with neither qualifying status reaction nor its own transcript entry remains unconfirmed and may
+  receive the guarded recovery Enter. No own entry means that fast idle-only completion cannot confirm; an empty
+  composer is not proof of submission.
+- Tests: `test/trigger-descriptor-proof.test.js` uses fake timers/descriptors for helpers and the real watcher for chain
+  wiring.
 
 ### Readiness before every step, and the descriptor as busy-fall authority (issues #407, #360)
 
-Second field case (2026-10-02): step 0 of a `compact-now.sh` chain, with no
-`/compact` before it, landed in the composer and its Enter became a line
-break, while four background subagents had just been spawned (three still
-running). The #407 readiness wait only covered the step after a `/compact`;
-nothing waited before step 0.
-
-**The mechanism is NOT established.** The working hypothesis is that text
-written while the CLI is mid-turn has its Enter absorbed as a newline, but #360
-shows the opposite: a step written mid-turn was enqueued and submitted
-normally. What is known is only that the step was typed while the descriptor
-read `busy`. The rule below stops typing in that state; it does not prove that
-state was the cause.
-
-- **The wait runs before EVERY chain step**, step 0 included
-  (`waitForCliIdleAfter`, after the composer-free and liveness checks, so the
-  descriptor is read as close to the write as possible). Before a step that
-  follows `/compact` the idle must also be newer than the compact's Enter
-  (`enterAt` from `submitWithVerify`); before any other step any `idle` counts.
-  The idle must hold for the busy-fall settle window
-  (`SWITCHBOARD_BUSY_FALL_SETTLE_MS`, 300 ms) with an unchanged
-  `statusUpdatedAt`, so a `busy` that follows an `idle` within the window is
-  not mistaken for readiness.
-- **The wait is bounded by the step's own deadline only** (the per-step
-  `timeout_ms`, capped by the chain's). `SWITCHBOARD_CLI_READY_WAIT_MS` is gone.
-  A parent session keeps its descriptor `busy` for as long as a delegated
-  agent runs (`cli-session-state.md`), so a shorter bound would write into the
-  very state this rule exists for.
-- **Not idle at the deadline means not written, whatever the status**:
-  `busy`, `waiting` (a dialog is open) and any status this code does not know
-  (e.g. `shell`) are all not-idle and not-writable. The step fails: result
-  `ok: false`, `error` `not sent` (step 0) or `chain timeout` (later steps),
-  `submitted` the weakest of the chain so far, the step recorded with
-  `submitted: "no"`, and a `reason` naming the cause (dialog open, turn still
-  running, never idle). A dialog is reported when `waiting` was sampled
-  anywhere in the final settle window, not only on the last sample.
-- **A step typed but not confirmed, with the recovery Enter withheld** (the
-  descriptor reads `busy` or `waiting` and showed no reaction to our Enter)
-  stops the chain: `ok: false`, `error` `step not confirmed`, nothing more is
-  typed into that composer. The step's text may be sitting there. The
-  recovery Enter is also withheld when input of the user's own is pending in
-  the composer (`waitForComposerFree`), which stops the chain the same way.
-- **Unconfirmed steps never report ok.** A step whose recovery Enter WAS sent
-  but still showed no turn (`submitted: "assumed"`, `submit_confirmed: false`,
-  `turn_observed: false`) does not stop the chain, but the chain's final
-  result is `ok: false`, `error` `step not confirmed`, a `reason` naming the
-  steps, and `unconfirmed_steps` (indexes) kept. This is the same verdict as
-  the withheld case, so a caller reading `ok` re-triggers either way (#980).
-  A single-step trigger is not changed: it keeps `ok: true` with
-  `submit_confirmed: false` unless it is a `/compact` without observed effect.
-- **No usable descriptor at the FIRST read of the wait** (the wait owns this decision: there is no separate precheck, so a descriptor read once and lost at the next sample is "not idle", never the legacy path) (`getCliStatus` absent,
-  `undefined`, or a `statusUpdatedAt` that is not an integer): no wait, today's
-  behaviour (`available: false`). A descriptor lost AFTER it was read (the CLI
-  rewriting its file, a failed pid probe, a momentary bad timestamp) is not the
-  same: it may reappear, so the wait goes on, counted as not idle, until the
-  deadline, then fails like any not-idle case. Nothing is typed on the strength
-  of a descriptor that merely vanished.
-- **Never ready past the deadline, never written past it.** A settle that
-  completes at or after the deadline is a timeout, not readiness, and the
-  deadline is checked again immediately before the write (a step timeout of 0
-  or a settle of 0 included): the step fails with `not sent`/`chain timeout`
-  and the reason "the step deadline passed before it could be written".
-- **`waitForCliIdleAfter` return shape**: `{ ready, available, timedOut,
-  sessionExited, waited_ms, lastStatus, waitingSeen }`. `lastStatus` is the
-  status at the last sample; `waitingSeen` is true when `waiting` was sampled
-  within the last settle window before the end.
-- **Single triggers: see "Readiness before a single trigger" below.**
-- **Busy-fall authority (#360).** `waitForBusyFall` receives the Enter's
-  timestamp. A descriptor `idle` with `statusUpdatedAt >= enterAt`, held for the
-  settle window, ends the wait even when `_cliBusy` is stuck true. An idle
-  older than the Enter proves nothing (the Enter may have been absorbed) and
-  leaves the `_cliBusy` logic in charge, as it does when no usable descriptor
-  exists. For sessions with background agents the descriptor stays `busy`
-  until the last agent ends; the transcript fallback below covers that case.
-
-Tests: `test/trigger-every-step-readiness.test.js` (the real watcher with a
-fake descriptor, plus the wait helpers under mocked timers).
+- Every chain step, including step 0, waits after composer-free and liveness checks. Descriptor idle after `/compact`
+  must be newer than that Enter; otherwise any idle stamp qualifies, held unchanged for `getBusyFallSettleMs()`
+  (`SWITCHBOARD_BUSY_FALL_SETTLE_MS` / `DEFAULT_BUSY_FALL_SETTLE_MS`, 300 ms). A new stamp or busy sample restarts settling.
+- The cause of the 2026-10-02 lost Enter is NOT established: #360 shows a step written mid-turn can be enqueued and
+  submitted normally. The rule stops typing while the descriptor reads `busy`; it does not prove that state was the cause.
+- The step deadline is its `timeout_ms` capped by the chain deadline; there is no separate
+  `SWITCHBOARD_CLI_READY_WAIT_MS` bound. Readiness, verification and non-final turn waits share that budget, rather than
+  adding settle time beyond it. A parent session's descriptor stays `busy` while a delegated agent runs
+  (`cli-session-state.md`), so a shorter bound would write into that state.
+- Readiness expiry writes no step bytes: `ok:false`, `error:"not sent"` at step 0 or `"chain timeout"` later, a recorded
+  `submitted:"no"` step and the weakest chain submission. Reasons distinguish dialog, detached input, busy, own-turn
+  hold and not-idle (including `shell` without qualifying fallback). Recent `waiting` in the final settle window counts
+  even if the last sample differs.
+- An ordinary edge-mode step with `recoverySkipped` stops with `step not confirmed` and no further text unless it
+  qualifies for the pending-confirmation path below. Both descriptor refusal and a composer that never becomes free can
+  withhold recovery; written text may remain in the composer.
+- **Unconfirmed steps never report ok** (#980). A chain step still unconfirmed after its recovery Enter may continue, but the
+  final chain fold returns `ok:false`, `error:"step not confirmed"`, a reason naming the steps and `unconfirmed_steps`.
+  Ordinary single delivery can retain `ok:true` with `submit_confirmed:false`; failed compact evidence cannot.
+- The readiness wait owns descriptor availability; never add a separate precheck. Before any usable read it can return
+  `available:false`, except startup or a tracked detached input hold. After a usable read, absence/bad timestamps reset
+  settle and wait to deadline; never write merely because the descriptor vanished.
+- A settle completing at/after deadline is not ready; immediately before text, recheck `Date.now() >= stepDeadline`,
+  including zero timeout/settle, and refuse with `REASON_DEADLINE_BEFORE_WRITE`. This pre-text rule does not remove
+  legacy Enter behavior described under "Re-keyed sessions".
+- `waitForCliIdleAfter` returns `ready`, `available`, `timedOut`, `sessionExited`, `waited_ms`, `lastStatus`,
+  `waitingSeen`, plus applicable `source`, `fresh`, `input`, `inputPending`, `ownTurnHeld`. `lastStatus` retains the
+  last usable descriptor status; `waitingSeen` remembers waiting within the settle window.
+- `waitForBusyFall` accepts descriptor `idle` stamped at/after Enter and unchanged through settle even with `_cliBusy`
+  stuck true. Older idle does not prove completion; the busy-flag path remains available, as without a descriptor.
+  `busy`/`shell` can instead use the transcript fallback below.
+- Tests: `test/trigger-every-step-readiness.test.js` drives the real watcher with a fake descriptor and wait helpers
+  with mocked timers. Single-command readiness is specified under "Readiness before a single trigger".
 
 ### Transcript fallback while the descriptor stays busy (issue #360)
 
-Measured: the descriptor keeps `status: "busy"` while background agents
-(`run_in_background`) run, even when the prompt is free and the user can type,
-and `shell` while background shell jobs run. A chain then waited out its
-whole deadline after step 0 (issue comment of 2026-10-02: `steps_completed`
-0, `waited_ms` 599959). Maintainer decision (2026-10-03): when the descriptor
-says `busy` or `shell` but the transcript shows the turn is over, the prompt
-is treated as free.
-
-**Where it applies.** Chains only: the readiness wait before every step
-(`waitForCliIdleAfter`, 7th argument `{ transcriptAfterMs }`) and the
-busy-fall wait after a non-final step (`waitForBusyFall`). Single triggers do
-not pass the option and are unchanged. An `idle` descriptor never reaches the
-fallback: its own path decides, including an idle older than the `/compact`
-anchor, and the transcript is not even read. `waiting` (a dialog) never
-reaches it either.
-
-**All of these must hold** (`transcriptShowsTurnOver`):
-
-- The descriptor reads `busy` or `shell`.
-- No dialog: `waiting` was not sampled within the settle window
-  (`createDialogProbe`, the same detection as everywhere else).
-- The last main-thread message entry of the transcript closes a turn and
-  has a parseable `timestamp` (`transcript-turn.js`, `classifyTranscriptTail`).
-  Closure evidence is an `assistant` entry with `stop_reason` `end_turn`
-  or `stop_sequence`, followed by a main-thread `system` `turn_duration`
-  entry; a record flagged `isApiErrorMessage: true`, without requiring
-  `turn_duration`; a user interruption; a `user` entry whose string content is one `<local-command-stdout>`
-  block, start to end (the output of `/compact`, `/clear`, `/model`, …); a
-  `user` entry with `isCompactSummary: true` whose previous main-thread entry
-  is a `compact_boundary` with `compactMetadata.trigger` `manual` (an
-  automatic compaction happens inside a turn that goes on). Any other `user`
-  entry (a prompt, a meta prompt
-  such as a scheduled task or the `<local-command-caveat>`, a
-  `<command-name>` entry, a `tool_result`) means a turn is in progress, and so
-  does a `tool_use` stop. A slash command that expands into a prompt writes
-  its `<command-name>` entry and then a model turn, so it is closed only by
-  that turn's `end_turn`.
-  A plain `stop_sequence` without a later `turn_duration` stays open, including
-  the interval before a subsequent `tool_result` arrives. The API-error shortcut
-  applies only to flagged records; a later `tool_result` reopens that turn too.
-  This rule is shared with the sidebar head-turn classification (#625).
-  Entries with `isSidechain` are skipped. Bookkeeping entries (`system`,
-  `attachment`, `last-prompt`, `file-history-*`, …) are skipped. A
-  `queue-operation` after the closed turn counts: any `dequeue`, or more
-  `enqueue` than `remove`, means a queued prompt is about to run.
-- The closed turn is stamped at or after the anchor: the Enter of the step
-  just written (busy-fall), or the Enter of the previous step (readiness; no
-  anchor before step 0). A turn that closed before our Enter says nothing
-  about our step.
-- The transcript file has not changed for `SWITCHBOARD_TRANSCRIPT_QUIET_MS`
-  (default 3000 ms, `DEFAULT_TRANSCRIPT_QUIET_MS`). For ordinary assistant stops,
-  `turn_duration` decides when a turn ends; the quiet window lets the
-  entries written in the same burst (a queued prompt's `enqueue`/`dequeue`)
-  land before the tail is trusted.
-
-**Why `turn_duration`, measured.** An `end_turn` alone is not the end of a
-turn. Measured on the 19 real transcripts of this machine (2026-10-03, read
-only), over 4344 main-thread `end_turn` messages:
-
-- 4120 (94.8 %) are followed by a `turn_duration` before the next message
-  entry. The gap is p50 0.27 s, p90 2.9 s, p99 42.8 s, max 124 s; 404 gaps
-  (9.8 %) are 3 s or more, so a quiet window alone would have read those
-  turns as over while their Stop hook still ran.
-- The 224 others are all continued, never ended: 173 by a meta `user` entry,
-  24 by a `user` prompt, 17 by a `<task-notification>`, 5 by a synthetic
-  `stop_sequence` message 9 to 76 s later, 2 by a local command, and 3 end
-  the file (a session still running, or killed).
-- Where both are present (3695 times), `stop_hook_summary` always comes
-  before `turn_duration` (0 exceptions; `turn_duration` lands p50 16 ms, max
-  5.5 s after it): `turn_duration` is written after the Stop hook. 39
-  `end_turn` have a `stop_hook_summary` and no `turn_duration`; all 39 were
-  continued, so `stop_hook_summary` alone does not close.
-- `stop_sequence` is only the synthetic message (`model` `<synthetic>`, 39
-  entries): 19 are followed by a `turn_duration`, 20 are not. It closes on the
-  same condition as `end_turn`.
-- No `turn_duration` follows a `<local-command-stdout>` entry (0 of 95) or a
-  compaction summary (0 of 82), so those two keep the rule above, without
-  `turn_duration`. All 82 compactions of the corpus are `manual`.
-
-**What `/compact` leaves.** Measured on a real transcript (CLI of
-2026-10-03, two compactions), in file order once compaction ends: a `system`
-`compact_boundary`; the summary, a `user` entry with `isCompactSummary` and
-`isVisibleInTranscriptOnly`, stamped about 0.8 s before the boundary; the
-`<local-command-caveat>` (`isMeta`) and the `<command-name>/compact` entries,
-both stamped at the command's Enter; the `<local-command-stdout>` entry,
-stamped last; then `attachment` entries and bookkeeping. The stdout entry is
-the last message entry, so a `compact-now.sh` chain's step after `/compact`
-is released from the transcript while background agents hold the descriptor
-busy. The summary alone (read before the stdout lands) also closes, and the
-quiet window covers the gap. The test fixture copies this shape with
-synthetic text.
-
-**Proof of submission for ordinary commands.** `/compact` uses only the
-boundary contract in [Compaction evidence](#compaction-evidence). The following
-prompt/descriptor verification applies to other commands. In edge mode a busy
-descriptor that does not change
-status writes no new `statusUpdatedAt`, so our Enter would never count as
-seen and the chain would stop on `step not confirmed`. For a chain step only
-(`submitWithVerify(…, { transcriptReaction: true })`; single triggers do not
-pass it), while the descriptor reads `busy` or `shell`, the step's own entry
-stamped at or after the Enter also counts as the CLI's reaction
-(`transcriptReactedSince`): a non-meta main-thread `user` entry with string
-content, or an `enqueue` `queue-operation`, whose text equals the step's
-command once trimmed (`promptMatches`). Two shapes are matched besides:
-
-- a slash command: content made only of `<command-message>`,
-  `<command-name>`, `<command-args>` and `<command-contents>` elements, whose
-  `<command-name>` element, wherever it sits, equals the command's first word.
-  Measured (2026-10-03, read only): of 116 main-thread entries holding a
-  `<command-name>`, the 111 command entries are made only of those elements,
-  99 with `<command-name>` first and 12 with `<command-message>` first (skills
-  and custom commands); the 5 others are compaction summaries quoting them;
-- a `!cmd` step: content that is one `<bash-input>` element whose text,
-  trimmed, equals the command without its `!` (23 of 23 such entries are one
-  whole element).
-
-Attachments, `system` entries, meta entries and other texts (another agent's
-notice) never confirm. The reader keeps the last 50 such entries of the tail
-(`prompts`). Each step records `confirm_source` (`descriptor` or
-`transcript`) when its submission was confirmed in edge mode.
-
-**A chain step written while the CLI stays busy.** For `/compact`, historical
-prompt timing explains why confirmation now bypasses this path; see
-[Compaction evidence](#compaction-evidence). The CLI writes the
-`<command-name>/compact` entry only when compaction ends, one to three
-minutes after the Enter although it is stamped at the Enter, and a descriptor
-held `busy` writes no new stamp. In 79 of 82 measured compactions a plain
-`user` entry `/compact` was also written at the Enter, which the old 2 s verify
-window confirmed; in the other 3 it saw nothing. Compact confirmation now
-requires the boundary instead of these prompt/descriptor signals.
-For ordinary commands, an unconfirmed chain step whose recovery Enter was withheld is not a failure
-when the descriptor reads `busy` or `shell` and the session's transcript is
-readable: it is pending (`waitForPendingConfirmation`), up to the step's own
-deadline, and no Enter is written meanwhile. The step is confirmed when the
-descriptor reacts after the Enter under the edge rule above (`busy` or
-`waiting`, or `idle` with the step's own entry), or when
-the step's own entry, stamped at or after the Enter, appears and the turn is
-closed after that entry under the rules above, quiet window included
-(`confirm_source` `transcript`). A turn closed before the step's own entry,
-or another turn with no own entry, does not count. The dialog check is not
-applied here: a `waiting` written after the Enter carries a new stamp, so the
-descriptor branch, checked first, confirms the step on it.
-
-Two limits, `error` `step not confirmed` and nothing more typed at either:
-
-- No own entry within `SWITCHBOARD_PENDING_OWN_ENTRY_MS` of the Enter
-  (default 30 s, `DEFAULT_PENDING_OWN_ENTRY_MS`): `reasonNoOwnEntry`. A
-  prompt or slash command shows at once, as a `user` entry or an `enqueue`,
-  so a swallowed Enter fails then instead of spending the chain's budget.
-- Once an ordinary step's own entry appears, it waits until the step deadline
-  for its turn to close: `REASON_UNCONFIRMED_BEFORE_DEADLINE`.
-
-For ordinary commands, a dialog, a remote session or a missing transcript keep
-the immediate `step not confirmed`. Once confirmed, a non-final step uses the
-existing busy-fall gate. Compacts use the separate evidence and readiness
-contract below; their boundary poll runs to the step deadline even without a
-descriptor or readable transcript. The historical boundary delays were 0.5 s
-to 332 s (median 129 s), so a long compaction may need `timeout_ms: 600000`.
-
-**The result records the signal.** Each chain step carries `ready_source`
-(`descriptor` or `transcript`: what released the readiness wait before it;
-absent when no descriptor was available) and, for a non-final step,
-`idle_source` (`descriptor`, `transcript`, `busy_flag` for the `_cliBusy`
-level probe, `no_rise` when no turn was ever observed). A step ended from the
-transcript also logs one info line.
-
-**Reading the transcript.** `trigger-context.js` builds
-`ctx.getTranscriptTurn(sessionId)` when `main.js` passes `projectsDir`
-(`PROJECTS_DIR`): `<projectsDir>/<session.projectFolder>/<realSessionId or
-key>.jsonl`, local sessions only (a remote session returns `null`). The reader
-stats the file and refreshes its filtered tail when its mtime, size or identity
-(device and inode, compared as BigInt; see Compaction evidence) changes. A completed unchanged tail costs only a `stat`. Compaction evidence additionally
-uses the bounded cursor described below. The cache holds one entry per path, so
-two chains on two sessions do not re-read each other's files. A chain
-evicts its session's entry when it ends, whatever the outcome
-(`ctx.forgetTranscriptTurn`, which remembers the path read for the session,
-so it works after the session left `activeSessions`). A missing file, a read error, or a tail
-with no message entry is never "closed".
+- UNVERIFIABLE (external CLI): background agents can leave the descriptor `busy`, and background shell jobs `shell`,
+  while the prompt accepts input. These statuses are inputs to the fallback, not proof of why Enter failed. External
+  chain example: `compact-now.sh`.
+- Maintainer decision (2026-10-03): treat the prompt as free when the descriptor is `busy`/`shell` and the transcript
+  proves the turn over. Preserve the guards below; pinned by `test/trigger-transcript-fallback.test.js`.
+- Chain readiness passes `{ transcriptAfterMs }` to `waitForCliIdleAfter`; non-final steps use `waitForBusyFall`.
+  Ordinary single readiness passes no fallback. A versioned stop note additionally enables `transcriptReaction` and the
+  completed-turn busy-fall fallback through `deliverSingle({waitForFinalTurn:true})`.
+- `transcriptShowsTurnOver` accepts only `TRANSCRIPT_FALLBACK_STATUSES` (`busy`, `shell`), never `idle` (even older than
+  a compact anchor) or `waiting`, and refuses a dialog sampled within the settle window. No transcript read occurs
+  inside this fallback for those excluded statuses.
+- `classifyTranscriptTail` needs a parseable timestamp on a closing main-thread message. Assistant `stop_reason`
+  `end_turn`/`stop_sequence` requires a subsequent `system` `turn_duration`; `stop_hook_summary` alone never closes.
+  Flagged `isApiErrorMessage:true` closes without that marker; a later `tool_result` reopens. Keep this aligned with
+  sidebar head-turn classification (#625).
+- User closure includes a recognized `[Request interrupted by user...]`, string content bounded by
+  `<local-command-stdout>` tags, or `isCompactSummary:true` immediately preceded by a `compact_boundary` with
+  `compactMetadata.trigger:"manual"`. Local output/manual summary needs no `turn_duration`. Keep compact fixtures in
+  file order: boundary, `isVisibleInTranscriptOnly` summary, `<local-command-caveat>` (`isMeta`),
+  `<command-name>/compact`, stdout, bookkeeping; timestamps need not follow file order.
+- Prompts, meta/`<local-command-caveat>` entries, structured `<command-name>` and `tool_result` leave the turn open;
+  `tool_use` does too. `isSidechain` is excluded and bookkeeping (`system`, `attachment`, `last-prompt`,
+  `file-history-*`) skipped. Task notifications and automatic compact summaries are skipped in closure classification,
+  so an earlier qualifying close can remain visible; neither closes a turn itself.
+- For `closed`, `queue-operation` records after the closing message prevent closure if any `dequeue` occurred or
+  `enqueue` exceeds `remove`; `popAll` does not balance this closure test. This differs from whole-tail `queueActivity`
+  below.
+- Fallback closure must be at/after the just-written Enter (busy-fall) or previous Enter (readiness; no anchor before
+  step 0), with finite `closedAt`/`mtimeMs` and file quiet for `getTranscriptQuietMs()`
+  (`SWITCHBOARD_TRANSCRIPT_QUIET_MS` / `DEFAULT_TRANSCRIPT_QUIET_MS`, 3000 ms). Quiet alone cannot replace `turn_duration`.
+- Ordinary edge-mode `transcriptReaction` accepts an own entry at/after Enter while raw status remains `busy`/`shell`,
+  even without a new status stamp (`transcriptReactedSince`). `collectPrompts` keeps `MAX_PROMPTS` (50) non-meta
+  main-thread string `user` entries or string-content `enqueue` records; attachments/system/foreign text cannot match.
+- `promptMatches` trims exact text; structured slash content must consist only of `<command-message>`, `<command-name>`,
+  `<command-args>`, `<command-contents>` elements, with the command name matching the first word in any element order.
+  The own-entry latch uses the loose argument match; strict edge proof also compares arguments. `!cmd` matches one whole
+  `<bash-input>` element with trimmed text equal to the nonempty command after `!`.
+- **A chain step written while the CLI stays busy.** An ordinary edge-unconfirmed step with withheld recovery, no
+  timeout/exit, raw `busy`/`shell` and a readable transcript enters `waitForPendingConfirmation`; no Enter is sent
+  there. It accepts the strict descriptor reaction first (including `waiting`), or its own entry followed by a closed
+  quiet turn at/after that entry, without a dialog veto on this pending path.
+- Pending failure reports `step not confirmed` and types nothing more: no own entry by `min(stepDeadline, enterAt +
+  getPendingOwnEntryMs())` uses `reasonNoOwnEntry` when the own-entry bound expires first; otherwise
+  `REASON_UNCONFIRMED_BEFORE_DEADLINE`. The getter reads `SWITCHBOARD_PENDING_OWN_ENTRY_MS` /
+  `DEFAULT_PENDING_OWN_ENTRY_MS` (30 s). Once latched, wait for closure to the step deadline; sampled proof is checked before
+  timeout.
+- `waiting`, remote targets or a missing transcript cannot enter pending confirmation; an edge-unconfirmed step with
+  withheld recovery then fails immediately. After confirmation a non-final step still waits for busy fall. `/compact`
+  uses only the boundary contract in [Compaction evidence](#compaction-evidence), polling to its step deadline even
+  without descriptor/transcript, never the shorter own-entry bound. Long compaction may require `timeout_ms` up to
+  `MAX_TRIGGER_TIMEOUT` (600000).
+- Chain evidence names `ready_source` (`descriptor`/`transcript`, absent without a released readiness source),
+  `confirm_source` (`descriptor`/`transcript` for ordinary edge proof), and non-final `idle_source` (`descriptor`,
+  `transcript`, `busy_flag`, `no_rise`). Transcript busy-fall completion emits one info log.
+- With main-provided `PROJECTS_DIR`, `createTriggerContext.getTranscriptTurn` resolves the local
+  `<projectsDir>/<projectFolder>/<id>.jsonl`: unpinned ID is `realSessionId || resolve(sessionId)`, pinned ID is
+  `binding.readId()`. Remote/exited/missing-folder targets return `null`. `transcriptPath` preserves unique matching
+  filename case and refuses ambiguous matches.
+- `createTranscriptTurnReader` caches per path, comparing size, mtime and BigInt device/inode; completed unchanged
+  evidence needs only a stat. `ctx.forgetTranscriptTurn` remembers the read path so cleanup works after removal from
+  `activeSessions`, clears tail/cursor state on path change, and runs on chain exit regardless of outcome. Missing
+  files/read errors/no message never establish closure.
 
 ### Transcript tail reads
 
-`transcript-tail.js` scans backward in 256 KiB blocks, skipping lines whose
-prefix identifies a top-level `api-request`, `api-request-shape` or `api-request-blob` before JSON
-parsing. The retained tail covers 256 KiB of other records, so API payloads cannot displace a user
-prompt or the closing assistant and its `turn_duration`. Both
-`transcriptOwnEntryAt` and `transcriptReactedSince` use this filtered prompt list.
-Each chain step also latches its own observed prompt timestamp through submit
-verification and pending confirmation while the transcript path, device and
-inode stay the same. Losing the prompt from a later filtered tail does not
-restart the own-entry timeout; replacing the transcript discards that proof.
-
-An ordinary call reads at most 1 MiB. If a line extends beyond that budget,
-the next call resumes from its saved byte offset, including when the file grows.
-Strict growth on the same device/inode with a nondecreasing mtime checks the
-first, old middle and previous last 64 bytes, then preserves the backward scan
-and consumes appended records forward. Edits outside those samples can still
-escape detection; a changed sample or decreasing mtime restarts the scan.
-Until scanning catches up, classification uses the latest physical tail.
-Pending fragments retain at most 4 MiB; beyond that only a prefix sample and
-offset remain. At the line boundary, an API prefix discards the record; another
-prefix counts as unknown and consumes the logical tail budget. The first 256
-bytes are retained on both backward and appended scans. Heads starting with
-`type` identify assistant records or user records with a visible `tool_result`
-type or `tool_use_id`. Real Claude heads starting with `parentUuid` identify
-assistant output through `message.model` (the outer `type` can follow the whole
-message), or user tool results through the same visible tool markers. The
-synthetic fixtures place `message.model` at byte 84 and `tool_use_id` at byte
-174; both fit within 256 bytes, while 128 misses the tool marker. Explicit
-non-output types before `message`, including `system` and `attachment`, remain
-spaces. Recognized output gets a synthetic assistant output with a SHA-256
-fingerprint of the record's byte offset and length, padded to the logical tail
-budget. Other dropped records
-keep a spaces-only placeholder and do not advance written activity. Completed
-dropped outputs advance the task-records worker's written-activity signal;
-unchanged reads and backward rescans retain the same fingerprint. The placeholder
-has no timestamp, so it supplies no turn or prompt evidence. Non-API records
-within that bound remain whole for the written-output fingerprint.
-Classification still receives only the final 256 KiB of filtered bytes, so an
-oversized non-API user record keeps its existing unknown-head behavior.
-An unchanged completed
-snapshot reads no bytes. Truncation, replacement, changed boundary samples or
-same-size mtime changes restart the scan; `forgetTranscriptTurn` also clears it.
-Each filtered-tail reader retains at most 128 paths, evicting the least recently
-used path. Growth does not throw away progress, but scanning remains subject to
-the chain's overall deadline.
-
-The live SDK entrypoint reader uses a fresh filtered-tail reader with a 4 MiB
-one-shot budget and retains no scan cache, preserving its head sample and
-full-scan mode. An unfinished scan with no terminal
-proof returns `null` rather than declaring the session SDK-only. Fixtures for
-#730 measured both previously unmeasured cases: a closing assistant before a
-300,000-byte API line lost `closedAt`, and a terminal user in a transcript over
-2 MiB was misclassified `sdk-cli`. Both now retain their evidence. The 50 MiB
-fixture verifies the per-call byte ceiling and zero-byte completed cache hits.
-
-**Known limits.**
-
-- An `end_turn` with no `turn_duration` never reads closed: in the corpus,
-  3 of 4344 ended the file that way; a chain there waits for the descriptor.
-- An interrupted turn ends on a `user` entry and never reads closed.
-- A step whose text is pasted and stored differently by the CLI (a
-  `[Pasted text]` placeholder, for example) is not matched: its Enter is
-  confirmed by the descriptor or not at all. Not measured.
-- `popAll` queue operations (26 in the corpus) are not counted.
-- The anchors compare the CLI's transcript timestamps with this process's
-  clock; both are the same machine's clock.
-
-Tests: `test/trigger-transcript-fallback.test.js` (the classification on
-JSONL text, the reader on real files, the wait helpers under mocked timers,
-and the chain through the real watcher and the real trigger context over a
-real transcript file).
+- `transcript-tail.js:createTranscriptTailReader` scans backward in `CHUNK_BYTES` (256 KiB) blocks and filters top-level
+  `api-request`, `api-request-shape`, `api-request-blob` prefixes before JSON parsing. Its logical tail retains
+  `tailBytes` of other records; `DEFAULT_TAIL_BYTES` in `transcript-turn.js` separately duplicates `CHUNK_BYTES`. Both
+  `transcriptOwnEntryAt` and `transcriptReactedSince` use these filtered prompts.
+- A chain step latches its own prompt timestamp across verification and pending confirmation only while path, BigInt
+  device and inode match. Tail eviction does not restart the own-entry timeout; transcript replacement or missing
+  identity clears the proof.
+- Ordinary reads are capped by `READ_BYTES` (1 MiB), including samples. Oversized lines resume at the saved offset
+  across calls and growth. Same-identity strict growth with nondecreasing mtime checks first, old-middle and
+  previous-last 64-byte samples; changed samples, decreasing mtime, truncation, replacement or same-size mtime change
+  restart. Unsampled edits can evade detection.
+- Until caught up, classification uses the latest physical tail. Fragments retain at most `MAX_PENDING_BYTES` (4 MiB),
+  then only prefix/offset metadata; at a line boundary an API record is discarded, another record consumes logical tail
+  budget. Preserve `HEAD_BYTES` (256) on backward and appended scans.
+- Dropped-output recognition accepts heads beginning with `type` or `parentUuid`: explicit assistant, or absent
+  pre-message type plus `message.model`; user tool results need a user type and visible `tool_result`/`tool_use_id`.
+  Explicit non-output types before `message` remain spaces. Keep fixtures with `message.model` at byte 84 and
+  `tool_use_id` at byte 174: a 128-byte prefix misses the latter.
+- Recognized oversized output becomes a synthetic assistant record padded to `tailBytes`, SHA-256 keyed by byte offset
+  and length. Completed records advance written activity; unchanged reads/rescans keep its fingerprint. Other dropped
+  records are spaces and do not advance it. The placeholder has no timestamp and proves neither turn nor prompt.
+  Retained non-API records stay whole for written-output hashing; classification still gets only the final `tailBytes`.
+- An unchanged completed snapshot reads zero bytes. `forgetTranscriptTurn` clears the reader; each filtered-tail cache
+  keeps at most 128 paths with LRU eviction. Growth preserves scan progress but never extends the chain deadline.
+- `readSessionEntrypoint` uses a fresh filtered reader with `SDK_TAIL_SCAN_BYTES` and a `SDK_TAIL_READ_BYTES` (4 MiB)
+  one-shot tail budget, retaining its head sample and full-scan mode, no tail scan cache. An incomplete tail with no
+  terminal proof yields `null`, not SDK-only. The tail budget is additional to first-user/head reads, not a
+  whole-function I/O cap.
+- Tests: `test/transcript-api-tail.test.js` protects 50 MiB bounded polls/zero-byte cache hits, growth/replacement and
+  LRU; `test/read-session-api-request.test.js` protects terminal-user evidence beyond 2 MiB.
+  `test/written-output-validation.test.js` protects dropped-output heads. `test/trigger-transcript-fallback.test.js`
+  covers the closing assistant before a 300,000-byte API line, JSONL classification, real files, mocked helper timers,
+  and the real watcher/context/transcript chain.
+- An ordinary `end_turn` without `turn_duration` stays open and needs other completion evidence. Recognized user
+  interruption entries do close (with timestamp and closure-queue guards); do not treat every user entry as an open
+  turn.
+- Closure ignores `popAll`; `queueActivity` counts it as one consumption. Anchors compare transcript timestamps with
+  this process clock; when a readable prompt list stores different text, the strict descriptor/own-entry proof cannot
+  match it.
+- UNVERIFIABLE (external CLI/OS): transcript stamps and the watcher are assumed to share the machine clock. A CLI may
+  store pasted text differently (for example a `[Pasted text]` placeholder); exact own-entry matching then fails.
+  Neither clock accuracy nor paste serialization is established by the reader.
 
 ### A blocked session tells its driver (issue #379)
 
-Every wait that can end a trigger on its deadline reports a dialog, not only
-the chain's readiness wait. `createDialogProbe(ctx, sessionId, windowMs)` is
-the one mechanism: `sample(now)` reads the descriptor through `readCliStatus`
-and remembers when `waiting` last read, `seen(now)` is true when that was
-within `windowMs` (the busy-fall settle window, as in `waitForCliIdleAfter`).
-
-- `waitForIdle` (single trigger wait, chain initial wait) and `waitForBusyFall`
-  (chain, after a step was written) return `waitingSeen` on a timeout.
-  `waitForIdle` reads the descriptor only while the session still reads busy,
-  so a session that is already idle costs no descriptor read (a test counts
-  the reads of the readiness wait).
-- Before a write, `reason` is `REASON_DIALOG_OPEN` ("nothing was written into
-  it"). After a write, `REASON_DIALOG_OPEN_AFTER_WRITE` says the step had been
-  written; `error` stays `chain timeout`. Without a dialog the reasons are
-  unchanged, and none is added to the busy-fall timeout.
-- What is written into the PTY, and when, is unchanged. The submit-verify
-  timeout (`submitWithVerify`) is not covered: it still reports a bare
-  `chain timeout`.
-
-Tests: `test/trigger-blocked-session.test.js`.
+- `createDialogProbe(ctx, sessionId, windowMs)` is the shared deadline-dialog probe: `sample(now)` uses `readCliStatus`;
+  `seen(now)` includes waiting sampled within the settle window. This covers idle/readiness/busy-fall waits, not every
+  deadline wait: composer expiry retains its composer reason, and chain submit-verification timeout remains bare `chain
+  timeout`.
+- `waitForIdle` and `waitForBusyFall` return `waitingSeen` on timeout. Initial single/chain idle waits sample
+  descriptors only while `isSessionBusy` is true; already-idle costs no descriptor read. Keep the readiness read-count
+  test.
+- Before writing, dialog refusal uses `REASON_DIALOG_OPEN`; after a chain write, busy-fall timeout keeps `error:"chain
+  timeout"` and adds `REASON_DIALOG_OPEN_AFTER_WRITE`. Without a dialog that timeout adds no reason. Reporting does not
+  itself change PTY bytes or wait timing.
+- Tests: `test/trigger-blocked-session.test.js`.
 
 ### Readiness before a single trigger (issue #379)
 
-The two `wait` values keep their documented meaning; only the dialog is new
-for `none`.
-
-- **`wait: "idle"`**: the same `waitForCliIdleAfter` as a chain step (afterMs
-  `-Infinity`, the trigger's own deadline `timeout_ms`), after `waitForIdle`,
-  `waitForComposerFree` and the liveness re-check, right before
-  `submitWithVerify`. No parallel mechanism: the not-ready results map to the
-  chain reasons (`REASON_DIALOG_OPEN`, `REASON_CLI_BUSY`, `REASON_CLI_NOT_IDLE`)
-  plus `REASON_IDLE_UNSETTLED` when the last read was `idle` but it never held
-  long enough to settle (a fresh idle at the deadline, or one that kept
-  restarting), never "never reported idle" for an idle descriptor. `error` is
-  `not sent`, `submitted` `no`. A session whose descriptor is held `busy` by
-  background agents (#360, a CLI limit) fails at the deadline; `none` is the
-  value for it.
-- **Settle.** `waitForCliIdleAfter(…, trustIdleStamp)` is off by default, so
-  chains behave exactly as before: a stale idle read after a step whose Enter
-  drew no reaction must still pay the settle (the #407 family). The single path
-  passes `true`: an `idle` first read counts from its `statusUpdatedAt`, so one
-  older than the settle window is ready on that read (no flat +300 ms on every
-  trigger; a later new stamp still counts from when it was seen). The single path caps the settle at the time left to the
-  deadline, so a `timeout_ms` under the settle on an idle session writes.
-  Poll granularity is 100 ms, so a fresh idle with a very short deadline can
-  still end `REASON_IDLE_UNSETTLED`.
-- **`wait: "none"`** writes now, the CLI queues a prompt written while busy.
-  `waitForNoDialog(sessionId, ctx, deadline)` holds only while the descriptor
-  reads `waiting` (a descriptor lost after it read `waiting` keeps the hold),
-  with no settle once it stops, and fails `not sent` + `REASON_DIALOG_OPEN` at
-  the deadline. `busy`, `idle` or no descriptor write at once. This closes the
-  hole `waitForIdle` leaves: it samples the descriptor only while `_cliBusy` is
-  true, so a dialog shown while `_cliBusy` reads false was written into.
-- **Deadline.** Both paths refuse to write once `Date.now() >= commandDeadline`
-  (`REASON_DEADLINE_BEFORE_WRITE`), descriptor or not, as chains do.
-
-Typed input (`sendInput`, IPC `terminal-input`) is deliberately NOT held back.
-The channel is fire-and-forget (`ipcMain.on`, no reply to carry an error), is
-fed only by the renderer, and carries keystrokes, pastes, drops and the
-context-menu paste on the same call with no marker telling a person from a
-driver. A driver acting through the renderer (devtools, CDP) is the same call.
-Holding it on `waiting` would also block the keystrokes that answer the
-dialog. The only programmatic path that can be told apart is the trigger
-watcher, which is held above. `handleTerminalInput` has no descriptor access
-either (the descriptor is read through the trigger context).
-
-Tests: `test/trigger-single-readiness.test.js`.
+- Single `wait:"idle"` runs `waitForIdle` → `waitForComposerFree` → liveness → `waitForCliIdleAfter(afterMs=-Infinity)`
+  → submit, within `commandDeadline`. No transcript busy/shell fallback is supplied. Not ready means `error:"not sent"`,
+  `submitted:"no"`, with `REASON_DIALOG_OPEN` / `REASON_CLI_BUSY` / `REASON_CLI_NOT_IDLE` or `REASON_IDLE_UNSETTLED` for
+  an idle that never settled.
+- Ordinary singles pass `trustIdleStamp:true`; the first qualifying idle starts settle at its timestamp, later stamps at
+  observation time. Chains and startup leave this off: a stale idle after a step whose Enter drew no reaction must still pay the settle.
+  Non-startup single settle is `max(0, min(getBusyFallSettleMs(), commandDeadline - Date.now() - 1))`; startup uses the
+  full settle. Poll granularity is `IDLE_POLL_INTERVAL` (100 ms), so even a capped short wait can expire unsettled.
+- A session whose descriptor is held busy by background agents (#360, a CLI limit) fails at the deadline;
+  `wait:"none"` is the value for it.
+- Single `wait:"none"` still obeys composer/liveness/deadline guards, but `waitForNoDialog` holds only after usable
+  `waiting`; descriptor loss keeps that hold. Any later usable non-waiting status releases with no settle; initial
+  absence, busy or idle does not hold. Expiry is `not sent` with `REASON_DIALOG_OPEN`, even when `_cliBusy` is false.
+- Both single paths recheck `Date.now() >= commandDeadline` immediately before text and refuse with
+  `REASON_DEADLINE_BEFORE_WRITE`, with or without a descriptor.
+- Renderer `sendInput` → fire-and-forget `terminal-input` (`ipcMain.on`, no reply) → `handleTerminalInput` is not
+  descriptor-gated: keystrokes, pastes, drops and context-menu paste have no human/driver marker; devtools/CDP uses the
+  same path. Do not block dialog answers there. `handleTerminalInput` has no descriptor access.
+- Tests: `test/trigger-single-readiness.test.js` (shared wait, trusted/capped settle, read counts, dialog loss and
+  deadline).
+- UNVERIFIABLE (external CLI): a busy CLI may queue injected prompts; `wait:"none"` permits that delivery but cannot
+  guarantee queuing or submission.
 
 ### Readiness of a freshly started CLI (issue #1261)
 
-Field case (2026-11-25, CLI 2.1.332): an `open` trigger resumed a session and
-wrote its prompt 1.4 s after the CLI process started. The text appeared in
-the composer, the Enter did nothing, and the result said `submitted:
-"confirmed"`. The descriptor's first `idle`, written at boot, had held for the
-settle window while the CLI was still starting.
-
-**What the CLI does with keys typed during its startup** (read from the
-bundle of CLI 2.1.302, `claude.exe`; the 2.1.332 of the incident was not
-read). Before the REPL takes stdin, the CLI runs an early-input capture
-(`startCapturingEarlyInput`): it puts stdin in raw mode and buffers what is
-typed, and it turns a carriage return into a newline in that buffer
-(`if(o===13){n.buffer+="\n"…}`). The REPL's prompt seeds its value from that
-buffer, trimmed (`consumeEarlyInput`). An Enter typed during the capture is
-therefore never a submission: the text lands in the composer, unsubmitted,
-exactly as observed. The capture ends when Ink enables raw mode for the first
-time: `setRawMode(true)` with `rawModeEnabledCount === 0` calls
-`stopCapturingEarlyInput`, attaches Ink's own `readable` listener and, in the
-same step, writes `CSI ?2004h` (bracketed paste), `CSI ?2031h` (theme
-reports) and `CSI ?1004h` (focus events) to the terminal. The last raw-mode
-release writes the matching `l` sequences.
-
-**Why not the descriptor or the other candidates.** The descriptor's status
-is written from an effect of the REPL component (`vWe({status, waitingFor})`,
-re-run whenever its dependencies change), so its first `idle` is a fact about
-the REPL having rendered, not about stdin. In the field case it read `idle`,
-fresh and settled, while keys still went to the capture; that a later rewrite
-of the same `idle` confirmed the lost Enter is inferred from the timeline.
-No startup phase is guaranteed to write a non-idle status first. The
-transcript gets nothing from a startup (a new session has no file yet). The
-MCP `initialized` notification only exists when IDE emulation is on. The
-alternate screen comes earlier than the input attach (07:42:28.086 against an
-Enter still lost at 28.797) and is absent outside fullscreen mode.
-
-**The rule.** `main.js` (`wireSessionPty`) feeds every PTY output chunk to
-`noteInputAttach` (`src/main/terminals/input-attach.js`): every
-`CSI ?2004h` / `CSI ?2004l` of the chunk is applied in order, an `l` clearing
-`attachedAt` and an `h` after a clear stamping a new attach interval now (a
-reassert while attached keeps the first stamp, so a detach and re-attach in
-one chunk still restarts the settle; a 7-byte carry covers a sequence split
-across chunks). The state is created fresh for each PTY. The trigger context
-exposes it as `getInputAttachedAt(sessionId)`: `undefined` when the PTY is not
-tracked (fixtures, a ctx without the function), `null` while not attached.
-On the startup path only (`waitForCliIdleAfter(…, { startup: true })`, used by
-`open` and `create` with a prompt), readiness then needs, besides the fresh
-settled `idle`, an `attachedAt` at or after `launchStartedAt`; the settle is
-measured from the later of the idle and the attach, so the CLI has had the
-settle window with its input live before the text is written. The shell that
-launches the CLI (`bash -l -i -c`, PowerShell `-NoLogo -Command`, `cmd /c`)
-reads no command line of its own, so a `?2004h` from it is not expected (not
-measured); a later raw-mode release
-clears the state anyway.
-
-**Bound and fallback.** The attach is awaited for
-`SWITCHBOARD_STARTUP_INPUT_WAIT_MS` (default 15000 ms,
-`DEFAULT_STARTUP_INPUT_WAIT_MS`) from the start of the readiness wait, never
-past the trigger deadline. Not seen by then: the previous rule decides (fresh
-settled idle), the readiness result carries `input: "unobserved"` and the
-watcher logs a warning; the edge proof above and the recovery Enter then
-cover a lost Enter. The trigger deadline reached first, with the descriptor
-idle and the input not attached: not written, `reason` "the CLI had not
-finished starting (its input was not attached yet) at the deadline; nothing
-was written". An untracked PTY keeps the previous rule without waiting.
-
-**Not covered.** The attach proves the early capture ended, not that the
-prompt component is mounted: a key Ink receives before the prompt listens is
-lost (text included), which the edge proof reports as unconfirmed. A remote
-session's PTY is tmux's output, which was not measured to carry the CLI's
-`?2004h`; it falls back after the bound. A CLI version that stops writing
-bracketed paste on input attach falls back the same way. Not measured on a
-real CLI: how long after the descriptor's first idle the attach comes.
-
-Tests: `test/trigger-startup-v1.test.js` (readiness, fallback, deadline,
-edge proof on the startup path), `test/trigger-lifecycle-v1.test.js` (`open`
-resume and new through the real watcher, actions and context),
-`test/input-attach.test.js` (the output scan and the context accessor).
+- UNVERIFIABLE (external CLI; bundle of CLI 2.1.302 read, the incident ran 2.1.332): early-input capture can buffer CR as newline and seed a trimmed, unsubmitted prompt
+  (`startCapturingEarlyInput` / `consumeEarlyInput`); the assumed Ink handover ends capture on first raw-mode
+  acquisition (`stopCapturingEarlyInput`, `setRawMode(true)`, `rawModeEnabledCount === 0`) attaches its `readable`
+  listener and enables `CSI ?2004h`, `CSI ?2031h`, `CSI ?1004h`, with matching `l` on release. This is not a stable CLI
+  API.
+- UNVERIFIABLE (external CLI): the first settled descriptor idle need not prove stdin attachment or follow a non-idle
+  startup phase; startup need not create a transcript. IDE MCP `initialized` depends on IDE emulation, and
+  alternate-screen entry can precede attachment or be absent outside fullscreen. None substitutes for input tracking.
+- `main.js:wireSessionPty` creates fresh `inputAttach` per PTY and feeds every accepted output chunk to
+  `noteInputAttach` (`src/main/terminals/input-attach.js`). It applies every `CSI ?2004h`/`CSI ?2004l` in order: `l`
+  clears `attachedAt`, the next `h` stamps now, repeated `h` keeps the first stamp. Detach/reattach in one chunk
+  restarts settle; `CARRY` is sequence length minus one (7 bytes) for split sequences.
+- `getInputAttachedAt` returns `undefined` for untracked PTYs/absent tracking and `null` while detached. Untracked
+  fixtures skip the attach wait; tracked detached input must wait or use the bounded fallback. Preserve the context
+  accessor and output feed together.
+- Startup readiness is `waitForCliIdleAfter(..., {startup:true})` for versioned `action:"open"` prompts that launch new
+  or resume sessions (`mode !== "reattach"`). Both descriptor idle and attach must be at/after `launchStartedAt`; settle
+  starts from the later observed idle/attach. Reattach uses ordinary readiness.
+- UNVERIFIABLE (external shells): launch forms such as `bash -l -i -c`, PowerShell `-NoLogo -Command` and `cmd /c` are
+  assumed not to emit their own misleading `?2004h`; the tracker cannot identify its writer. Any later `?2004l` clears
+  the state.
+- `createInputAttachProbe` waits from readiness start for `getStartupInputWaitMs()` (`SWITCHBOARD_STARTUP_INPUT_WAIT_MS`
+  / `DEFAULT_STARTUP_INPUT_WAIT_MS`, 15000 ms), never extending the trigger deadline. At the attach bound, fresh settled idle may
+  proceed with `input:"unobserved"` and a warning; ordinary edge proof/recovery still apply.
+- If deadline wins while fresh idle has no attachment, nothing is written and `REASON_CLI_STARTING` says the CLI had not
+  finished starting. Startup without fresh usable descriptor evidence instead returns `session readiness unavailable`.
+  An untracked PTY still requires fresh settled idle on startup.
+- UNVERIFIABLE (external CLI/PTY): bracketed-paste enable is an input-handover proxy, not proof the prompt listener
+  mounted; Ink can receive keys before that listener. tmux output and future CLI versions may omit the marker and use
+  the bounded fallback. Descriptor-to-attach latency and descriptor/transcript write ordering have no measured guarantee
+  here.
+- Tests: `test/trigger-startup-v1.test.js` (readiness/fallback/deadline/startup edge proof),
+  `test/trigger-lifecycle-v1.test.js` (resume/new through real watcher/actions/context), `test/input-attach.test.js`
+  (ordered output scan and context accessor). Fixtures do not prove live CLI input receipt.
 
 ### A turn the CLI starts on its own (issue #1284)
 
-Field case (2026-11-26, 0.1.0-beta.2, reported by jbr-sekoia): of about thirty
-morning `open` triggers, four reported `submitted: "confirmed"`,
-`submit_confirmed: true` and `turn_observed: true` while their prompt stayed
-in the input box, its Enter shown as a newline. In each, the first user entry
-after the Enter was not the prompt: a `<task-notification>` (a background
-task of the previous run, or `__orphan_summary__` after the resume) or a
-message from another session. In the transcript of the detailed case, a
-`queue-operation` `enqueue` of the notification came 0.9 s before our Enter,
-its `dequeue` 0.2 s after, then the notification's `user` entry. The CLI went
-`busy` for that turn, and the edge proof read that `busy` as our reaction.
-Why the CLI turned our Enter into a newline rather than queueing the prompt
-is not established.
-
-**How the transcript encodes it** (measured on the local transcripts of
-2026-11, 12 files): every prompt, including one typed at an idle CLI, is
-written as an `enqueue` carrying its text in `content`, then a `dequeue`
-(about 80 ms later when idle), then the `user` entry. Each `enqueue` is
-consumed by exactly one `dequeue`, `remove` or `popAll` (11775 against
-8249 + 3519 + 4). Task notifications go through the same queue and their
-`user` entry starts with `<task-notification>`; a message from another
-session is a `user` entry with `isMeta`, which `collectPrompts` skips. A
-slash command's `user` entry is the structured `<command-name>` form. So
-`turn.prompts` lists a queued notification too, and only a strict text match
-tells our prompt from it.
-
-**Proof.** `busy` and `waiting` now need the command's own entry, as `idle`
-already did (#1261): a `user` entry or an `enqueue` whose text matches the
-command under `promptMatches(…, { strict: true })`, stamped at or after the
-Enter. Without it the probe keeps polling within the verify window; still
-nothing, `confirmed: false`, `turn_observed: false`, and the recovery rules
-are unchanged: no recovery Enter while the descriptor reads `busy` or
-`waiting`, at most one otherwise. A chain step pending while the CLI stays
-busy goes through the same function in `waitForPendingConfirmation`.
-
-**Readiness.** `classifyTranscriptTail` returns `queueActivity`, true in
-two cases. (1) An `enqueue` not yet consumed: the queue is balanced over the
-whole tail, each `dequeue`, `remove` or `popAll` consuming one item, never
-below zero (a consumption whose `enqueue` lies before the tail is ignored).
-A turn's close never consumes anything: a notification queued while the
-previous turn ran and still pending when it closes keeps the hold (review r1
-of #1285). (2) A `dequeue` after the last entry that closes a turn: a queued
-item started a turn that has not closed (`endsTurn`, with an `end_turn`
-closing even without a `turn_duration` after it: requiring one held 279 of
-the 6916 prompts the measured files show typed at an idle CLI, an `enqueue`
-followed by its `dequeue` within 300 ms; without it, 63, counting only from
-the last close). Notification and
-automatic-summary `user` entries do not close, as in the closed rule. The
-tail is bounded (256 KiB, `transcript-tail`): an `enqueue` older than the
-tail is invisible and does not hold; the descriptor alone decides then. `waitForCliIdleAfter` treats a descriptor `idle` as not ready while
-`queueActivity` holds and the transcript was written less than
-`SWITCHBOARD_TRANSCRIPT_QUIET_MS` (default 3000 ms) ago, and restarts the
-settle when it stops holding. The quiet window is the bound for what the
-balance cannot settle: an `enqueue` left by a process that died (seen in the
-measured files, never consumed after the resume), or a dequeued notification
-that produced no reply. Balanced over whole files, 1309 of the 6926 idle
-prompts measured see such a leftover count; the hold then costs at most the
-quiet window after the last transcript write, and nothing once the
-transcript is quiet. A turn that keeps writing keeps the hold; a turn the
-descriptor reads as `busy` is held by the descriptor anyway. It applies to
-every `wait: "idle"` readiness: single triggers, `open`/`create` prompts
-(startup path) and chain steps; `wait: "none"` does not wait for it. The read
-is the cached tail reader (`createTranscriptTurnReader`, a stat per poll, a
-re-read only when the file changed), never the whole file.
-
-**Bound and result.** The hold never extends the trigger or step deadline.
-Still held at the deadline: nothing written, `readiness.ownTurnHeld`, and
-`reason` "the transcript showed a queued item or a turn the CLI started on
-its own still running at the deadline; nothing was written" (after the
-dialog, busy and starting reasons, which take precedence).
-
-**Not covered.** An Enter that reaches the CLI between our readiness and its
-own `dequeue` with no `enqueue` in the transcript yet is still lost, and is
-now reported unconfirmed rather than confirmed. A prompt whose own entry the
-CLI writes later than the verify window after its `busy` is reported
-unconfirmed. A slash command that opens a dialog without writing a
-transcript entry first now reports unconfirmed (no recovery Enter, the
-descriptor reads `waiting`). Not measured against a real CLI: the order in
-which the descriptor and the transcript are written for one prompt.
-
-Tests: `test/trigger-own-turn-proof-1284.test.js` (proof for `busy` and
-`waiting`, own `user` entry and own `enqueue`, strict slash match;
-readiness for a single trigger, `open`, the quiet bound and the deadline
-reason; the classifier; a chain step through the real watcher).
+- `collectPrompts` includes string `enqueue` contents and non-meta string `user` entries, including
+  `<task-notification>` text; `isMeta` user messages are excluded. Strict text matching must distinguish own prompts
+  from queued notifications or peer messages; structured slash matching keeps arguments.
+- With a readable `prompts` list, `busy`/`waiting`/`idle` edge proof all require a strict own entry at/after Enter.
+  Missing own proof keeps polling for `getSubmitVerifyMs()` (`SWITCHBOARD_SUBMIT_VERIFY_MS` /
+  `BUSY_OBSERVE_TIMEOUT_MS`, 2000 ms); failure gives `confirmed:false`, `turn_observed:false`. Pending chains use the same
+  helper; recovery remains at most one Enter with the guards above.
+- `classifyTranscriptTail.queueActivity` is true if whole-tail pending balance is positive or a dequeue occurred since a
+  closing message. Each `dequeue`, `remove` or `popAll` consumes one enqueue, never below zero; a close does not consume
+  queued items. `endsTurn(entry, true, previous)` resets the dequeue flag without needing `turn_duration` (including
+  `end_turn`/`stop_sequence`); notifications and automatic summaries never reset it.
+- An enqueue older than the bounded filtered tail is invisible. `transcriptHoldsOwnTurn` holds usable descriptor idle
+  only while `queueActivity` and `now - mtimeMs < getTranscriptQuietMs()`; holding resets settle. Leftover queue/dequeue
+  state releases once quiet, ongoing writes extend the hold, and descriptor busy still blocks independently. Reads use
+  the cached `createTranscriptTurnReader`, not a whole-file scan.
+- Own-turn readiness applies to every `wait:"idle"` path: ordinary single, new/resume open prompt and every chain step.
+  `wait:"none"` single delivery skips it; chain steps still have their mandatory readiness gate.
+- Own-turn hold never extends the original deadline. Still held at timeout: `ownTurnHeld:true`, no step text,
+  `REASON_CLI_OWN_TURN`. Dialog, busy and input/startup reasons have precedence (chain order: dialog → detached input →
+  busy; single: dialog → busy → starting; unavailable startup evidence is refused first).
+- Readiness and write are not atomic with the CLI queue. In edge mode with readable prompts, an unrelated turn without
+  own entry cannot confirm. An own entry later than the verification window, or a dialog opened without its own entry,
+  can remain unconfirmed; `waiting` withholds recovery. Missing transcript evidence retains the descriptor-only
+  busy/waiting exception above.
+- UNVERIFIABLE (external CLI): enqueue/dequeue/user-entry ordering, queue consumption and Enter loss in the
+  readiness-to-dequeue gap are not guaranteed. The classifier models observed record shapes; it cannot prove the CLI
+  accepted a particular Enter or when it will publish an own entry. Why the CLI turned our Enter into a newline rather
+  than queueing the prompt is not established.
+- Tests: `test/trigger-own-turn-proof-1284.test.js` covers busy/waiting own-user and own-enqueue proof, strict slash
+  arguments, single/open readiness, quiet/deadline bounds, whole-tail queue classification and a real-watcher chain.
 
 ### The written byte sequence and the composer's input (issue #980)
 
