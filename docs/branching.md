@@ -57,8 +57,8 @@ Four rulesets, read with `gh api repos/devsuitup/switchboard/rulesets/<id>`:
 | Ruleset | Applies to | Rules |
 |---|---|---|
 | 17240192 `can't delete` | the default branch | no deletion, no non-fast-forward push |
-| 17240725 `main-protection` | the default branch | PR required with 0 approvals; required checks `lint`, `test (20, ubuntu-latest)`, `test (22, ubuntu-latest)`, `test (22, windows-2022)`, `changelog`, `e2e`; no deletion, no non-fast-forward push |
-| 28112036 `release-protection` | `refs/heads/release/*` | PR required with 0 approvals, **merge commit the only allowed method**; the same six checks, with `do_not_enforce_on_create`; `creation`, so only an admin creates a release branch; no deletion, no non-fast-forward push |
+| 17240725 `main-protection` | the default branch | PR required with 0 approvals; required checks `lint`, `test (20, ubuntu-latest)`, `test (22, ubuntu-latest)`, `test (22, windows-2022)`, `changelog`, `e2e`, `deadcode`, `docs-refs`; no deletion, no non-fast-forward push |
+| 28112036 `release-protection` | `refs/heads/release/*` | PR required with 0 approvals, **merge commit the only allowed method**; required checks `lint`, the three `test` cells, `changelog`, `e2e`, `release-provenance`, with `do_not_enforce_on_create`; `creation`, so only an admin creates a release branch; no deletion, no non-fast-forward push |
 | 28267436 `release-tags` | `refs/tags/v*` (tag ruleset) | `creation`, `update`, `deletion`, `non_fast_forward`: only an admin creates a release tag, and nobody else moves or deletes one |
 
 The classic branch protection on `main` also requires `lint`, `e2e` and the
