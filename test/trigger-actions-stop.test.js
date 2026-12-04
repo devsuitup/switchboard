@@ -204,17 +204,17 @@ test('final check inherited stream deadline', async t => {
   const { EventEmitter } = require('node:events');
   const f = fixture(t, { timeout: 40 });
   const groupKills = [], treeKills = [];
-  f.lifecycle.killStopCheckTree = async pid => { treeKills.push(pid); return false; };
+  f.lifecycle.killStopCheckTree = async (pid, { isCurrent }) => { if (isCurrent()) treeKills.push(pid); return false; };
   if (process.platform !== 'win32') t.mock.method(process, 'kill', (...args) => { groupKills.push(args); return true; });
   let child;
   f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
   f.lifecycle.spawnStopCheck = () => {
     child = new EventEmitter();
-    child.pid = 424242;
+    child.pid = 424242; child.exitCode = null; child.signalCode = null;
     child.stdout = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
     child.stderr = Object.assign(new EventEmitter(), { destroy() { this.destroyed = true; } });
     child.kill = () => { child.killed = true; return true; };
-    queueMicrotask(() => child.emit('exit', 0));
+    queueMicrotask(() => { child.exitCode = 0; child.emit('exit', 0); });
     return child;
   };
   f.start({ finalCheck: { notePath: NOTE } });
@@ -230,7 +230,27 @@ test('final check inherited stream deadline', async t => {
   assert.equal(child.stdout.destroyed, true);
   assert.equal(child.stderr.destroyed, true);
   if (process.platform !== 'win32') assert.deepEqual(groupKills, [[-424242, 'SIGKILL']]);
-  else { assert.deepEqual(treeKills, [424242]); assert.equal(child.killed, true); }
+  else { assert.deepEqual(treeKills, [], 'an exited check must never be tree-killed by its stale PID'); assert.notEqual(child.killed, true); }
+});
+
+test('final check tree-kills a live validator by PID at the deadline', { skip: process.platform !== 'win32' }, async t => {
+  const { EventEmitter } = require('node:events');
+  const f = fixture(t, { timeout: 40 });
+  const treeKills = [];
+  f.lifecycle.killStopCheckTree = async (pid, { isCurrent }) => { if (isCurrent()) treeKills.push(pid); return true; };
+  f.ctx.getStopCheckCommand = () => [process.execPath, 'validator'];
+  f.lifecycle.spawnStopCheck = () => {
+    const child = new EventEmitter();
+    child.pid = 424242; child.exitCode = null; child.signalCode = null;
+    child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
+    child.stderr = Object.assign(new EventEmitter(), { destroy() {} });
+    child.kill = () => { child.killed = true; return true; };
+    return child;
+  };
+  f.start({ finalCheck: { notePath: NOTE } });
+  await f.flush(); await f.tick(40); await f.tick(500);
+  assert.equal(f.result().reason, 'stop check timed out');
+  assert.deepEqual(treeKills, [424242]);
 });
 
 test('final check inherited stream overflow', async t => {

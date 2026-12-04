@@ -38,7 +38,9 @@ function runStopCheck(command, args, deadline, now, launch = spawn, killTree = s
       if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
       } else if (Number.isInteger(child.pid) && child.pid > 0) {
-        void killTree(child.pid).then(stopped => { if (!stopped) child.kill('SIGKILL'); }, () => child.kill('SIGKILL'));
+        const isCurrent = () => child.exitCode === null && child.signalCode === null;
+        const fallback = () => { if (isCurrent()) child.kill('SIGKILL'); };
+        void killTree(child.pid, { isCurrent }).then(stopped => { if (!stopped) fallback(); }, fallback);
       } else child.kill('SIGKILL');
       child.stdout?.destroy?.(); child.stderr?.destroy?.();
       reapTimer = setTimeout(() => finish({ code: null, signal: 'SIGKILL' }), STOP_CHECK_REAP_GRACE_MS);

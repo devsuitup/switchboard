@@ -505,8 +505,12 @@ evidence. The check observes the note and transcript before the stop request;
 later writes to those files are outside that observation.
 On POSIX, an expired or overproducing validator terminates its process group.
 On Windows, termination kills the validator's process tree by PID
-(`taskkill /T /F`), falling back to the direct child if that fails; inherited
-output streams cannot delay the stop result.
+(`taskkill /T /F`) only while the validator itself is still running, falling
+back to the direct child if that fails. If the validator already exited and a
+descendant keeps its output streams open, nothing is killed by PID (the PID
+may have been reused), so such a descendant can survive; its inherited output
+streams cannot delay the stop result, which can be published about 500 ms
+before the kill finishes.
 The `<target id>` is the session's effective id (the continuation currently
 owning the tab), not necessarily the id the trigger named. It is read before
 the sample, before the verification and after the final recheck; if it changed
