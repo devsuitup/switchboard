@@ -70,7 +70,7 @@ function cmdEscapePasses(env = {}, { cwd, wrapped = false, exists = p => fs.exis
   return /\.(cmd|bat)$/i.test(found || '') ? 2 : 1;
 }
 
-// see .ai/contexts/trigger-watcher.md ("Naming a new session"): PowerShell tries .PS1 before PATHEXT
+// see .ai/contexts/trigger-watcher.md ("Naming a session through a trigger"): PowerShell tries .PS1 before PATHEXT
 function powershellReparsesClaude(env = {}, { exists = p => fs.existsSync(p) } = {}) {
   const found = findOnPath('claude', {
     pathEnv: env.PATH || env.Path, pathExt: '.PS1;' + (env.PATHEXT || '.COM;.EXE;.BAT;.CMD'), exists, sep: ';',

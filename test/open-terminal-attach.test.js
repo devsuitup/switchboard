@@ -17,7 +17,7 @@ function launchFixture() {
     require: require('node:module').createRequire(MAIN_FILENAME), fs, path, os: require('node:os'), process,
     mainWindow: {}, unsavedGuard: { launchAllowed: () => true }, activeSessions: new Map(),
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    getCachedFolder: () => null, getCachedSession: () => null, isRemoteFolder: () => false, remoteIndexer: { findSessionAlias: () => null },
+    getCachedFolder: () => null, getCachedSession: () => null, getMeta: () => null, isRemoteFolder: () => false, remoteIndexer: { findSessionAlias: () => null },
     resolveSessionRealCwd: () => root, PROJECTS_DIR: path.join(root, '.work-files', 'gate-transcripts'),
     encodeProjectPath: require('../encode-project-path').encodeProjectPath,
     normalizePtySize: require('../src/main/terminals/pty-size').normalizePtySize,

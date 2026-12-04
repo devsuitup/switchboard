@@ -160,7 +160,7 @@ test('open-terminal resumes a cached Codex row with codex argv and starts fresh 
     sessionId: ID, isNew: false, sessionOptions: Object.freeze({ permissionMode: 'plan' }), spawnCwd: '/p', isAttach: false,
     PROJECTS_DIR: '/unused', sessionTranscriptExists: () => { throw new Error('Claude lookup must not run for a Codex row'); },
     triggerPermit: null, launchMode: null, isGitRepo: () => true, log: { info() {}, warn() {} }, fs,
-    getHarness, launchHarness: getHarness('codex'), cachedRow: codexRow,
+    getHarness, getMeta: () => null, launchHarness: getHarness('codex'), cachedRow: codexRow,
   };
   withFixture({ [NAME]: rolloutHead({}) }, dir => {
     const present = { ...base, cachedRow: { ...codexRow, sessionFile: path.join(dir, NAME) } };
