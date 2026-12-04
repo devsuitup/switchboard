@@ -489,384 +489,299 @@ receipt/revision transaction and NORMAL durability boundary.
 
 ## Search
 
-Issue #1255.
+- Worker and synchronous fallback call `createSessionSearch(db)` from `fts-match.js` on their own connections.
+- `searchTerms` caps text at `FTS_QUERY_MAX_CHARS` (48), splits whitespace, strips leading `#`/`!` markers, and
+  drops terms below `FTS_MIN_TERM_CHARS` (3 Unicode characters). `buildFtsMatch` quotes surviving terms with
+  escaped quotes and joins them with `AND`; `PR 1243` becomes `"1243"`. Short-only input yields no FTS
+  expression; title-only search restricts the expression to `title`.
+- Do not keep one- or two-character terms in a trigram MATCH conjunction: they cannot match and would suppress
+  the longer terms.
+- `idLookupTerm` accepts a single full UUID, a 6–36-character hex/hyphen prefix with at least six non-hyphen
+  characters and a digit, the same IDs prefixed by `agent-`, or a nonempty `sub:` ID. Ordinary hex words such as
+  `facade` and `decade` do not take the ID path.
+- Session searches use range lookups on the `sessionId` primary key and `idx_session_cache_agent`; create the
+  agent index after column repair. ID hits precede deduplicated FTS hits and carry `idMatch: true`,
+  `snippet: null`.
+- `snippet(search_fts, 1, …)` selects the body column, including the unmarked opening for title-only hits.
+  `runSearchQuery` stores snippets in `searchSnippets`; `appendSearchSnippet` displays one line and escapes
+  everything except `<mark>` pairs.
+- Enter calls `runSearchQuery` immediately on the current index. Of these search controls, only the refresh
+  button awaits `rebuildCache()` before searching again. Between full reads, header refresh updates appended
+  refs, not body text.
+- `holdsSearchHit` opens matching subagent groups without changing saved expansion. During search their caret
+  and container carry `data-search-open`; `renderProjects` does not carry old collapse state when either node
+  has that flag, restoring saved expansion when search ends.
+- Caret clicks during search override hit-driven expansion through `searchGroupChoices`, keyed by group and
+  reset when `searchMatchIds` changes; they never write saved expansion.
+- Hits absent from listed rows, including `hideSdkSessions`, hidden projects and disabled CLIs, produce
+  `N matches in hidden sessions` in `#search-status`; no session or project hit produces `No sessions match`.
+- **Show them** sends IDs through `search-reveal-hidden`; main retains them in `searchRevealedIds` (a `sub:` ID
+  becomes its parent), and `hiddenSdkSessionIds` treats them like open sessions. Reload then search again. Only
+  SDK hiding is bypassed: hidden projects and disabled CLIs stay hidden, still counted without a second button.
+  Query change, clear or tab change drops the reveal; no setting is written.
+- Full reads collect refs throughout the transcript, beyond the retained search text: `#N`/`!N` (2–6 digits),
+  GitHub/GitLab PR/MR/issue URLs normalized to a signed number plus `owner/repo#N` or `owner/repo!N`, and full
+  UUIDs excluding the session's own. Claude includes message text, `tool_use` inputs and `tool_result` text;
+  Codex includes messages, tool calls, `function_call_output` and `custom_tool_call_output`.
+- `REFS_MAX_ENTRIES` (2048) bounds the read working set, evicting oldest refs. `newestFirst` deduplicates and
+  bounds the newest-first list by `REFS_MAX_CHARS` (4096); `searchBody` appends `\n[refs] a b c`, cutting text
+  first to respect `SEARCH_BODY_MAX_CHARS` (32768). A full read rebuilds refs; rationale: [ADR
+  0006](../../docs/decisions/0006-search-refs.md).
+- Header refresh passes `onEntry` to `readMessageCount`, publishes appended refs as `upsertSearchEntries` with
+  `refsMerge: true`, and the writer applies each merge as one unit. `mergeSearchRefs` merges the existing body
+  through `mergeSearchBodyRefs`; absent search rows wait for a full read, and body text stays stale.
 
-
-`fts-match.js` holds the whole session query, so the search worker
-(`workers/search-query.js`) and the main-thread fallback (`searchByType` in
-`session-index-store.js`) run the same code: both call
-`createSessionSearch(db)` on their own connection.
-
-- **Terms.** The query is capped at `FTS_QUERY_MAX_CHARS` (48), split on
-  whitespace, and each term loses a leading `#` or `!`. Terms of fewer than 3
-  characters are dropped, and the rest are quoted and joined with `AND`:
-  `PR 1243` becomes `"1243"`, which matches "PR #1243". With the trigram
-  tokenizer a quoted term of 1 or 2 characters matches no row at all
-  (measured on SQLite 3.54: `"PR"` → 0 rows, `"PR" AND "1243"` → 0 rows), so
-  keeping it would empty every query that contains one. A query made only of
-  short terms has no FTS expression. Titles only wraps the terms as
-  `title:("a" AND "b")`.
-- **Id fast path.** `idLookupTerm` accepts one token: a full UUID, a hex prefix
-  of 6 to 36 characters holding at least one digit (so `facade` or `decade`
-  never take it), an `agent-` id, or a `sub:` id. It runs two range lookups,
-  `sessionId` on its primary key and `agentId` on `idx_session_cache_agent` (created after the column repairs, so
-  a pre-subagent database migrates first),
-  and its rows come first; FTS hits follow without duplicates. Id rows carry
-  `idMatch: true` and no snippet.
-- **Snippets.** The query keeps `snippet(search_fts, 1, …)`, the body column
-  (a title-only hit shows the body's opening, unmarked). The renderer keeps them in `searchSnippets` and
-  `appendSearchSnippet` (`public/sidebar.js`) shows one line under the row,
-  escaping everything except the `<mark>` pairs.
-- **Enter and the refresh button.** Enter runs `runSearchQuery` at once over
-  the current index. Only the refresh button calls `rebuildCache()` (a forced
-  re-read of every transcript, several minutes on a large
-  `~/.claude/projects`) before searching again. Nothing else relied on Enter
-  rebuilding. Between full reads, the watcher's header refresh brings the refs
-  of appended lines into the index (below), not their text.
-- **Where hits are.** A subagent group holding a hit opens for the search
-  (`holdsSearchHit`), without touching the stored expanded set. While a search
-  is active every group's caret and container carry `data-search-open`, and
-  the morphdom callback in `renderProjects` does not carry the previous state
-  onto a node that has (or had) the flag: an already-rendered collapsed group
-  opens, and its saved state returns when the search ends. A caret click
-  during a search is recorded in `searchGroupChoices`, keyed by group and
-  reset when `searchMatchIds` changes, and wins over the hit on every
-  re-render; it never writes the saved expanded set. Hits whose ids
-  are in no listed row (SDK sessions hidden by `hideSdkSessions`, hidden
-  projects, a disabled CLI) are counted in `#search-status` as "N matches in
-  hidden sessions". **Show them** sends those ids to `search-reveal-hidden`;
-  `main.js` keeps them (a `sub:` id as its parent) in `searchRevealedIds`, the
-  projects build treats them like open sessions in `hiddenSdkSessionIds`, and
-  the renderer reloads projects and searches again. The reveal is dropped
-  when the query changes, the search is cleared or the tab changes; the
-  setting is never written. Only SDK-hidden sessions can be revealed: hits in a
-  hidden project stay counted, without a second button. No hit at all shows
-  "No sessions match".
-- **Refs.** Every session's search body ends with a bounded list of
-  identifiers taken from the whole transcript — see
-  [ADR 0006](../../docs/decisions/0006-search-refs.md).
-  `src/main/session-index/session-refs.js` extracts `#N` and `!N` (2 to 6
-  digits), GitHub and GitLab PR/MR/issue URLs (normalised to `#N` or `!N` plus
-  `owner/repo#N`), and full UUIDs other than the session's own, from user and
-  assistant text, `tool_use` inputs and `tool_result` text; Codex rollouts
-  contribute message text, tool calls and tool outputs (`function_call_output`,
-  `custom_tool_call_output`). The working set keeps at most `REFS_MAX_ENTRIES`
-  (2048) refs during a read, dropping the oldest. The list is newest first,
-  deduplicated, at most `REFS_MAX_CHARS` (4096), appended after the text as
-  `\n[refs] a b c`, and the text is cut first so the body stays within
-  `SEARCH_BODY_MAX_CHARS` (32768). A full read rebuilds it. The header-only
-  refresh of an existing file passes an `onEntry` callback to
-  `readMessageCount`, which already scans the appended lines; the refs found
-  there go out as an `upsertSearchEntries` entry with `refsMerge: true`, which
-  the store merges into the existing body (`mergeSearchRefs`) and the writer
-  worker applies as one unit. A session with no search row yet is skipped
-  until its full read. The body text itself stays as stale as before between
-  full reads.
+Tests: `test/search-query-1255.test.js` (query/ID and shared worker/fallback SQL),
+  `test/search-refs-1255.test.js` (full/incremental refs, including Codex tools),
+  `test/search-results-1255.test.js` (Enter/rebuild, hidden hits, DOM snippets and expansion through morphdom).
 
 ## Key files
 
-| File | LOC | Role |
-|---|---|---|
-| `session-index-store.js` | ~1270 | SQLite (better-sqlite3) schema + prepared statements, opened writable only by the writer worker ([session-index-writer](session-index-writer.md)). Owns `session_cache`, `session_meta`, `cache_meta`, `settings`, `search_fts` (FTS5 + trigram tokenizer). |
-| `db.js` | 30 | Main's readonly connection: `openSessionIndexStore({ readonly: true })` plus a settings mirror. It re-exports the store's whole object, but only its readers are usable: a mutator called through it fails on the readonly connection. |
-| `session-index-writer.js` / `session-index-writer-client.js` / `workers/session-index-writer.js` | ~600 / ~275 / ~290 | The only writer: the command facade main and `session-cache.js` call, its worker client, and the worker that owns the writable store (see [session-index-writer](session-index-writer.md)). |
-| `session-cache.js` | ~2070 | Indexer + watcher. Reads `~/.claude/projects/<folder>/*.jsonl` (+ subagents subdir) and, through the harness adapters, Codex rollouts; populates rows, emits projects-changed events. |
-| `read-session-file.js` | ~840 | Streaming JSONL reader. `readSessionFile()` (full) + `readSessionDisplayHeader()` (256 KB / 500 lines of head plus a 256 KB tail for titles). |
-| `encode-project-path.js` | ~60 | `/path/to/project` → `-path-to-project` folder name. Mirrors Claude CLI's encoding. |
-| `derive-project-path.js` | ~310 | Inverse: read `cwd` field from JSONL, derive original projectPath. **Collapses worktrees back to parent repo** via `resolveWorktreePath`. |
-| `workers/scan-projects.js` | ~510 | Scan worker behind `populateCacheViaWorker`: one message per folder, plus the warm-startup mode (`workerData.startup`, see "Local warm startup"). |
-| `projects-worker-client.js` / `workers/projects-query.js` | ~215 / ~130 | `get-projects` off the main thread (see "Projects query worker"). |
-| `workers/scan-session-titles.js` | ~15 | Bounded header reads that backfill session names (see "Session names and transcript refreshes"). |
-| `jsonl-scan.js` | ~80 | Chunked line scanner (256 KiB chunks, line cap) used by full reads. |
-| `src/main/session-index/full-read-state.js` | ~175 | Content index version, read witnesses, deterministic read failures and startup deferral helpers. |
-| `src/main/session-index/message-count.js` / `read-counters.js` | ~60 / ~65 | Shared message-count predicate; byte and read counters for the per-folder diagnostics. |
-| `cache-effects.js`, `folder-index-state.js` | ~80 / ~50 | Projection-effect recorder; folder and transcript index mtimes. |
-| `src/main/projects/last-known-projects.js` | ~145 | Persisted last sidebar payload (`get-last-known-projects`); documented in [ipc-bridge](ipc-bridge.md). |
-| `fts-match.js` | ~85 | The whole session search query (`createSessionSearch`, `buildFtsMatch`, `idLookupTerm`), shared by the search worker and the store's fallback (see "Search"). |
-| `workers/search-query.js` | ~70 | Read-only search worker, so a query never queues behind a scan. |
-| `src/main/session-index/session-refs.js` | ~95 | Search body refs (`collectRefs`, `mergeSearchBodyRefs`; see "Search" and ADR 0006). |
-| `session-continuations.js` | ~260 | Continuation ids, stamps and the continuation index (see "Continuation rows (#564)" and "Continuation index (#518B)"). |
-| `subagent-attribution.js` | ~45 | Which transcript path is a root, subagent or workflow agent (see [subagent-observability](subagent-observability.md)). |
-| `src/main/harnesses/` (`index.js`, `claude.js`, `codex.js`, `contract.js`) | | Per-CLI adapters: folder ownership, transcript paths and Codex rollout reading (see [cli-harnesses](cli-harnesses.md)). |
+- `session-index-store.js`: better-sqlite3 schema and prepared statements for `session_cache`, `session_meta`,
+  `cache_meta`, `settings` and FTS5/trigram `search_fts`; writable production connection belongs to the writer
+  worker.
+- `db.js`: readonly `openSessionIndexStore({ readonly: true })` connection and settings mirror; re-exports the
+  store surface, but mutations fail on that connection.
+- `session-index-writer.js`, `session-index-writer-client.js`, `workers/session-index-writer.js`: main/cache
+  command facade, worker client and writable-store owner; see [session-index-writer](session-index-writer.md).
+- `session-cache.js`: indexing, refresh, sidebar projection and notifications for Claude project
+  JSONLs/subagents and adapter-backed Codex rollouts. `main.js` owns the native watchers.
+- `read-session-file.js`: full streaming `readSessionFile()` and bounded `readSessionDisplayHeader()`
+  (`MAX_BYTES`, 256 KiB; `MAX_LINES`, 500 head lines; title tail bounded by `MAX_BYTES`).
+- `encode-project-path.js`: `encodeProjectPath()` maps `/path/to/project` to `-path-to-project`; compatibility
+  with Claude CLI encoding is an external assumption.
+- `derive-project-path.js`: derive project paths from transcript `cwd`, collapsing worktrees to their repository
+  with `resolveWorktreePath()`.
+- `workers/scan-projects.js`: folder-streaming scan worker, including `workerData.startup`; see
+  "Local warm startup".
+- `projects-worker-client.js`, `workers/projects-query.js`: off-main `get-projects`; see
+  "Projects query worker".
+- `workers/scan-session-titles.js`: bounded header reads for name backfill; see
+  "Session names and transcript refreshes".
+- `jsonl-scan.js`: chunked full-read line scanner with `CHUNK_BYTES` (256 KiB) and `MAX_LINE_BYTES`.
+- `src/main/session-index/full-read-state.js`: content-index version, read witnesses, deterministic failures and
+  startup deferrals.
+- `src/main/session-index/message-count.js`, `src/main/session-index/read-counters.js`: shared count predicate
+  and per-folder byte/read diagnostics.
+- `cache-effects.js`, `folder-index-state.js`: projection-effect recorder and folder/transcript index mtimes.
+- `src/main/projects/last-known-projects.js`: persisted sidebar payload (`get-last-known-projects`); see
+  [ipc-bridge](ipc-bridge.md).
+- `fts-match.js`: shared `createSessionSearch`, `buildFtsMatch`, `idLookupTerm`; see "Search".
+- `workers/search-query.js`: independent readonly search worker; searches do not queue behind a scan.
+- `src/main/session-index/session-refs.js`: `collectRefs`, `mergeSearchBodyRefs`; see "Search" and ADR 0006.
+- `session-continuations.js`: continuation IDs, stamps and index; see "Continuation rows (#564)" and
+  "Continuation index (#518B)".
+- `subagent-attribution.js`: root, subagent and workflow path classification; see
+  [subagent-observability](subagent-observability.md).
+- `src/main/harnesses/` (`index.js`, `claude.js`, `codex.js`, `contract.js`): per-CLI folder ownership,
+  transcript paths and Codex reads; see [cli-harnesses](cli-harnesses.md).
 
 ## Public surface
 
-The store's API (`session-index-store.js`). `db.js` opens it readonly, so main
-reads through `db.js` and every mutator below runs only in the writer worker,
-reached through the writer facade (`session-index-writer.js`). `session-cache.js`
-receives as `ctx.db` the recording adapter of `cache-effects.js`, which
-`writer.initializeCache` passes; its writes reach the writer, not `db.js`.
-
-- **Sessions**: `getAllCached`, `getCachedByFolder(folder)`, `getCachedByParent(parentSessionId)`, `getCachedSession(sessionId)`; writer only: `upsertCachedSessions(rows[])`, `deleteCachedSession`, `deleteCachedFolder`
-- **Meta**: `getMeta`, `getAllMeta`; writer only: `setName`, `toggleStar`, `setStarred`, `setArchived` (session-level user state)
-- **Folder meta**: `getFolderMeta`; writer only: `setFolderMeta(folder, projectPath, indexMtimeMs)` — tracks index freshness
-- **Search**: `searchByType(type, query, limit, titleOnly)`; writer only: `upsertSearchEntries`, `deleteSearchType/Session/Folder`
-- **Stats**: `getDailyMetrics()` — `session_metrics` grouped by message date, returns `[{date, messageCount, toolCallCount, tokens, sessionCount}]` (the Stats tab's heatmap and daily bars, through `buildStatsFromDb` in `main.js`); also `getDailyModelTokens`, `getModelUsage`, `getTotalCounts`.
-- **Settings**: `getSetting` (from `db.js`'s mirror); writer only: `setSetting`, `deleteSetting`
-- **Misc** (writer only): `touchCachedModified(sessionId, modified, fileMtime = modified)` — one UPDATE of the two columns `modified` and `fileMtime`, cheap
-
-From `session-cache.js`:
-
-- `init(ctx)` — wire main process → cache (mainWindow ref for IPC events)
-- `refreshFolder(folder, opts)` — opts `{files: Set<string>}` for targeted refresh (watcher payload). Defaults to full folder walk. Returns a boolean indicating a sidebar-relevant change, after computing the cache writes; the writer facade resolves it after those writes are acknowledged.
-- `populateCacheViaWorker({ force } = {})` — initial scan / re-scan; resolves `{ ok, error? }` and shares one in-flight promise (a forced call during a non-full run queues one forced follow-up). On a warm start the worker runs in startup mode instead (see "Local warm startup"). The worker (`workers/scan-projects.js`) streams one `{type:'folder', result, current, total}` message per on-disk folder (plus a final `{type:'done'}`) instead of buffering the whole tree, so each folder is written to the DB and pushed to the renderer as soon as it's read — a large history no longer leaves the sidebar empty for the entire scan.
-- `buildProjectsFromCache(showArchived)` — produces the sidebar payload (sorted, grouped by project, missing flag computed here). It also injects every live plain-terminal PTY from `activeSessions` as a synthetic row, so a terminal sorts among the cached sessions even though it has no JSONL; the row's `summary` is the hard-coded string `Terminal`, which is what the sidebar displays — the renderer's own session object is never the one shown. A panel shell is a plain terminal too and is excluded here by `isPanelShellSession` (`src/main/terminals/panel-terminal-target.js`); see `.ai/contexts/panel-terminal.md` for the full list of places that have to skip one.
-- `notifyRendererProjectsChanged(cause)` — structural pushes use a 1.5s leading-edge/trailing throttle; activity-only pushes coalesce for at least 30s.
-- `sendIndexingProgress()` (internal) — emits the `indexing-progress` IPC event, gated on `coldStart` (captured once at the top of `populateCacheViaWorker()` via `!isInitialScanComplete()`) and throttled to ~4 events/s (the first event and every `done:true` always pass). Feeds the renderer's first-run banner; see `.ai/contexts/ipc-bridge.md`. A `done:true` payload carrying `error` keeps the banner visible with the failure message instead of hiding it.
-
-From `derive-project-path.js`: `deriveProjectPath(folderPath, folderName, opts)`, `resolveWorktreePath(cwd)`.
+- Main reads through `db.js`; all production mutators below run through `session-index-writer.js` in the writer
+  worker. `writer.initializeCache` injects the `cache-effects.js` recording adapter as `session-cache.js`'s
+  `ctx.db`.
+- Sessions: `getAllCached`, `getCachedByFolder(folder)`, `getCachedByParent(parentSessionId)`,
+  `getCachedSession(sessionId)`; writer-only `upsertCachedSessions(rows[])`, `deleteCachedSession`,
+  `deleteCachedFolder`.
+- Session metadata: `getMeta`, `getAllMeta`; writer-only `setName`, `toggleStar`, `setStarred`, `setArchived`.
+- Folder freshness: `getFolderMeta`; writer-only `setFolderMeta(folder, projectPath, indexMtimeMs)`.
+- Search: `searchByType(type, query, limit, titleOnly)`; writer-only `upsertSearchEntries`, `deleteSearchType`,
+  `deleteSearchSession`, `deleteSearchFolder`.
+- Stats: `getDailyMetrics()` groups `session_metrics` by message date as
+  `[{date, messageCount, toolCallCount, tokens, sessionCount}]`; `buildStatsFromDb` supplies the heatmap/daily
+  bars. Also `getDailyModelTokens`, `getModelUsage`, `getTotalCounts`.
+- Settings: `getSetting` uses `db.js`'s mirror by default; writer-only `setSetting`, `deleteSetting`.
+- `touchCachedModified(sessionId, modified, fileMtime = modified)` is a writer-only single UPDATE of `modified`
+  and `fileMtime`.
+- `init(ctx)` wires cache dependencies, including `getMainWindow` for IPC events.
+- `refreshFolder(folder, opts)` accepts `{files: Set<string>}` for targeted refresh; absent/empty scope walks
+  the folder. It returns `true` for structural change, `'activity'` for activity-only change, or `false`; the
+  writer facade resolves after effects ACK.
+- `populateCacheViaWorker({ force } = {})` resolves `{ok, error?}` and shares one in-flight promise. A forced
+  call during a non-full run queues one forced follow-up; warm scans use startup selection
+  ("Local warm startup").
+- The scan worker streams `{type:'folder', result, current, total}` and final `{type:'done'}` messages rather
+  than buffering the tree. Each folder is written as it arrives; renderer pushes are coalesced by the population
+  notification rule below, not emitted immediately per folder.
+- `buildProjectsFromCache(showArchived)` sorts/groups sidebar rows and computes missing state. Eligible live
+  plain terminals from `activeSessions` are synthetic rows titled `Terminal` without JSONLs; the sidebar
+  displays that payload rather than the renderer's terminal object. `isPanelShellSession` excludes panel shells;
+  see [panel-terminal](panel-terminal.md).
+- `notifyRendererProjectsChanged(cause)` uses structural, activity and population timing rules under
+  "Watcher notification rules".
+- `sendIndexingProgress()` emits `indexing-progress` only for `coldStart = !isInitialScanComplete()` captured at
+  population entry. `populateCacheViaWorker`'s `progress` closure uses a 250 ms literal interval; first and
+  `done:true` events bypass it. The first-run banner retains an error-bearing completion instead of hiding; see
+  [ipc-bridge](ipc-bridge.md).
+- Path helpers: `deriveProjectPath(folderPath, folderName, opts)`, `resolveWorktreePath(cwd)`.
 
 ## Watcher notification rules
 
-The local projects watcher awaits `writer.refreshFolder` for existing dirty
-folders and `writer.dropFolderRows` for vanished folders. `refreshFolder`
-returns true for structural changes, `'activity'` for activity-only changes,
-and false for unchanged rows. Pending bridge repairs invalidate the full-index
-seal but still allow incremental discovery. Every folder is
-processed even after an earlier one changed. Structural changes take priority
-over activity when a flush includes both classes. Added/deleted rows,
-changed folder project paths and removal of cached empty projects return true;
-rows retained for a running PTY are still preserved. The comparison reuses the
-refresh's existing folder rows and compares only the final upserts, avoiding
-an extra folder query or a complete projects build on each event.
+- The local watcher awaits `writer.refreshFolder` for existing dirty folders and `writer.dropFolderRows` for
+  vanished folders, processes later folders even after a change, and prioritizes structural over activity
+  changes. Additions/deletions, changed folder project paths and removed cached empty projects are structural;
+  live PTY rows survive disk-driven deletion.
+- Pending bridge repairs invalidate the full-index seal without preventing incremental discovery.
+- Compare the refresh's existing rows with final upserts; do not add a folder query or complete projects build
+  per watcher event.
+- `PROJECT_ROW_FIELDS`: `sessionId`, `folder`, `projectPath`, `summary`, `firstPrompt`, `created`, `slug`,
+  `scheduleSlug`, `aiTitle`, `customTitle`, `parentSessionId`, `agentId`, `subagentType`, `description`,
+  `workflowRunId`, `bridgeSessionId`, `mergedIntoSessionId`, and SDK membership derived from `entrypoint`.
+  `PROJECT_META_FIELDS`: `name`, `starred`, `archived`, `nameSource`, `nameRevision`. Normalize empty optional
+  values.
+- Nullable `workflowRunId` is added via `cols.has` without reindexing. The classifier accepts five-part workflow
+  transcript paths, excluding journals/unknown depths. Cold and targeted reads reject symlinks/junctions from
+  parent through run directory. Full/header reads preserve the run ID so `resolveJsonlPath` reuses the cached
+  child path without a full body read per flush.
+- Workflow payloads include run ID and title from `<parent>/workflows/<run>.json`, cached across builds by path,
+  `mtimeMs` and size; missing/unusable snapshots fall back to the run ID.
+- Snapshot events use the watcher debounce and notify projects without refreshing transcripts or widening
+  targeted scopes. Compare observed titles: status-only repeats stay quiet; an absent title baseline notifies.
+- Deleted snapshots use the run ID as the watcher baseline, notifying on change or missing baseline, including
+  same-flush folder pruning; repeated deletions stay quiet. Retain the baseline only while the project folder
+  exists. Prune folder scope before snapshot reads; partial JSON preserves the watcher's last title baseline.
+- Local startup/projects reconciliation (bounded by `RECONCILE_THROTTLE_MS`, 5000) stats each parentless local
+  `agent-*` candidate once and requests a full refresh on a failed root-JSONL stat regardless of index
+  freshness. Successful repair removes the ghost condition; real legacy root files remain.
+- Remote subsets remove an old root `agent-<id>` row when upserting/deleting a workflow transcript only if its
+  root file is absent from the mirror; existing roots survive even outside the subset. Deletion/regrouping uses
+  writer effects; see [subagent-observability](subagent-observability.md#workflow-agent-transcripts-875).
+- These inputs feed `buildProjectsFromCache` and `mergeLocalBackgroundSessions`: names, timestamps/counts,
+  schedule/slug/parent grouping, archive/SDK visibility and bridge membership/heads. `buildSessionItem`,
+  `buildSubagentItem` and schedule groups consume the results; folder `projectPath` also supplies empty
+  projects.
+- For local parent rows, `sidebarContinuation` compares absent/empty, unusable, or normalized successor IDs
+  using `format`, `complete`, `unresolved`, `ids` and `mtime` validity against `fileMtime`. Ignore offsets,
+  stamps, head/tail witnesses, `textContent`, metrics and folder freshness.
+- `PROJECT_ACTIVITY_FIELDS` are `modified`, `fileMtime`, `messageCount`. Cache writes/freshness checks remain
+  immediate, including mtime fallback after failed headers; activity-only flushes request cause `activity`.
+- `ACTIVITY_NOTIFY_MIN_MS` (30000), beside `NOTIFY_THROTTLE_MS` (1500), delays the first activity push and
+  coalesces later activity without restarting its timer. Ordinary structural pushes use leading/trailing
+  `NOTIFY_THROTTLE_MS`; any emission satisfies pending activity. Timers are unref'd and cleared on shutdown,
+  which refuses new notifications.
+- `modified` drives recency sorting/day filters/group recency/subagent previews and resume confirmation dates.
+  Sidebar/group/grid labels use `formatDate` (just now, minutes, hours, days, date); sidebar labels tick every
+  30 seconds in `public/app.js`'s interval. Session/subagent `messageCount` remains an exact integer from the
+  append cursor; the renderer has no session `fileMtime` consumer. Busy/attention and running-subagent counts
+  use separate events.
+- Merged heads use `lastConversationAt`, with `modified` fallback for missing conversation evidence
+  ("Row head: last conversation time (#1282)"). Activity-only head changes share the activity notification
+  window; a new mirror adds a row and is structural.
+- `conversationParts` is assembled after background merging and contains root/merged IDs, metadata `name`,
+  `aiTitle`, `summary`, and each original cached part's own `modified`/`messageCount`, including already-grouped
+  background continuations and bridge members.
+- An unindexed local background head uses its live descriptor's non-collision name and valid start time; indexed
+  parts retain their cached data. Use loaded rows/descriptors/metadata, including remote mirrors, with no extra
+  IPC/query. The renderer's merged-member index points to aggregates and cannot supply per-part names/dates.
+- `buildSessionItem` shows the head's short ID and `N parts`. `appendSessionPartsMenu` sorts own-part timestamps
+  newest-first and uses the existing transcript viewer and main clipboard bridge; absent names/dates display
+  `Untitled conversation` / `last active unknown`.
+- Parts is an inline session-context submenu: outside click, Escape and page scroll dismiss; internal scroll
+  keeps it open. Arrow keys, Enter/Space, Right/Left and Home/End navigate.
+- Keys from a control outside the menu dismiss without consuming its key/focus; modified navigation keys pass
+  through. Actions restore a connected opener unless the action took focus elsewhere. Failed Copy id shows a
+  persistent error with short ID, reason and retry instruction.
+- Busy/attention bypass projects reload through `cli-busy-state` / `terminal-notification`, immediate
+  `setActivity` / `setAttention`, and the active-session poll's `reconcileBusyState`. CLI/background status,
+  remote and archive producers keep their own notification paths.
+- Background job notifications compare additions/removals and `state`, `name`, `nameSource`, `sessionId`, **and
+  `transcriptPath`**.
+- Population requests a scan notification for every processed folder, even empty ones. While `populatePromise`
+  exists, `scan`/`conflict` causes coalesce with `POPULATE_NOTIFY_MIN_MS` (10000); settlement flushes the
+  pending causes, including on failure. Folder persistence remains progressive.
+- Notifier callers supply a cause; `activity` selects the delayed path, `scan`/`conflict` select population
+  coalescing during population, and other causes identify structural producers. See `docs/activity-trace.md` for
+  `projects.changed` and the renderer frame probe.
 
-Compared cache fields: `sessionId`, `folder`, `projectPath`, `summary`,
-`firstPrompt`, `created`, `slug`, `scheduleSlug`,
-`aiTitle`, `customTitle`, `parentSessionId`, `agentId`, `subagentType`,
-`description`, `bridgeSessionId`, `mergedIntoSessionId`, and SDK membership
-derived from `entrypoint`. Compared metadata: `name`, `starred`, `archived`,
-`nameSource`, `nameRevision`. Empty optional values are normalized.
-
-Workflow agents (#875) also carry nullable `workflowRunId`, reconciled with
-`cols.has` without reindexing and included in the structural field comparison.
-The shared `subagent-attribution.js` classifier admits their five-part
-relative paths while excluding journals and unknown depths. The cold walker
-and targeted readers skip symlinks/junctions at every workflow path segment
-from the parent to the run directory. Full and header
-reads preserve the run id, so `resolveJsonlPath` maps each synthetic child id
-back to the same cached file without rereading its body every watcher flush.
-The projects payload includes the run id and a run title cached across builds
-by snapshot path, mtimeMs and size from `<parent>/workflows/<run>.json`, falling
-back to the id. Snapshot changes route through the debounced watcher to a
-projects notification without refreshing transcripts or widening pending targeted
-scans. The watcher compares titles observed in snapshot events and suppresses
-repeat notifications when only status changes; the first event has no known
-title baseline and notifies. Deleted snapshots retain the run id as the baseline
-and notify when the title changes or no baseline exists, including after
-folder-scope pruning in the same flush; repeated deletions remain quiet.
-The run-id baseline is retained only while the project folder exists, so an
-ENOENT in a folder-removal flush cannot repopulate that folder's title map.
-Partial JSON preserves the last title.
-Folder-scope pruning precedes snapshot reads, keeping titles read in the same
-flush as the baseline for later status-only events.
-Local reconciliation runs at startup and on
-projects requests (throttled to five seconds). It stats each root `agent-*`
-candidate once and forces a full folder refresh only if its root JSONL is
-missing, regardless of index freshness. Repair clears the condition; legitimate
-legacy root files never trigger it. Remote subset scans remove an old root
-`agent-<id>` row when processing a workflow transcript's upsert or deletion,
-provided the root file is absent from the mirror. Existing root files are
-preserved even outside the subset. Deletion and regrouping use existing writer effects. See
-[subagent-observability](subagent-observability.md#workflow-agent-transcripts-875).
-
-These are the inputs to `buildProjectsFromCache` and
-`mergeLocalBackgroundSessions`: they determine names, timestamps, message
-counts, schedule/slug and parent grouping, archive/SDK visibility, bridge heads
-and merged members. The sidebar displays those results in `buildSessionItem`,
-`buildSubagentItem` and the schedule groups. Folder `projectPath` also determines
-empty project entries. For local top-level rows, continuation comparison keeps
-only the graph's effective state (absent or empty, unusable, or normalized successor IDs):
-`format`, `complete`, `unresolved`, `ids`, and validity of `mtime` against
-`fileMtime`. Index byte offsets, stamps, heads and tails are ignored, as are
-`textContent`, daily metrics and folder index freshness.
-
-Activity fields are `modified`, `fileMtime`, and `messageCount`. Cache writes
-and freshness checks remain immediate, including the mtime-only fallback after
-a failed header read. A flush changing only these fields requests cause
-`activity`. `ACTIVITY_NOTIFY_MIN_MS = 30000`, next to
-`NOTIFY_THROTTLE_MS = 1500`, delays the first activity-only emission by 30s
-and coalesces subsequent activity without restarting the timer. Structural
-notifications retain the 1.5s leading/trailing throttle; any emission satisfies
-pending activity and clears its timer. The timers are unref'd and cleared on
-producer shutdown, which also prevents new notifications.
-
-`modified` drives sidebar recency ordering, day filters, group recency and
-subagent preview selection; sidebar/group/grid-card labels use `formatDate`
-(just now, whole minutes, hours, days, then a date). Sidebar time labels already
-tick every 30s. The resume guard also includes the cached ISO timestamp in its
-confirmation text. `messageCount` appears as an exact integer on session and
-subagent rows; header refreshes update counts using a persisted append cursor.
-No session `fileMtime` renderer consumer exists. These uses tolerate the 30s
-activity window; busy/attention and running-subagent counts use separate events.
-Merged compaction mirrors choose `headSessionId` from the latest `modified`;
-a head change caused only by `modified` is accepted within the same 30s activity
-window. A new mirror adds a row and remains structural.
-
-Merged rows carry `conversationParts` in the existing projects payload: the
-root and each merged member's `sessionId`, metadata `name`, `aiTitle`, `summary`
-and own `modified` and `messageCount` from the original cache row rather than the aggregate.
-It is assembled after the existing background merge so that already-grouped
-background continuations and their bridge members retain every part's data.
-An unindexed local background head uses its live descriptor's name (excluding
-collision names) and valid start time; indexed parts keep their own cached data.
-This uses the already-loaded cache rows, descriptors and metadata map, including remote mirrors;
-it adds no IPC or database query. The renderer's merged-member index maps IDs
-back to the aggregate row, so it cannot supply per-part names or dates.
-`buildSessionItem` displays the head's short id and an `N parts` badge;
-`appendSessionPartsMenu` sorts those per-part timestamps newest first and uses
-the existing transcript viewer and main-process clipboard bridge. A missing
-name/date reads `Untitled conversation` / `last active unknown`. Parts extends
-the session context popover with an inline submenu, using its outside-click,
-Escape and page-scroll dismissal. Arrow keys, Enter/Space, Right/Left and
-Home/End navigate it; internal scrolling keeps it open.
-Keyboard events from a control outside the menu dismiss it without consuming
-that control's key or changing its focus.
-Modified navigation keys pass through. Actions return focus to a connected
-opener unless they focus another control; Copy id failures use a persistent
-error notice with the short id, reason and retry instruction.
-
-Busy and attention updates do not depend on this reload: main's OSC parser
-sends `cli-busy-state` and `terminal-notification`, the renderer calls
-`setActivity`/`setAttention` immediately, and its existing active-session poll
-calls `reconcileBusyState`. CLI/background status, remote, archive and scan
-notification conditions are unchanged. Background job notifications still
-depend on job additions/removals or changes to a job's `state`, `name`,
-`nameSource` or `sessionId`. Cold population still notifies for each processed
-folder, even with no rows.
-
-Every notifier caller supplies a cause; see `docs/activity-trace.md` for
-`projects.changed` and the renderer frame probe. The `activity` cause selects
-the deferred path; the other labels identify structural notification producers.
+Tests: `test/workflow-subagents-875.test.js`, `test/workflow-followup-886.test.js` (identity, symlink guards,
+  repair and snapshot baselines), `test/dom-sidebar-parts.test.js` and `test/dom-sidebar-bg-parts.test.js`
+  (own-part data, actions, keyboard/focus and error notices).
 
 ## Watchers during the cold scan
 
-`refreshFolder` runs on the main thread, inside the writer's compute step, and
-reads a transcript that has no cache row in full (the "NEW file" branch). On an
-empty index every transcript is uncached, so before this rule each event of a
-live session (its transcript is appended to every few seconds) made main read
-that whole transcript synchronously: a probe under `ELECTRON_RUN_AS_NODE`
-measured 3.1 s of blocked event loop for one 136 MB file, and with several live
-sessions of hundreds of MB the first launch kept main blocked for 25 to 95 s.
-A blocked main answers no IPC, so the sandboxed preload and its synchronous
-`get-initial-theme` call never return and the window stays blank; every timer
-fires late, which is why the project-delete recovery log reported
-`elapsed=30650ms` and the Windows job helper and process-table probes timed
-out at the same instant. The recovery itself only waits for one writer read.
+- `refreshFolder` computes on main inside the writer facade and fully reads an uncached Claude transcript. Never
+  let cold-scan watcher refreshes repeatedly full-read live uncached histories on main: blocking main also
+  blocks IPC/preload initialization and timers.
+- `coldScanInFlight()` returns `populatePromise` only when the population began with `!isInitialScanComplete()`;
+  otherwise null, including later forced rescans.
+- Before cold-scan deferral, local `detectSessionTransitions` and harness `resolvePendingLaunches` still run in
+  their flush. Existing local folders retain reported file scopes; harness watchers retain folders. On success
+  or failure, merge them into pending work and flush; a full-folder scope dominates a targeted scope.
+- Replay uses Claude's existing-row display header, incremental count and bounded continuation path **when the
+  scan cached that row**; after an unsuccessful scan an uncached row can still require a full read.
+  `needsFullRead` can also force a filtered/bridged recount. Changed Codex mtime/size requires a full
+  `refreshHarnessFolder` read; it has no header-only path.
+- Exit flushing also defers existing-folder changes during cold population; an interrupted initial scan leaves
+  `initial_scan_complete` unset for the next launch.
+- Harness `close()` cancels debounce and clears pending/set-aside folders. Flush checks membership in
+  `harnessWatchers` at entry and before each folder, preventing replay after disable.
+- `restartHarnessWatchers()` keeps enabled, healthy watchers at the same root; it closes disabled/moved ones.
+  `startHarnessWatchers()` skips a live watcher already at that root: toggling Claude must not lose pending
+  Codex work.
+- Native `error`/`close` or explicit `close()` marks a harness watcher dead. Restart replaces enabled dead
+  watchers at the same root and transfers queued/set-aside work via `takeQueued()`, flushing immediately. It
+  also empties the old flush's registered remaining-folder array, excluding the folder already submitted to the
+  writer.
+- Deferred maps/sets deduplicate folders and local filenames without a cap; memory grows with distinct paths
+  touched during the first scan.
 
-`coldScanInFlight()` (session-cache) returns the population promise while the
-first population of an index runs (`!isInitialScanComplete()` when it
-started), and `null` otherwise, including for a later forced rescan. While it
-is set, the projects watcher and the harness watchers still run
-`detectSessionTransitions` and `resolvePendingLaunches` at once, but put the
-folder and its reported files aside instead of calling `writer.refreshFolder`.
-When the population settles, success or failure, the set-aside changes are
-merged back into the pending queue (a full-folder scope still dominates a
-targeted one) and flushed. The replay is not free: by then the scan has cached
-those transcripts, so a Claude transcript takes the existing-row branch (the
-display header, the message counter's incremental read from its recorded
-offset, a bounded continuation scan), but the counter can still ask for a full
-read (`needsFullRead`, e.g. a merged or bridged row without a count index),
-and a Codex rollout whose mtime or size changed since the scan is re-read in
-full by `refreshHarnessFolder`, which has no header-only path. What the rule
-removes is the full read of every live transcript while none of them is
-cached. The flush before exit sets changes aside too: an interrupted first
-scan leaves `initial_scan_complete` unset, and the next launch scans again.
-
-A harness watcher's `close()` cancels its debounce timer and clears both its
-pending and set-aside folders, and its flush returns as soon as the watcher is
-no longer in `harnessWatchers` (checked at the start and before each folder),
-so a CLI switched off after the scan settled never runs the replay. Because
-`close()` drops those queues, `restartHarnessWatchers()` closes only the
-watchers whose CLI is now disabled or whose sessions root moved; a watcher
-whose CLI stays enabled at the same root is kept as is (toggling Claude must
-not drop a pending Codex refresh), and `startHarnessWatchers()` skips a harness
-that already has a live watcher for that root. A watcher is dead once its
-native watcher emitted `error` or `close` (or `close()` was called): the
-restart replaces a dead watcher whose CLI is still enabled at that root, hands
-its pending and set-aside folders to the replacement (`takeQueued()`), and the
-replacement flushes them at once. A flush in progress keeps the folders it has
-not reached in an array registered with its watcher, so `takeQueued()` also
-takes those (and empties the array, which ends the old flush) but never the
-folder already submitted to `writer.refreshFolder`. The
-set-aside maps are deduplicated per folder and file, not capped: they grow
-with the distinct paths touched during the first scan.
+Tests: `test/cold-scan-watchers.test.js` covers deferral/replay, unrelated CLI toggles, dead-watcher replacement
+  and transfer of an unfinished flush.
 
 ## Incremental message counts
 
-`src/main/session-index/message-count.js` shares the full reader's counting predicate: user and
-assistant records, including legacy `message` records with those roles, count;
-summary and other bookkeeping records do not. Full reads seed a nullable JSON
-`session_cache.messageCountIndex` alongside the count, including filtered bridge
-mirror baselines. The writer persists both through the existing row upsert;
-the scan worker uses the same reader. Adding the column preserves existing rows.
-On a changed legacy row without a cursor, the counter scans once to establish it.
-
-Header refreshes count appended bytes from the last sealed newline, preserving
-the filtered baseline on growth. The cursor stores the sealed and tentative
-counts, byte offset, exact filesystem stamp, and 64-byte head/tail witnesses.
-An unterminated valid message counts immediately, as in a full read; completing
-or sealing its line replaces that tentative contribution. Reads use 64 KiB
-chunks and retain at most one unfinished record in memory, including large
-records. No transcript body is stored in the cursor. Local growth requires the
-same file identity and matching witnesses. Remote folder keys (`alias::folder`)
-also permit identity changes on growth with matching witnesses: incremental
-transport copies the mirror, appends the fetched bytes and renames it into place.
-This retains the filtered baseline without a full read or bridge remerge on
-each fetch. Shrink, changed witnesses, or another mtime at the same size recount
-from zero. The bounded witnesses cannot prove that an arbitrary rewrite preserved
-the entire prefix, so local atomic replacements retain the identity check.
-Counts also refresh for subagents
-and when display-header parsing fails.
+- `isCountedMessage` counts user/assistant records and legacy `message` records with those roles;
+  summaries/bookkeeping do not count. Full reads, including worker scans and filtered bridge baselines, seed
+  nullable JSON `session_cache.messageCountIndex` alongside the count. Writer upserts persist both; column
+  reconciliation preserves existing rows.
+- Changed legacy rows without a cursor scan once. Header recount resumes from the last sealed newline,
+  preserving filtered baselines on valid growth; the cursor stores sealed/tentative counts, byte offset, exact
+  stamp and 64-byte head/tail witnesses. A valid unterminated message counts immediately; completion/sealing
+  replaces its tentative contribution.
+- `readMessageCount` uses `jsonl-scan.scanLines`: `CHUNK_BYTES` (256 KiB), at most one unfinished record bounded
+  by `MAX_LINE_BYTES` (64 MiB), with oversized records discarded through the next newline. The cursor stores
+  witnesses/counts, not the transcript body.
+- Local growth requires the same file identity and matching witnesses. Remote `alias::folder` growth allows
+  identity replacement with matching witnesses because transport uses copy/append/rename; it preserves filtered
+  baselines without a full reread/remerge. Shrink, witness mismatch or changed mtime at equal size recounts from
+  zero. Bounded witnesses cannot prove an arbitrary rewrite preserved the whole prefix: keep the local identity
+  check.
+- Counts refresh for subagents and even when display-header parsing fails.
 
 ### Row head: last conversation time (#1282)
 
-The cursor also carries `conversationAt` and `sealedConversationAt`: the newest
-`timestamp` among counted records (the same `isCountedMessage` predicate, so
-`user`, `assistant` and legacy `message` records with those roles), with the
-tentative tail kept apart as for the count. Everything else is not
-conversation: `summary`, `custom-title`, `ai-title`, `last-prompt`,
-`queue-operation`, `continued-in`, `file-history-snapshot`, `system`,
-`bridge-session`, `schedule-provenance` and any other record type. The full
-reader (`readSessionFile`) sets both from records that survive the bridge cutoff
-and exclusions; `readMessageCount` advances them over appended records only.
+- `conversationAt` and `sealedConversationAt` track the newest counted-record `timestamp`, separating the
+  tentative tail. Full `readSessionFile` applies bridge cutoff/exclusions; incremental `readMessageCount`
+  advances over appended records. `summary`, `custom-title`, `ai-title`, `last-prompt`, `queue-operation`,
+  `continued-in`, `file-history-snapshot`, `system`, `bridge-session`, `schedule-provenance` and all other
+  non-counted records are not conversation.
+- Only rolled-head selection uses `lastConversationAt(row)`: linear continuations/compaction mirrors in
+  `buildProjectsFromCache`, and background `newestMember`. Header refresh still sets `modified` to file mtime
+  for sidebar/grid sorting/dates, project/archive activity, Parts/chooser dates and resume text. Heatmap uses
+  daily metrics; search policy is unchanged. Metadata-only append changes an old part's last-active/sort time,
+  not its head; single-part rows are unaffected.
+- These fields use the existing witnessed/upserted `messageCountIndex` JSON, without a schema change.
+  Null/unparsable cursors or missing `conversationAt` (no timestamped counted record, Codex or legacy rows) fall
+  back to `modified`. `SESSION_CONTENT_INDEX_VERSION` (3) forces version-mismatched folders through a full read
+  and rewrites their cursors.
+- Before that full read, a changed cursor without `sealedConversationAt` recounts from byte zero; a filtered
+  cursor requests a full read, never extension without a base time. Count changes remain activity-only under
+  `ACTIVITY_NOTIFY_MIN_MS`; FTS and metrics retain their full-read policy.
+- Unreusable bridge cursors, including pending tails/legacy cursors, use full-read/bridge-union merge so recount
+  cannot restore copied prefixes. `bridgeSessionId` also selects this path for divergent UUID-filtered rows
+  lacking `mergedIntoSessionId`; sealed mirror appends retain the filtered count and read only added records.
+- A failed required full read falls back to header/mtime update, preserving cached count and advancing freshness
+  so unchanged watcher flushes do not retry. Full reads share the final stamp check for count and continuation
+  indexes.
+- Count reading has a separate budget from `CONTINUATION_BYTE_BUDGET` (1 MiB per refresh). Remote parents can
+  spend that continuation budget rebuilding after rename **in addition to** bounded display head/tail reads and
+  the count suffix; subagents skip continuation scanning.
 
-Only the choice of a rolled row's head reads it, through `lastConversationAt(row)`
-(`message-count.js`): the linear roll-up and compaction mirrors in
-`buildProjectsFromCache`, and `newestMember` in `mergeLocalBackgroundSessions`.
-`modified` keeps its meaning for every other consumer: the header refresh still
-sets it to the file mtime, so sidebar and grid sorting and dates, project
-activity, archived-project dates, the part list and chooser dates ("last
-active"), the heatmap (daily metrics, not `modified`) and search are unchanged.
-A metadata-only append to an older part therefore still moves that part's
-"last active" date and the row's sort time, but not the head. Single-part rows
-are unaffected.
-
-No schema change: the fields live in the existing `messageCountIndex` JSON,
-already upserted and witnessed. `lastConversationAt` falls back to `modified`
-when the cursor is null, unparsable or lacks `conversationAt` (no timestamped
-counted record, Codex rows, rows indexed before #1282). The parser output
-changed, so `SESSION_CONTENT_INDEX_VERSION` is 3: the first startup after the
-upgrade re-reads every folder once (reason `version`) and rewrites every cursor.
-A header refresh that meets a cursor without `sealedConversationAt` before that
-recounts from byte 0 instead of extending it (a filtered bridge cursor takes the
-full read), so no legacy cursor is extended without a base time. Count changes remain activity-only and
-retain the existing 30-second notification window. FTS and daily metrics retain
-their existing refresh policy.
-
-Bridge rows whose cursor cannot be reused (including a pending tail or a legacy
-cursor) go through the existing full-read/bridge-union merge so a recount does
-not restore their duplicated prefix. `bridgeSessionId` marks this requirement
-even for UUID-filtered divergent rows with no `mergedIntoSessionId`. Normal
-sealed mirror appends retain the filtered count and read only the added records.
-A failed full read falls through to the header/mtime update, preserving the
-cached count while advancing freshness so unchanged watcher flushes do not retry
-it. Full reads share one final stamp check between their count and continuation
-indexes.
-
-The count reader remains separate from the shared continuation-byte budget.
-Remote parent refreshes may still spend that bounded 1 MiB budget rebuilding the
-continuation cursor after a rename, in addition to the bounded display reads and
-count suffix. Subagents skip continuation scanning.
+Tests: `test/session-cache-message-count-1017.test.js`, `test/session-cache-message-count-1017b.test.js`,
+  `test/row-head-metadata-1282.test.js` cover persisted counts, cursor invalidation and metadata/message head
+  selection. Real-store tests use `test/fixtures/conversation-store.cjs` and skip when `!openStore.supported` on
+  Node 20; scan fixtures must isolate Codex history as described under "Harness folders".
 
 ## Projects query worker
 
