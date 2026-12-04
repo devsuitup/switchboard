@@ -1311,7 +1311,8 @@ non-final turn wait → result publication; failures retain their byte evidence.
   removes the input from the root.
 - UNVERIFIABLE (external harness): `harness/cmd/harness/compact.go` relies on exact `not sent`, `chain timeout` and
   `DeliveryConfirmed` meanings for retry/guard release. Preserve reserved strings; put detail in `reason`, never
-  append it to `error`.
+  append it to `error`. `not sent` means nothing was sent (safe to retry), `chain timeout` means a chain stalled
+  after writing; a refusal that wrote nothing (a stale trigger, a step-0 refusal) reports `not sent`.
 - The root scan is non-recursive and ignores non-JSON names and path separators. The separate `processed/` scan
   dispatches only lowercase UUID `.action.json` orphan markers, using their input names; input-list comparisons fold
   case on Windows. Results and other processed JSON files are never trigger inputs.
@@ -1350,8 +1351,8 @@ non-final turn wait → result publication; failures retain their byte evidence.
   resolves towards busy. A later complete report can be discarded without turning its buffered bytes into text. Keep
   both main-side focus recognition and the renderer's exact `ESC [ I` / `ESC [ O` filter.
 - Accepted renderer chunks flow through `sendInput` → IPC `terminal-input` → `handleTerminalInput` → `writePty`
-  unchanged while updating the composer. Not every report reaches that path: the renderer drops focus and recognized
-  query replies outside `LIVE_QUERY_REPLY_WINDOW_MS` after a live query.
+  unchanged while updating the composer. Not every report reaches that path: the renderer drops focus reports, and recognized
+  query replies unless a live query was sent within `LIVE_QUERY_REPLY_WINDOW_MS`.
 - Never exempt X10 `ESC [ M` plus three bytes without first wiring `terminal.onBinary`. The input subscription is
   `onData`; a typed Escape, `[M` and following characters must remain input. Do not let an imagined X10 partial
   swallow the next SGR report or leave real text falsely free. `xterm.js` sends DEFAULT/X10 through
@@ -1410,7 +1411,8 @@ non-final turn wait → result publication; failures retain their byte evidence.
 - A reached step refused by composer, readiness or the final pre-write deadline has `submitted:"no"`,
   `submit_retries:0`, its own `sent_at`/`waited_ms`, and no written-byte claim. `classifySubmitted` itself bottoms out
   at `assumed`; zero-byte refusals explicitly use `no`.
-- The loop's initial global-deadline and missing-session checks precede `stepSentAt` and add no entry for that step.
+- The loop's initial global-deadline, missing-session, `isEntryAlive` and readiness `sessionExited` checks add no
+  entry for that step.
   Do not invent per-step timestamps or waits there. Single-command refusals have no `steps[]`; their top-level
   `submitted:"no"` carries the refusal.
 
