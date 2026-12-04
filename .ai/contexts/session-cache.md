@@ -116,15 +116,15 @@ filesystem watchers refresh incrementally. See [cli-harnesses](cli-harnesses.md)
   Projects effects use the same boundary. See [session-index-writer](session-index-writer.md).
 - `SESSION_CONTENT_INDEX_VERSION` in `src/main/session-index/full-read-state.js` versions
   parser/merge/metrics/search independently of schema. Keep published `CONTENT_GOLDEN_DIGESTS` immutable;
-  covered output changes require a new version/digest, and new semantics require extending the finite corpus.
+  covered output changes require a new version/digest, and new semantics require extending the finite corpus, which cannot detect every possible semantic change.
 - `test/read-session-file-golden.test.js` hashes Claude, bridge and Codex outputs after canonicalizing
   witnesses/paths, and pins every ledger entry independently of the current lookup. It parses a disposable
   LF-normalized Claude fixture with the same basename; `.gitattributes` cannot normalize an existing CRLF
   copy. Production certificates still observe actual bytes.
 - `folder-indexed` records once per attempt: runtime/mode/reason, enumerated/read/skipped/deleted/failed
   counts, operations, actual body/auxiliary bytes, scan/write durations and `ok` after each publication
-  attempt (after the writer response/seal when reached). Bridge rereads add operations/bytes, once per
-  distinct file; cwd/sidecar/title bytes stay auxiliary. No transcript text or absolute source paths are
+  attempt (after the writer response/seal when reached). Bridge rereads count again in operations and
+  bytes but once in distinct files; cwd/sidecar/title bytes stay auxiliary. No transcript text or absolute source paths are
   logged.
 - Warm completion says "Indexed session changes" for both CLIs; full population reports totals.
 
@@ -145,7 +145,7 @@ filesystem watchers refresh incrementally. See [cli-harnesses](cli-harnesses.md)
 - `MAX_LINE_BYTES` (64 MiB) caps records before UTF-8 conversion for Claude, Codex, bridge signatures and
   refresh recounts. Oversized records are discarded through newline; an oversized unterminated continuation is
   marked skipped.
-- Current golden output uses `CONTENT_GOLDEN_DIGESTS[SESSION_CONTENT_INDEX_VERSION]` (version 3). A
+- Current golden output uses `CONTENT_GOLDEN_DIGESTS[SESSION_CONTENT_INDEX_VERSION]`. A
   content-version mismatch forces full validation, including unchanged oversized transcripts; file changes and
   forced rebuilds also revalidate.
 - Streaming regressions inject a smaller line cap. `test/read-session-file-streaming-1180.test.js` uses a
@@ -318,7 +318,7 @@ filesystem watchers refresh incrementally. See [cli-harnesses](cli-harnesses.md)
   within the population. Snapshot failures stay scoped so other folders can publish; unrelated folders are not
   rescanned.
 - Shutdown prevents new retries and terminates admitted workers through the registered scan-worker set.
-  Population has no wall-clock deadline; folder writer commands use `commandTimeoutMs`: base timeout × max(1,
+  Population has no wall-clock deadline; the writer commands `effects`, `certifyFullReads` and `deriveCachedNames` use `commandTimeoutMs` (others the plain timeout): base timeout × max(1,
   ceil(rows/32), ceil(estimated bytes/32768)), capped by `MAX_WORK_COMMAND_TIMEOUT_MS` (10 minutes). Explicit
   remote/subset scans retain `SUBSET_SCAN_TIMEOUT_MS` (10 minutes).
 - An interrupted publication can reuse durably certified matching rows in the same writer lifetime; retry
