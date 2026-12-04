@@ -1312,7 +1312,7 @@ non-final turn wait → result publication; failures retain their byte evidence.
 - UNVERIFIABLE (external harness): `harness/cmd/harness/compact.go` relies on exact `not sent`, `chain timeout` and
   `DeliveryConfirmed` meanings for retry/guard release. Preserve reserved strings; put detail in `reason`, never
   append it to `error`. `not sent` means nothing was sent (safe to retry), `chain timeout` means a chain stalled
-  after writing; a refusal that wrote nothing (a stale trigger, a step-0 refusal) reports `not sent`.
+  after writing; a stale trigger or a step-0 refusal reports `not sent`.
 - The root scan is non-recursive and ignores non-JSON names and path separators. The separate `processed/` scan
   dispatches only lowercase UUID `.action.json` orphan markers, using their input names; input-list comparisons fold
   case on Windows. Results and other processed JSON files are never trigger inputs.
