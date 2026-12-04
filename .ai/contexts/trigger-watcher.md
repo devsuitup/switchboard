@@ -235,7 +235,7 @@ The public ports coordinate renderer lifecycle, pinned PTY delivery and socket d
   names. Fresh/resume argv use --name `<name>`; forks ignore it.
 - Pass each name as one argv token through shell-profiles.js quoteArgForShell encoders and sandbox/prefix wrappers: POSIX single quotes,
   fish single quotes with doubled backslashes, nushell double quotes with backslash/double-quote escaping. Interactive cmd.exe uses
-  shellArgs(..., { pty: true }) to give node-pty one /s /c command line, avoiding its extra quoting; no /d suppresses AutoRun, and claude
+  shellArgs(..., { pty: true }) to give node-pty one /s /c command line, avoiding its extra quoting; /d is not passed, so cmd AutoRun still runs, and claude
   stays bare.
 - cmdEscapePasses predicts from launch-directory-first, then PATH/PATHEXT resolution: one escape pass for an executable/no match, two for a
   .cmd/.bat %* reparse. A trimmed nonblank launch prefix uses one pass and starts bare claude itself; whitespace-only means none.
@@ -288,7 +288,7 @@ The public ports coordinate renderer lifecycle, pinned PTY delivery and socket d
   headless target selection. `test/trigger-name-transport-pnpm-windows.test.js` covers %~dp0, opaque batch beside .ps1, and --require
   setup.cjs bootstrap retention in helper/headless plans. `test/claude-binary.test.js` pins full-line accepted/rejected forms.
 - `test/stock-npm-shim-windows.test.js` must keep BOTH stock npm trailer lines (not a shortened 2>NUL & fixture), compare JS/.NET regex
-  targets and exercise headless/helper argv with multiline text, quote and empty token. Windows temporary-PATH tests pin fallback refusal
+  targets and exercise headless/helper argv with multiline text, quote and empty token. Windows temporary-PATH tests in `test/trigger-name-transport.test.js` pin fallback refusal
   for .cmd/prefix/no CLI, allowance for .exe/.ps1, and unconditional refusal for quote/trailing-backslash loss. Keep platform and
   unavailable-pwsh skip guards.
 - An unpaired surrogate is schema-valid but executeOpen refuses session name cannot be transported immediately after cancellation/deadline
@@ -415,7 +415,7 @@ The public ports coordinate renderer lifecycle, pinned PTY delivery and socket d
   with lookup count/last reason. First snapshot may log conflict; retries pass logConflict:false. Lost reconcile logs once per streak and
   uses a read-only build. Stalled read→session action timed out; consistent unknown project and non-transient/missing-provenance failures
   refuse immediately.
-- Each waiting action consumes one MAX_INFLIGHT slot; remaining slots run independently. A waiting resume holds its session FIFO, queuing
+- Each waiting action consumes one MAX_INFLIGHT slot; remaining slots run independently, so enough waiting opens can queue other triggers. A waiting resume holds its session FIFO, queuing
   same-session stop. Backoff checks captured close authority and request identity/age at ≤50 ms inline polling intervals and between
   retries; checkProjectLookup is not consulted on a consistent first lookup. Close authority stays invalid after rollback. Main discards
   start's handle, so production never calls close to abort these waits.
