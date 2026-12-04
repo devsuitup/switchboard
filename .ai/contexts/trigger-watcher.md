@@ -1211,8 +1211,8 @@ The input tokenizer splits a control character below 32 out of a text run as its
 is fed is shorter than 64 characters (`r&&c<32&&(a.length<64||c===BS)`). In a longer read `text\r` is one text token
 (`name: ""`, `sequence: "text\r"`) that the text input inserts, carriage return included; only a lone `\r`
 (`name: "return"`) submits. An escape sequence always ends a text run, so in `ESC[200~ text ESC[201~ \r` the CR is a
-token of its own: the paste is dispatched, React work is flushed, then the `return` key submits. Commands shorter
-than 64 characters (`/compact`) never hit this.
+token of its own: the paste is dispatched, React work is flushed, then the `return` key submits. `/compact\r` alone is
+shorter than the 64-character read-buffer threshold.
 
 Transport: under node-pty ConPTY (bundled `conpty.dll` and inbox alike), two writes made while the reader's event
 loop is blocked arrive as one read, so text and `\r` can merge; the bracketed-paste markers pass through ConPTY
@@ -1221,7 +1221,7 @@ unchanged. The CLI itself was not run against this.
 **The rule.** `submitToPty` writes the text as `PASTE_START + text + PASTE_END` (`ESC[200~` / `ESC[201~`) when
 `pastesText` is true: the PTY's tracked input attach (`getInputAttachedAt`, see "Readiness of a freshly started
 CLI") is a finite number, meaning the CLI has bracketed paste on and reads the markers. The Enter stays a separate
-bare `\r` after `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS`; the recovery Enter stays a bare `\r`. Plain text as before
+bare `\r` after `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS` (`DEFAULT_SUBMIT_ENTER_DELAY_MS`, 50 ms by default); the recovery Enter stays a bare `\r`. Plain text as before
 when the attach is not tracked (`undefined`: fixtures, remote) or not attached (`null`), when the command contains
 ESC, and for a command whose first non-blank character is `/`: the CLI submits a slash command through its
 completion menu, which a paste may not open (not measured). Leading blanks do not make a command prose: the CLI
@@ -1247,7 +1247,7 @@ startup path with no lower bound on the stamp.
   (bracketed paste off) at the deadline; nothing was written"). The input reason takes precedence over `busy`, since
   it is what holds the write.
 - An untracked PTY (`undefined`) does not wait.
-- The hold applies to every exit of the wait, not only the idle-descriptor one: a descriptor absent at the first read
+- The hold applies to every exit of the wait, not only the idle-descriptor one (#1291): a descriptor absent at the first read
   does not release the legacy write while a tracked input is detached (`!inputHeld` in the unavailable branch), and
   the transcript fallback (descriptor `busy` or `shell` with a closed turn) does not count as ready either.
 
@@ -1261,14 +1261,13 @@ exclusion, a detached input after `/compact`, the deadline reason, the bound fal
 
 ### Why `composerEmptyAfterWrite` cannot be made to prove submission, even by feeding it our own writes
 
-`submitToPty` writes straight to the PTY handle, invisible to `src/main/terminals/composer-state.js`'s model, which is
-fed only by `noteUserInput` from the renderer's keystrokes (`terminal-input.js`, `bg-handoff.js`). Routing the
-module's own writes through `noteUserInput` would not make `composerEmptyAfterWrite` mean "the CLI consumed our
-Enter":
-- `noteUserInput` treats any `\r` or `\n` byte (also `\x15`, `\x03`) as an unconditional `clearAll` — the
-  `c === '\r' || c === '\n'` branch, pinned by `test/composer-state.test.js` ("Enter clears the counter"). The model
-  has no feedback channel from PTY output: it encodes what Enter normally does, not what this CLI did. Feeding it
-  `command + '\r'` would read `true` after **every** write, by construction.
+`submitToPty` writes straight to the PTY handle without feeding `src/main/terminals/composer-state.js`. The model
+receives `noteUserInput` calls from renderer input (`terminal-input.js`) and the programmatic `/bg` handoff
+(`bg-handoff.js`). Feeding trigger writes into it would not prove that the CLI consumed Enter:
+- Outside bracketed paste, `noteUserInput` treats `\r`, `\n`, `\x15` and `\x03` as `clearAll`; bytes inside an open
+  paste are inserted. See `test/composer-state.test.js` ("Enter clears the counter") and its bracketed-paste cases.
+  There is no PTY-output feedback proving submission. Feeding a complete command and its submitting Enter in normal,
+  non-paste state would report an empty composer by construction.
 - It stamps `lastInputAt`, and `waitForComposerFree` requires `pending === 0` AND `(now - lastInputAt) >= quietMs`
   (`getQuietMs`, `DEFAULT_QUIET_MS` 3000 ms). Every trigger would then block the next trigger on that session for a
   full `quietMs` — the "a non-human signal holds the quiet clock open" shape already fixed for terminal reports
@@ -1283,9 +1282,11 @@ it is not a self-submission proof. This is a written limit, not a gap awaiting a
 Open question, not measured: the politeness check (`waitForComposerFree`) is the same composer model, blind to the
 module's OWN prior writes. If an earlier step left text unsubmitted in the real composer, a later chain's step 0
 would land on top of that residue and the CLI may not parse it as the intended slash command, processing it as an
-ordinary message that can run long. For `/compact` the result now separates the cases: only a qualifying
-`compact_boundary` after our Enter gives `compaction_observed: true`, and without it the step is `step not
-confirmed` (see "Compaction evidence"), so a long `waited_ms` with `compaction_observed: true` is a real compaction.
+ordinary message that can run long. For `/compact`, a qualifying boundary yields `compaction_observed: true` and
+`confirm_source: "compact_boundary"`; reaching the evidence deadline without one yields `step not confirmed` (see
+"Compaction evidence"). This distinguishes observed compaction from missing evidence, but does not attribute the whole
+`waited_ms` to compaction: that field also includes readiness/politeness and, for non-final chain steps, busy-fall
+waiting. The boundary does not establish exclusive causality.
 For other commands no result field distinguishes genuine run time from an answer to a residue-contaminated prompt.
 No fix: making the module's own writes visible to the composer model is not clean (previous section).
 
@@ -1309,10 +1310,13 @@ requires the effect described in "Compaction evidence"; a generic busy level or 
 compaction.
 
 **It does not claim the turn it observed is the one our write started.**
-- Edge mode (descriptor with an integer `statusUpdatedAt`): `confirmed` means the descriptor status moved to
-  `busy`/`waiting`/`idle` at or after our Enter and, with a transcript, an own prompt matching the command was
-  stamped at or after it (see "Readiness and edge proof from the CLI descriptor"). Without a transcript or `prompts`
-  array, `busy`/`waiting` may confirm alone. Stronger than a level, still a transport proof.
+- Edge mode uses `cliReactionTiedToEnter`: a `busy`/`waiting`/`idle` descriptor timestamp at or after Enter plus a
+  strictly matching own prompt stamped at or after Enter (see "Readiness and edge proof from the CLI descriptor").
+  Without a transcript or `prompts` array, `busy`/`waiting` may confirm alone. There are also transcript fallback
+  paths: chains and versioned stop notes enable `transcriptReaction`, which accepts an own entry while raw status reads
+  `busy`/`shell`, without requiring a new descriptor timestamp; pending chain confirmation can accept an own entry
+  followed by a closed, quiet turn. Thus `confirmed` does not universally imply a fresh descriptor edge; see
+  "Transcript fallback while the descriptor stays busy". Stronger than a level, still a transport proof.
 - No-descriptor path: `confirmed` means the session was idle the instant before we wrote, no busy appeared between
   text and Enter, the composer read back empty, and a turn was observed within the verify window
   (`SWITCHBOARD_SUBMIT_VERIFY_MS`, `BUSY_OBSERVE_TIMEOUT_MS` 2000 ms) on the first attempt — no more.
@@ -1337,7 +1341,8 @@ polls for a new main-thread `system` / `compact_boundary` record with `compactMe
 absent from the snapshot. Old boundaries, automatic compaction and sidechain records are excluded. A quoted
 `/compact`, a summary alone or an unrelated closed turn is insufficient, and CLI descriptor statuses
 (`busy`/`idle`/`waiting`/`shell`) have no compaction-specific transition, so they cannot substitute for the boundary.
-The boundary is flushed only when compaction completes, in the same `.jsonl`.
+The boundary is flushed only when compaction completes, in the same `.jsonl`. The specific cause of the VPS
+compaction failures is not established.
 
 **The cursor** (`transcript-turn.js`, `readCompactChunk`). The pre-write snapshot also creates a cursor at EOF, tied
 to the transcript path, device and inode. Device and inode are read as BigInt from both `statSync` and `fstatSync`
@@ -1353,8 +1358,10 @@ replacement before the stat and between the stat and the opened-file check.
 - Partial records are buffered up to 256 KiB and completed on a later poll; an oversized unfinished record is
   discarded through its next newline, then scanning resumes. A pre-existing incomplete line is likewise skipped
   (`skipLine`). There is no unbounded whole-file scan and no fallback to old tail evidence.
-- Fail closed: rotation (path, dev or ino changed), observed truncation below the cursor, or a read failure
-  invalidates the cursor and yields no evidence; an unreadable pre-write snapshot cannot later confirm compaction.
+- Fail closed for each poll: `readCompactChunk` invalidates the cursor when it detects a changed path, device or
+  inode, or a size below the cursor offset. Stat, tail-read and range-read failures return no evidence for that poll
+  and need not invalidate the cursor; a later poll may succeed. An unreadable pre-write snapshot cannot later confirm
+  compaction.
   An in-place rewrite that regrows beyond the offset between polls cannot reliably be detected.
 - The reader returns only boundary metadata alongside its turn classification; conversation text is not copied into
   results. The context (`trigger-context.js` `getTranscriptTurn`) selects the current session's transcript,
