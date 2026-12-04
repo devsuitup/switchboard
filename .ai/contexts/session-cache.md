@@ -2532,374 +2532,252 @@ Continuation indexes provide bounded, race-checked discovery and conservative cl
 
 ## Exact project metadata effects (#474 A4b3)
 
-The dormant backend in `src/main/projects/project-delete-writer.js` validates
-exact host/path ownership before building effects. It archives all verified
-retained parts/subagents while preserving app names, stars and name provenance,
-or erases both `session_meta` and `session_meta_fields` for the selected IDs.
-Historical metadata requires independent persisted linking evidence and never
-creates cache rows. Retained transcripts can later reindex through the normal
-cache/effects path with their archive/name/star metadata intact.
+Delete only independently owned project data while preserving the selected metadata policy.
 
-Both choices invalidate only selected cache/metrics/session-search rows and
-continuation choices. Selected temporary search staging is cleared so an older
-unfinished publication cannot recreate those IDs; other staged IDs and memory/
-work-file FTS remain. Folder markers are removed only with exclusive ownership,
-never by a broad folder cascade. Request-journal tables are outside this engine.
-Computed effects retain the existing writer-revision guard; fencing new raw
-producers belongs to A4b4. See [project-delete.md](project-delete.md) for the
-settings refusal, separately prepared finalization and evidence boundaries.
+- The active `src/main/projects/project-delete-writer.js` backend validates exact host/path ownership before building
+  effects.
+- Retained verified parts/subagents are archived with app names, stars and name provenance intact; selected discard
+  erases both `session_meta` and `session_meta_fields`.
+- Historical metadata requires independent persisted links and never creates cache rows. Retained transcripts can
+  reindex with metadata intact once the producer fence permits it.
+- Both choices invalidate only selected cache/metrics/session-search rows, continuation choices and temporary search
+  staging; other staged IDs and memory/work-file FTS survive.
+- Remove folder markers only for exclusive ownership, never through a broad folder cascade. Request-journal tables
+  remain outside this engine.
+- Computed effects retain the writer-revision guard; raw cache/search/metadata producers also carry project-epoch
+  fences. See [project-delete.md](project-delete.md) for settings refusal, finalization and evidence boundaries.
 
 ## Accepted projection provenance (#719)
 
-Build IDs and facts belong to the worker reply envelope, rather than its
-session rows (#742). `getProjectsProjection()` returns `{ facts, removedInputs }`
-for the latest direct cache build. The worker combines both builds into
-`projection: { buildId, facts, removedInputs }`; `facts` maps opaque `scope|root`
-keys to deciding inputs, shared by defaultProjects and allProjects. Session
-rows carry no `projectionFacts`. Direct cache builds and worker builds return
-equivalent session payloads.
+Carry accepted sidebar membership evidence separately from session rows.
 
-Facts cover every observed top-level conversation, including plain foreground
-rows, so later background transitions, splits and disappearances remain visible.
-Subagent and plain-terminal rows contribute neither facts nor exclusion inputs.
-The producer collects facts after background merging, resolving representatives
-to canonical roots with a case-insensitive cache lookup. The shared
-`indexProjectionFacts` helper indexes each proof's complete member set by opaque
-scope and member ID; main and renderer use it when a representative differs from
-the root. Main's archive/hidden-project assembly derives current exclusions from
-this index without changing the accepted worker envelope. Renderer acceptance
-replaces its index with the accepted envelope, retained for roster-only events;
-obsolete replies cannot replace it. No facts are reattached to session rows.
-
-Activity trace's paired `replyBytes.both` includes the shared projection envelope;
-boolean replies keep their array contract and their byte counts cover that array.
-The diagnostics logger still validates and compacts individual transition records
-as before; transport compaction does not truncate the facts used for comparison.
-
-The worker returns cloneable build provenance and current exclusion inputs for
-archived, hidden-project and sdk-only rows. Main carries it through assembly;
-renderer diagnostics compare complete allProjects membership and default-view
-visibility. An archived row still in allProjects records visibility loss rather
-than removal. Current proof reasons distinguish identity-lost and proof-invalid.
-Logging-only build/roster revisions and task timestamps do not enter liveVersion.
-Post-ACK freshness uses the actual committed writer revision; progress advances
-only the DB baseline and never refreshes away changed live inputs.
+- `getProjectsProjection()` returns `{ facts, removedInputs }` for the latest direct cache build. The worker combines
+  both builds into `projection: { buildId, facts, removedInputs }`; `facts` maps opaque `scope|root` keys to deciding
+  inputs shared by `defaultProjects` and `allProjects`. Session rows carry no `projectionFacts` (#742); direct/worker
+  session payloads are equivalent.
+- Collect facts after background merging for every observed top-level conversation, including foreground rows, resolving
+  representatives to canonical roots by case-insensitive cache lookup. Subagents/plain terminals contribute neither
+  facts nor exclusion inputs.
+- Use `indexProjectionFacts` for each proof's complete member set by scope/member ID in main and renderer. Main derives
+  exclusions without mutating the worker envelope; accepted renderer replies replace the index, roster-only events reuse
+  it, and obsolete replies cannot replace it. Never reattach facts to rows.
+- `replyBytes.both` includes the shared projection envelope; boolean replies retain their array contract and their byte
+  counts cover that array. Diagnostic records are validated/compacted without truncating comparison facts.
+- Cloneable provenance carries current archived/hidden-project/sdk-only exclusions through main. Renderer diagnostics
+  compare complete `allProjects` membership and default visibility: an archived row still in `allProjects` loses
+  visibility, not membership; proof reasons distinguish `identity-lost` and `proof-invalid`.
+- Logging-only build/roster revisions and task timestamps stay out of `liveVersion`. Post-ACK checks use the committed
+  writer revision; progress advances only the DB baseline, never changed live inputs.
 
 ## Atomic rename retries on Windows (#900)
 
-`src/main/shared/atomic-write.js` exports synchronous
-`renameWithRetry(src, dest, { attempts, delays, sleep, rename })`. It retries
-only `EPERM`, `EACCES` and `EBUSY` on win32; other errors and platforms throw
-immediately. The default five attempts sleep 10/30/100/300 ms (440 ms total)
-using `Atomics.wait` on a `SharedArrayBuffer`. Options allow 1-5 attempts and
-nonnegative finite delays with a total below 500 ms. Injected `sleep` and
-`rename` support deterministic tests. The bound covers requested sleep time;
-filesystem calls and OS scheduling can add wall-clock time.
+Bound synchronous retry of transient Windows rename failures at publication sites.
 
-Six publication sites use it: project-remap JSONL rewrites, remote-mirror
-manifests, remote-transport full scp placement and range append,
-schedule-runner enabled-state writes (including its injected rename), and
-trigger-watcher result publication. Manifest temps are unique sibling files
-using PID and UUID, replacing the shared `.tmp` name. All final-failure
-handling remains with the caller: remap removes its temp and throws; manifest
-removes its unique temp and throws; both transport paths remove `.part`, warn and
-report failure; schedule returns `{ ok: false }` and removes its temp;
-trigger logs, leaves its temp, deletes the trigger and still loses the result.
-The one-shot legacy DB relocation in session-index-store is excluded.
-
-The Windows integration test uses its own spawned PowerShell child holding
-the destination through `FileShare.None`. The first rename starts the child's
-50 ms release delay; retries must replace the file after a real sharing
-failure. Cleanup releases the child, terminates only that child by PID if
-necessary, and uses disposable files. Linux/macOS skip the Windows test;
-platform/error-policy tests cover their immediate-rethrow behaviour with VM
-platform injection. This validates a lock scenario, not its frequency in use.
+- `src/main/shared/atomic-write.js` exports synchronous
+  `renameWithRetry(src, dest, { attempts, delays, sleep, rename })`: retry only `EPERM`, `EACCES`, `EBUSY` on win32;
+  other errors/platforms throw immediately.
+- Default `attempts = 5` and `DEFAULT_DELAYS = [10, 30, 100, 300]` total 440 ms via `Atomics.wait`/`SharedArrayBuffer`.
+  Accept 1–5 attempts and finite nonnegative delays totalling less than 500 ms; injected `sleep`/`rename` support
+  deterministic tests. This bounds requested sleep, not filesystem/scheduling time.
+- Callers include project-remap JSONLs, remote-mirror manifests, remote-transport scp/range/tail placement,
+  schedule-runner enabled-state writes (including injected rename), schedule history/import commands, trigger action
+  markers and request result/conflict publication.
+- Manifest temps are unique PID/UUID siblings. Final failures stay caller-owned: remap/manifest remove temps and throw;
+  scp/range remove `.part`, warn and report failure; schedule enabled-state writes remove temps and return
+  `{ ok: false }`.
+- Trigger result rename failure leaves its temp and retains the input, logging publication failure. Result bytes are
+  journaled before publication; cleanup follows successful publication, so recovery can republish without replaying the
+  action.
+- The one-shot legacy DB relocation in `session-index-store.js` does not use this helper.
+- `test/atomic-write-windows.test.js` holds a disposable destination in its own PowerShell child with `FileShare.None`;
+  the first failed rename requests release after a 5 ms child delay, and retries must replace the file.
+- Cleanup releases/terminates only that child by PID. Linux/macOS skip the lock test; `test/atomic-write.test.js` uses
+  VM platform injection for immediate-rethrow policy. The lock test proves a scenario, not its frequency.
 
 ## Project deletion writer boundary (A4b4)
 
+Fence producer effects and publish exact invalidations only after committed deletion.
+
+- `completeProjectDeletion` invalidates only manifest-owned cache/metrics/session-search/staging/continuation choices.
+  Retained metadata is archived with names/pins; discard erases metadata/provenance. This writer operation leaves
+  physical files and memory/work-file search intact.
+- Hide/offer/archive/registration/restore changes occur only with the last sealed committed receipt; interleaved writes
+  seal a visible partial prefix.
+- Worker-received project-epoch bindings follow raw cache/search/metadata messages through every chunk and staged-search
+  finalization. Fresh reindexing is allowed after sealed partial or explicit re-add after commit; computed effects
+  retain `WRITER_STALE` precedence.
+- ACK or positively reconciled committed status gives exact invalidations to the facade observer, wired to background
+  transcript invalidation in main. Renderer committed deletion clears affected Touched view data and pending saves use
+  the boundary below. See [project-delete.md](project-delete.md) for ownership, recovery and budgets.
+
 ### Project-list reads after deletion (#1103C)
 
-The deletion reservation is temporary; the durable producer fence remains blocked
-after commit until an explicit re-add. The query worker reads those fences in the
-same transaction as rows and settings. Its cache context supplies a canonical,
-host-scoped write predicate: reconciliation skips fenced folders before preparing
-or refreshing them, and the empty-folder fallback does not emit their folder
-metadata. Known, verified folder metadata avoids another transcript read; otherwise
-the normal bounded cwd derivation resolves ownership. While blocked fences exist,
-unresolved folders also skip reconciliation: the writer cannot admit their unowned
-effects. Unrelated resolved folders before and after a deletion still reconcile.
-An accepted completed reconciliation advances main's projectsReconciledAt, so the
-next request respects the ordinary five-second interval. Explicit re-add enables
-fresh producers again.
+Keep cached lists readable across deletion while refusing stale producer effects.
 
-On PROJECT_EPOCH_STALE or DELETION_OWNERSHIP from effect publication, the client
-discards that build and requests a fresh read-only snapshot. Progress failures
-mark the build stale until its final reply; further speculative chunks are not
-applied. The fallback skips reconciliation and records no effects, including
-folder markers created during view construction. It preserves the retry budget,
-caller deadline and reconciliation hard deadline. This fallback handles deletion
-concurrent with a build; an already committed snapshot needs only one build.
-Reconcile-bearing pending requests stay queued for their own writable dispatch
-instead of inheriting readOnly. Effect-free replies use the ordinary read rule:
-database-only drift is acceptable before and after apply, but live-input changes
-still require a retry.
-An independent later request starts normally and can bind a reopened epoch.
-No old effect is rebound or replayed, and the writer's per-unit fence is unchanged.
-Unrelated cached projects stay readable; this fallback does not promise to finish
-their interrupted reconciliation. Filesystem watchers and later normal requests
-retain their own indexing paths.
-
-The query worker also excludes deletion-marked hidden identities canonically,
-within their host scope and only while the snapshot's durable fence is blocked.
-An explicit re-add clears that fence even if a differently spelled hide marker
-remains; an obsolete marker must not hide the reopened epoch. Deletion stores a
-canonical path while transcript paths
-may retain Windows case, separators or an 8.3 spelling. Legacy non-deletion hide
-semantics are unchanged. This filter uses the same settings snapshot as the rows.
-
-test/get-projects-after-delete.test.js composes the shipped get-projects handler,
-query worker/cache, client, deletion main/service, writer worker and real SQLite
-fixture through plain Node and unwrapped filename-bearing VMs. It covers repeated
-boolean/paired reads with one build each, reconciliation on both sides of a deleted
-folder, the shipped acceptance timestamp callback, a fresh client, both effect
-publication stages, an interleaved deletion and explicit reopen using the original
-transcript path. Long and short TMP
-spellings are exercised on Windows; no Electron or live UI behavior is claimed.
-
-The internal completeProjectDeletion backend invalidates only manifest-owned
-session rows, metrics, session search/staging and continuation choices. Retained
-conversation metadata is archived with names/pins preserved; selected discard
-erases both metadata and provenance. Memory/work-file search and physical files
-remain. Final hide/offer/archive/registration/restore changes occur only with the
-last sealed committed receipt. Interleaved writes seal a visible partial prefix.
-Raw cache/search/metadata producer messages now carry worker-received project
-epoch bindings through every chunk and the final staged-search publication.
-Fresh reindexing is allowed after sealed partial, or after explicit re-add for a
-committed deletion. Existing computed effects retain WRITER_STALE precedence.
-ACK or positively reconciled committed status supplies exact invalidations to
-the facade observer; main touched state and renderer pending saves remain A4c/d.
-See [project-delete.md](project-delete.md) for ownership, recovery and budget limits.
+- The reservation is temporary; the durable producer fence stays blocked after commit until explicit re-add. The query
+  worker snapshots fences, rows and settings in one transaction.
+- The canonical host-scoped write predicate skips fenced Claude project folders before preparation/refresh and
+  suppresses their empty-folder metadata writes. Reuse verified folder metadata or bounded cwd derivation; while blocked
+  fences exist, unresolved Claude folders also skip reconciliation. Unrelated resolved folders still reconcile.
+- Accepted completed reconciliation advances `projectsReconciledAt`; ordinary admission uses main's inline 5000 ms
+  interval, duplicated by `RECONCILE_THROTTLE_MS = 5000` in `session-cache.js`. Keep them aligned and revisable.
+  Explicit re-add admits fresh producers.
+- `PROJECT_EPOCH_STALE`/`DELETION_OWNERSHIP` discards the build for a fresh read-only snapshot. Progress failure latches
+  staleness until final reply and stops speculative chunks. Fallback performs no reconciliation/effects, including
+  folder markers, preserving retry and caller/reconcile deadlines; already committed snapshots need one build.
+- Pending reconcile requests keep their own writable dispatch instead of inheriting `readOnly`. Effect-free replies
+  tolerate DB-only drift before/after apply; live-input changes still require retry.
+- Later independent requests can bind reopened epochs. Never rebind/replay old effects or weaken per-unit fences; cached
+  unrelated projects stay readable, but fallback does not finish interrupted reconciliation. Watchers/later requests
+  keep their indexing paths.
+- Deletion-hidden identities are canonical and host-scoped, filtered only while the same snapshot's durable fence is
+  blocked. Re-add clears that fence despite stale hide spelling; preserve Windows case/separator/8.3 equivalence and
+  legacy non-deletion hide semantics.
+- `test/get-projects-after-delete.test.js` composes shipped handler, query/cache/client, deletion main/service and
+  writer with real SQLite and unwrapped filename-bearing VMs: boolean/paired one-build reads, reconcile on both sides,
+  acceptance timestamp, fresh client, both publication stages, interleaved deletion and original-path reopen. Exercise
+  long/short Windows TMP; no Electron/live UI proof.
 
 ## Project deletion renderer boundary (#474 A4d)
 
-The sidebar and Settings share a full-preview token controller. Committed ACKs
-remove exact tabs and pending/dormant restore entries; a renderer tombstone
-filters saved sets and late restore continuations by session ID and path using
-the deletion target's host for path normalization, as writer finalization does.
-Saved restore entries have no host field, including for remote projects. The
-tombstones are grouped by deleted project identity and cleared when that project
-reappears in an accepted `cachedAllProjects` refresh.
-Whole-global working-set, sidebar-width and Settings writes share a serial
-chain, with a deletion generation checked after reads so stale snapshots cannot
-resurrect hidden state. Busy controls are independent of the write block: writes
-are held only during execute/state requests through application of the reply.
-Unknown/partial outcomes and refresh failures release writes while retaining
-their operation controls. Deletion drains prior submissions before planning and
-again before execution. Dropped settings patches merge their latest values;
-working-set retries read the latest tabs and restore slots. Release flushes each
-once through the serial chain. A final flush retains its final flag and logs why
-it was deferred, including when no reply arrives before exit.
-Unknown outcomes reconcile without replay; historical committed receipts refresh
-without closing re-added sessions. Execute/state rely on the backend's bounded
-reply, preserving its operation ID instead of racing it with a renderer timer.
-A state response without a state or NOT_READY releases busy controls and offers
-an explicit check. See [project-delete.md](project-delete.md).
+Share deletion preview/commit handling between sidebar and Settings without resurrecting saved state.
 
-Settings fixtures that evaluate `settings-panel.js` load `saveGlobalSettings`
-and `_persistChain` from `app.js`, and the deletion busy painter, its key helpers
-and state from `sidebar.js`; they provide `cachedAllProjects`. Startup extraction
-fixtures also provide the preload `onProjectDeleteRecovery` registration port.
-These are shipped-source dependencies, not duplicate test implementations.
-The shared global save merges unrelated current keys but removes legacy `chrome`
-when the patch supplies `browserMode`, so merging cannot undo the Settings
-panel's migration. Patches unrelated to Browser leave that migration untouched.
+- Sidebar and Settings share a full-preview token controller. Committed ACKs remove exact tabs and pending/dormant
+  restore entries; tombstones filter saves/late restores by session ID and path using the deletion target's host,
+  matching writer finalization.
+- Saved restore entries have no host field, including remote entries. Tombstones are grouped by deleted project identity
+  and clear only when it reappears in a newer accepted `cachedAllProjects` refresh.
+- Working-set, sidebar-width and Settings saves share `_persistChain` and writer-side `mergeGlobal` of current keys.
+  `saveGlobalSettings` checks `projectDeletionWriteEpoch` before submission; working-set construction checks the write
+  block and filters tombstones. These are patch writes, not renderer read-modify-write snapshots.
+- Busy controls are separate from writes: hold writes during execute/state requests through reply application, releasing
+  on unknown/partial outcomes or refresh failure while retaining operation controls. Drain earlier submissions before
+  planning and again before execution.
+- Deferred settings merge latest patch values; working-set retry reads latest tabs/restore slots. Release submits each
+  once through the serial chain. Final flush retains `final` and logs its deferral, including an unanswered request at
+  exit.
+- Unknown outcomes reconcile without replay. Historical committed receipts refresh without closing re-added sessions.
+- Execute/state ports use backend-bounded replies; `EXECUTION_PENDING` additionally triggers renderer-bounded read-only
+  state follow-up, retaining the operation ID on failed/incomplete reads. In `public/setting-defaults.js`,
+  `PROJECT_DELETE_FOLLOWUP_TIMEOUT_MS` is 325000 = 3 × `PROJECT_DELETE_PREVIEW_TIMEOUT_MS` (20000) + 2 × 10000 + 60000 +
+  60000 + 70000 + 10000 + 3 × 10000 + 15000. Selected worktrees add `PROJECT_DELETE_WORKTREE_INSPECTION_TIMEOUT_MS`
+  (15000) + count × (2 × 15000 + `DIRECTORY_SCAN_MS` (5000) + `PROJECT_DELETE_WORKTREE_REMOVE_TIMEOUT_MS` (120000));
+  none add zero. Preview uses `PROJECT_DELETE_DIALOG_TIMEOUT_MS = PROJECT_DELETE_PREVIEW_TIMEOUT_MS + 1000` (21000).
+- A stateless ordinary reply clears that operation/busy state; `NOT_READY` retains announced operation recovery and
+  globally marks deletion unavailable. In automatic follow-up, missing state/`NOT_READY` retains the accepted operation
+  and offers Check deletion state. See [project-delete.md](project-delete.md).
+- Settings fixtures must load shipped `saveGlobalSettings`/`_persistChain` from `app.js`, the deletion busy painter/key
+  helpers/state from `sidebar.js`, and provide `cachedAllProjects`. Startup extraction fixtures provide preload
+  `onProjectDeleteRecovery`; never duplicate these implementations.
+- Global saves preserve unrelated current keys. Settings explicitly calls
+  `saveGlobalSettings(settings, { remove: ['chrome'] })`; generic `browserMode` patches do not infer deletion of
+  `chrome`. Preserve explicit removals through deferral/replay.
 
 ## Repository grouping for harness worktrees (#1137)
 
-`derive-project-path.js` uses one layout list for `.worktrees`,
-`.claude-worktrees`, `.claude/worktrees` and `.work-files/worktrees`.
-It supplies the cwd collapse pattern, the moved-transcript scan gate and the
-encoded-folder suffixes accepted for stored repository metadata. Collapse
-accepts both separators and one optional trailing separator, requires exactly
-one worktree name after the layout, and examines every matching ancestor,
-retaining the outermost existing one even when an intermediate worktree is gone.
-The worktree itself need not exist. Layout matching is case-insensitive only
-on win32, including the moved-transcript gate and metadata suffix check.
-This remains a path-layout heuristic, not a Git-registration check.
+Group local harness worktrees under their repository while retaining source ownership and launch cwd.
 
-Local folder reconciliation refreshes metadata whose project path still
-collapses to a parent, even if the index mtime has not changed. `refreshFolder`
-then re-derives that metadata from verified transcripts. When the project path
-changes, a targeted refresh expands to the whole folder so unchanged sessions
-move together. Once migrated, matching parent metadata is reused normally.
-Remote folder metadata retains its existing reuse policy.
-
-Only the grouping identity changes. Transcripts and their recorded cwd are
-untouched; `resolveSessionRealCwd` returns the verified worktree cwd for resume,
-fork and Changes, and Touched retains its transcript-based cwd resolution.
-The dedicated delete dialog and renderer worktree labels/icons are separate
-follow-ups. Codex keeps its raw cwd in the cached row; the renderer receives
-the collapsed identity as `projectPath` and the cached path as `cwd`.
-Resume defaults therefore use the repository's sandbox and approval settings.
-The projects builder uses a separate collapsed grouping path. Main uses the
-source row's raw cwd on Codex resume/fork and the verified transcript cwd on
-Claude resume/fork, refusing a deleted cwd instead of launching in the group.
-The refusal calls it a worktree only when the missing cwd has a supported
-worktree layout and differs from the requested project; otherwise it names
-the project directory.
-
-Archive, hide and delete entries retain their original keys. An entry for W
-affects only sessions sourced in W, never the repository R's own sessions or R
-as a whole (D1/D3). The pre-upgrade membership also restricts the runtime (D4):
-entries for `.worktrees`, `.claude-worktrees` and `.claude/worktrees` apply only
-to Codex within R's group; Claude already belonged to R when R existed.
-When R is missing, path resolution leaves Claude grouped at W itself, so an
-exact W hide/delete entry still hides that group, even with session evidence.
-Entries for `.work-files/worktrees`
-apply to both runtimes. Codex uses its raw cwd; Claude uses the source transcript
-folder, carried as `sourceFolder` in the projects payload, or recorded cwd when
-available. Claude's cached `projectPath`/projected `cwd` can already be R and
-does not establish a worktree source. Folder matching accepts the exact encoded
-W and nested supported worktree layouts; it does not accept a sibling whose
-name merely starts with W. Encoding is lossy; arbitrary descendant paths need
-recorded cwd evidence instead of a guessed decode.
-
-Compatibility is computed at match time without writing a migration marker,
-moving keys, or expanding the stored known-ID set (D2). R's archive counts a
-regrouped session as known when its last activity (`modified`, falling back to
-`created`) is at or before `archivedAt`; an undated regrouped session is known
-on every listing. A genuinely newer unknown session still retires the archive.
-Archiving R covers its worktrees, and a new session in a worktree reopens R (D5).
-W archives filter only W sessions inside R. Hidden entries and delete tombstones
-apply even with Show archived; host scopes and remote identity stay intact.
-The common hidden matcher also supplies the exact main/renderer checks, without
-normalizing a stored W entry into R. Legacy separate worktree groups retain
-their existing hidden-repository marker behavior.
-
-The writer retires the original R or W entry and leases both relevant identities.
-Unarchiving either exact entry works. Schedule offers keep their original keys
-and are collected onto the visible repository; re-enable/dismiss operate on each
-original offer under its own lease and schedule root. Skipped retirement filters
-only the corresponding source sessions. `test/archive-worktree-compat.test.js`
-exercises these operations through the writer and production worker fixture.
-Schedule unarchive normalizes registry candidates and the target once with the
-schedule path normalizer, then passes identity normalization to the hidden-parent
-check. The matcher must not case-fold those paths again using the host platform;
-injected Linux/macOS comparisons remain case-sensitive on a Windows test host.
-Restore and working-set persistence prefer indexed project identity to a saved
-pre-upgrade W path. An unindexed continuation keeps the saved path rather than
-inheriting the previous row's identity. Failed background restores retain their
-saved slot and position; persistence also works when the session map is absent.
-Hidden matching reads only runtime, source folder and raw Codex cwd, and does
-not construct session evidence when the hidden list is empty. Descriptor-only
-background sessions supply their raw cwd. Main projection diagnostics classify
-rows removed through W as `hidden-project`. Remote root archives retain the raw
-`host::` key for matching and retirement.
-A null folder metadata path does not widen targeted refresh;
-the existing truthy-path guard is covered by the grouping regression.
-
-`test/harness-worktree-grouping.test.js` exercises the production modules with
-disposable transcripts and the SQLite conversation-store fixture. It seeds
-old exact worktree metadata with current mtimes, checks full/targeted refresh
-and reconciliation through the sidebar payload, and checks byte-for-byte
-transcript preservation. A filename-bearing VM executes only the shipped
-launch cwd-selection block for resume/fork. `open-terminal-attach.test.js`
-also executes the shipped IPC handler with a stub PTY boundary, checking cwd,
-missing-worktree refusals and Codex pending-launch ownership. Neither loads
-Electron nor launches a PTY. Mixed Claude/Codex fixtures cover existing and
-deleted worktrees; nested migration checks zero transcript opens on the next
-refresh and reconcile.
+- One `WORKTREE_DIRS` list supplies collapse, moved-transcript gating and stored-metadata suffixes: `.worktrees`,
+  `.claude-worktrees`, `.claude/worktrees`, `.work-files/worktrees`.
+- Collapse accepts both separators and one optional trailing separator, exactly one worktree name per layout, and
+  retains the outermost existing ancestor even across missing intermediates. The worktree need not exist.
+  Layout/gate/suffix matching is case-insensitive only on win32; this is a layout heuristic, not Git registration.
+- Local reconciliation refreshes paths still collapsing to parents despite unchanged index mtime; `refreshFolder`
+  re-derives from verified transcripts. A changed truthy prior project path widens targeted refresh to the whole folder;
+  migrated metadata is reused. Remote reuse policy is unchanged.
+- Grouping does not rewrite transcripts/recorded cwd. `resolveSessionRealCwd` supplies verified worktree cwd for Claude
+  resume/fork and Changes; Touched keeps transcript-based cwd resolution.
+- Project Delete already offers individually selected linked worktrees. Renderer worktree labels/icons retain the
+  separate `.claude/worktrees` nesting rule; grouping does not generalize that UI rule.
+- Codex caches raw cwd; `groupingPaths` separately collapses local grouping identity. Renderer `projectPath` is the
+  group and `cwd` is raw cached cwd, so resume defaults use repository sandbox/approval settings. Main uses raw Codex or
+  verified Claude cwd for resume/fork.
+- Refuse a deleted launch cwd rather than launch in its group. Call it a worktree only for a supported worktree layout
+  differing from the requested project; otherwise name the project directory.
+- Archive/hide/delete keep original keys. W entries affect only W-sourced sessions, never R's own sessions or R as a
+  whole (D1/D3). Legacy `.worktrees`, `.claude-worktrees`, `.claude/worktrees` entries apply only to Codex inside R;
+  Claude already grouped in existing R (D4).
+- If R is missing, Claude remains grouped at W and exact W hide/delete still matches, even with session evidence.
+  `.work-files/worktrees` entries apply to both runtimes. Codex evidence is raw cwd; Claude uses `sourceFolder` or
+  recorded cwd, never its already-collapsed cached `projectPath`/projected `cwd`.
+- Folder evidence accepts exact encoded W or nested supported layouts, never a sibling merely starting with W. Encoding
+  is lossy: arbitrary descendants require recorded cwd, never a guessed decode.
+- Compatibility is evaluated at match time without migration markers, moved keys or expanded known-ID sets (D2). R
+  considers regrouped sessions known when `modified` (fallback `created`) ≤ `archivedAt`, or undated on every listing.
+  Newer unknown sessions retire the archive; archiving R covers worktrees and new worktree sessions reopen R (D5).
+- W archives filter only W sessions in R. Hides/delete tombstones apply with Show archived, preserving hosts/remote
+  identity. Main/renderer share exact matching without normalizing stored W to R; separate legacy worktree groups keep
+  hidden-repository markers.
+- Writer retirement keeps original R/W keys and leases both identities; either exact entry can unarchive. Offers retain
+  original keys, collect on visible R, and re-enable/dismiss under each original lease/root. Skipped retirement filters
+  only its source sessions. `test/archive-worktree-compat.test.js` exercises writer/production-worker operations.
+- Schedule unarchive normalizes registry candidates/target once, then passes identity normalization to the hidden-parent
+  check. Never case-fold them again using the host platform: injected Linux/macOS comparisons remain case-sensitive on
+  Windows.
+- Restore/persistence prefer indexed project identity over saved W. Unindexed continuations retain the saved path, not
+  the previous row's identity. Failed background restores retain saved slot/position; persistence works without a
+  session map.
+- Hidden evidence reads only runtime/source folder/raw Codex cwd, constructing none for an empty hidden list;
+  descriptor-only background rows supply raw cwd. Main diagnostics classify W removals as `hidden-project`; remote root
+  archives retain raw `host::` matching/retirement keys.
+- A null folder metadata path must not widen targeted refresh: retain the truthy-path guard.
+- `test/harness-worktree-grouping.test.js` uses disposable transcripts/SQLite conversation-store, old exact metadata
+  with current mtimes, full/targeted refresh and reconciliation through sidebar payload, and byte-identical transcripts.
+  Mixed Claude/Codex existing/deleted worktrees and nested migration verify zero later transcript opens.
+  Filename-bearing VMs load shipped resume/fork cwd selection; `test/open-terminal-attach.test.js` loads the IPC handler
+  with stub PTY for cwd/refusal/pending-launch ownership, without Electron or PTY launch.
 
 ## Harness folders (#821)
 
-Scan tests isolate Codex history with `test/fixtures/isolated-codex-home.cjs`
-(#1150). Call it with the `node:test` module for file scope, or a test context
-for fixture scope, before starting a scan. It creates an empty temporary
-`CODEX_HOME`, restores the exact prior environment value (including absence),
-and removes its directory in the registered teardown. Codex-specific fixtures
-can populate the returned `home`; synchronous callback fixtures can call the
-returned `restore` in `finally` instead of registering a test hook. Repeated
-calls per context are supported. A module-level stack defers released outer homes until
-inner homes have been released, so FIFO hooks on one context and nested
-file/test hooks both restore in LIFO order; repeated restore calls are inert.
-The `warm-start-1144` and `continuation-718` fixtures install it for callers.
-The synchronous `warm-start-1152.scan()` also installs isolation with a finally
-teardown, reusing a currently active disposable fixture home so prepared rollouts
-remain visible. The guard checks every scan-bearing function in script fixtures,
-including assignment arrows and object methods, and rejects scan tokens outside
-functions unless the file installs isolation at top level.
-The existing `isolated-home` fixture is schedule-specific and inspects Claude
-projects in the original home, so scan tests do not reuse it.
+Route prefixed CLI folders through their adapter and isolate scan fixtures from developer history.
 
-`test/isolated-codex-home.test.js` guards direct scan entry points, synchronous
-and asynchronous reconciliation, and projects-query/worker callers. Its AST
-check requires file-scope isolation or isolation reached from every scan test
-callback, including calls to local setup functions and shared fixture functions.
-Importing a helper or only constants from a shared fixture does not count.
-This is a bounded call-graph check, not control-flow or alias analysis. Explicit
-exemptions carry reasons for mocks, source checks, pure transformations, and
-child adapters whose guarded parents provide the inherited environment.
-Real node:test hooks cover repeated calls and nested file/test lifetimes in
-`isolated-codex-home.test.js` and `isolated-codex-home-hooks.test.js`.
-When adding a scan caller, use the helper or a shared fixture that installs it;
-do not add a guard exemption for a real scan. The regression witness uses a
-disposable HOME/USERPROFILE with synthetic `.codex/sessions` rollouts and an
-unset CODEX_HOME, never the developer's history. No production default changes.
-
-A folder key with a harness prefix (`codex/2026/08/26`) belongs to a CLI whose
-store is not `~/.claude/projects`; `harnessForFolder` (`src/main/harnesses/index.js`)
-picks the adapter. `refreshFolder` dispatches such a key to
-`refreshHarnessFolder(harness, folder)` before any continuation preparation:
-it resolves the directory with `harness.folderPath` (null for a malformed key,
-treated as vanished → `dropFolderRows(folder, { search: true })`), lists
-transcripts with `harness.listTranscripts`, and re-reads a transcript only when
-its mtime, size or external title (`harness.readSessionTitles()`) differs from
-the cached row. Rows of vanished transcripts are deleted unless
-`keepIfRunning` retains them ("A running session keeps its row" applies as
-is); `setFolderMeta(folder, null, stamp)` records a null project, because the
-folder spans projects. The stamp is `harnessFolderIndexMtimeMs` (directory
-mtime, newest transcript mtime, and the harness's `titleIndexMtimeMs()` when
-it has one), from `getTranscriptsIndexMtimeMs(folderPath, files, extraMtimeMs)`
-in `folder-index-state.js`: it takes the transcripts the caller already listed
-instead of enumerating them again, folds in the extra stamp of an index kept
-outside the transcripts (Codex's `session_index.jsonl`), and returns 0 when
-the folder is gone.
-
-`reconciliationFolders` appends `harnessReconciliationFolders(metaMap)`: every
-listed folder of every enabled prefixed harness, refreshed when its stamp
-beats `cache_meta.indexMtimeMs`, plus every `cache_meta` key under the prefix
-that is no longer listed, refreshed so its rows drop. Enabled, not available:
-a harness whose whole sessions root vanished lists no folders, so every cached
-folder under its prefix is refreshed and `refreshHarnessFolder` drops its rows
-and search entries. The projects query worker runs this too, through the same
-`session-cache.js`.
-
-The cold scan (`workers/scan-projects.js`) walks the harness folders after the
-Claude folders (not for a `folders`-restricted retry nor a remote mirror) and
-posts the same `{type:'folder', result}` message, built by `readHarnessFolder`;
-`writeScannedFolder` needs no change. A first scan of 707 MB / 234 rollouts
-took 11.8 s in the worker on this machine; the per-folder stamp then costs
-24 ms for 13 folders. Watching is `startHarnessWatchers()` in `main.js`: one
-recursive `fs.watch` per prefixed harness root, events mapped to a key by
-`harness.watchFolderKey(parts)`, debounced 500 ms, flushed through
-`writer.refreshFolder(key)`. The writer's `prepareContinuationRefresh` finds no
-linked continuation on these rows and is inert.
-
-Kept as #821 required: the Claude cwd trust (#385) is not applied — a date
-folder cannot encode a cwd — and the transcript's own cwd remains the cached
-session's `projectPath`, for launch and ownership matching.
-`buildProjectsFromCache` computes a separate `groupingPaths` map for local
-non-project-folder harnesses, collapsing that cwd with `resolveWorktreePath`.
-Project keys, folders, missing/hidden state and projection scopes use this
-grouping path; the renderer session uses it as `projectPath` and exposes the
-raw cached cwd separately as `cwd`. Existing Codex rows therefore
-group immediately without a schema migration or transcript reindex. Remote
-paths are not collapsed against the local filesystem. The
-continuation rollup only sees rows whose harness has
-`capabilities.continuations`; subagent rollups key on `parentSessionId`, which
-these rows never have; project remap rewrites files under a Claude folder and
-never touches a rollout, so a remapped project keeps its Codex rows under the
-old cwd; delete refuses the row (see `cli-harnesses.md`). `cacheUpsert` now
-writes `runtime` (`COALESCE(?, 'claude')` on insert, the stored value kept when
-an upsert omits it) and `sessionFile` (kept when omitted); the statement is
-prepared on first use so a readonly open of a pre-#820 schema still works.
+- Scan tests must call `test/fixtures/isolated-codex-home.cjs` (#1150) before scanning, with `node:test` for file scope
+  or the test context for fixture scope. It creates empty temporary `CODEX_HOME`, restores the exact prior value/absence
+  and removes the directory at teardown.
+- Populate returned `home` for Codex cases; synchronous callbacks may use returned `restore` in `finally`. Repeated
+  calls per context work: a module stack defers released outer homes until inner release, preserving LIFO across
+  FIFO/nested hooks; repeat restore is inert.
+- `warm-start-1144` and `continuation-718` fixtures install isolation for callers. Synchronous `warm-start-1152.scan()`
+  installs it with `finally` teardown, reusing an active disposable fixture home so prepared rollouts remain visible.
+- The guard checks every scan-bearing script-fixture function, including assignment arrows/object methods, and rejects
+  scan tokens outside functions unless isolation is installed at top level.
+- Never reuse schedule-specific `isolated-home` for scans: it inspects Claude projects in the original home.
+- `test/isolated-codex-home.test.js` guards direct scans, sync/async reconciliation and projects-query/worker callers.
+  Its bounded AST call graph requires file isolation or isolation reached from each scan callback, including
+  local/shared fixtures; unused imports/constants do not count. It is not control-flow/alias analysis;
+  mock/source/pure/guarded-child exemptions require reasons.
+- Real hooks in `test/isolated-codex-home.test.js` and `test/isolated-codex-home-hooks.test.js` cover repeated/nested
+  lifetimes. New real scan callers must use isolation, never an exemption. Regression witnesses use disposable
+  HOME/USERPROFILE and synthetic `.codex/sessions` with CODEX_HOME unset, never developer history; production defaults
+  stay unchanged.
+- A prefixed key such as `codex/2026/08/26` belongs to an adapter outside the Claude projects store. `harnessForFolder`
+  selects it; raw `refreshFolder` dispatches to `refreshHarnessFolder(harness, folder)` before Claude continuation
+  handling. Null malformed `harness.folderPath` is vanished and uses `dropFolderRows(folder, { search: true })`.
+- Refresh lists `harness.listTranscripts` and compares mtime, size and external title from
+  `harness.readSessionTitles()`. Unchanged failure/exclusion witnesses skip reads; naming the file in `opts.files` or
+  changed full-read/title evidence retries a witness. Without one, missing rows or changed mtime/size/title cause a full
+  read; null parses retain any existing row until startup validation.
+- Vanished transcripts lose rows/search unless `keepIfRunning` retains them. `setFolderMeta(folder, null, stamp)`
+  records no project because a harness folder spans projects.
+- `harnessFolderIndexMtimeMs` calls `getTranscriptsIndexMtimeMs(folderPath, files, extraMtimeMs)`: maximum of directory
+  mtime, newest already-listed transcript mtime and optional `titleIndexMtimeMs()` (Codex `session_index.jsonl`),
+  without re-enumeration; missing folder returns 0.
+- `reconciliationFolders` appends `harnessReconciliationFolders(metaMap)` for every enabled prefixed harness: refresh
+  absent metadata, newer stamps than `cache_meta.indexMtimeMs`, and cached keys no longer listed. Enabled, not merely
+  available: a vanished sessions root drops cached rows/search through refresh, also in the Projects worker.
+- `workers/scan-projects.js` processes harness folders after Claude and emits `{type: 'folder', result}` for
+  `writeScannedFolder`. Non-startup scans use `readHarnessFolder` and omit harnesses for explicit `folders` or remote
+  mirrors; startup uses `readStartupCodexFolder`, including scoped retries despite explicit `folders`.
+- `startHarnessWatchers()` owns one recursive `fs.watch` per enabled existing prefixed root, maps events via
+  `harness.watchFolderKey(parts)`, uses inline 500 ms debounce and flushes through `writer.refreshFolder(key)`.
+  `prepareContinuationRefresh` is inert for these rows; cold-scan deferral remains as described above.
+- For #821, Claude cwd trust (#385) does not apply to date folders; transcript cwd remains cached `projectPath` for
+  launch/ownership.
+- Local non-project-folder harnesses collapse only `groupingPaths` via `resolveWorktreePath`: project
+  keys/folders/missing/hidden/projection scopes and renderer `projectPath` use it; renderer `cwd` stays raw. Existing
+  Codex rows group without schema migration/reindex. Never collapse remote paths against local filesystems.
+- Continuation rollup requires `capabilities.continuations`; subagent grouping requires `parentSessionId`, absent from
+  these rows. Claude project remap never rewrites rollouts, leaving Codex under old cwd. Individual Delete refuses Codex
+  rows; see [cli-harnesses.md](cli-harnesses.md).
+- Lazy `cacheUpsert` inserts `runtime` with `COALESCE(?, 'claude')`, preserves stored runtime/sessionFile when omitted,
+  and prepares on first use so readonly pre-#820 schemas can open.
