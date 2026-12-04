@@ -45,7 +45,7 @@ function setup(behavior) {
     },
     exitOnce: () => calls.push('exit'),
     stopScheduler: () => calls.push('scheduler'), mainLoopMonitor: { stop: () => calls.push('monitor') },
-    mainHangWatchdog: { stop: () => calls.push('hang-watchdog') },
+    mainHangWatchdog: { stop: () => calls.push('hang-watchdog') }, stopHarnessWatchers() {},
     shutdownAllMcp: () => calls.push('mcp'), localTranscriptTracker: { dispose() {} },
     unsubscribeTaskJobs() {}, taskRecords: { dispose() {} },
     projectsWatcher: { close: () => calls.push('watcher') }, cliSessionState: { stop() {} },
