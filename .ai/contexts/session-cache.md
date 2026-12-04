@@ -489,7 +489,8 @@ receipt/revision transaction and NORMAL durability boundary.
 
 ## Search
 
-- Worker and synchronous fallback call `createSessionSearch(db)` from `fts-match.js` on their own connections.
+- Worker (`workers/search-query.js`) and synchronous main-thread fallback (`searchByType` in
+  `session-index-store.js`) call `createSessionSearch(db)` from `fts-match.js` on their own connections.
 - `searchTerms` caps text at `FTS_QUERY_MAX_CHARS` (48), splits whitespace, strips leading `#`/`!` markers, and
   drops terms below `FTS_MIN_TERM_CHARS` (3 Unicode characters). `buildFtsMatch` quotes surviving terms with
   escaped quotes and joins them with `AND`; `PR 1243` becomes `"1243"`. Short-only input yields no FTS
@@ -508,7 +509,7 @@ receipt/revision transaction and NORMAL durability boundary.
 - Enter calls `runSearchQuery` immediately on the current index. Of these search controls, only the refresh
   button awaits `rebuildCache()` before searching again. Between full reads, header refresh updates appended
   refs, not body text.
-- `holdsSearchHit` opens matching subagent groups without changing saved expansion. During search their caret
+- `holdsSearchHit` opens matching subagent groups without changing saved expansion. During search every group's caret
   and container carry `data-search-open`; `renderProjects` does not carry old collapse state when either node
   has that flag, restoring saved expansion when search ends.
 - Caret clicks during search override hit-driven expansion through `searchGroupChoices`, keyed by group and
@@ -558,7 +559,7 @@ Tests: `test/search-query-1255.test.js` (query/ID and shared worker/fallback SQL
   "Projects query worker".
 - `workers/scan-session-titles.js`: bounded header reads for name backfill; see
   "Session names and transcript refreshes".
-- `jsonl-scan.js`: chunked full-read line scanner with `CHUNK_BYTES` (256 KiB) and `MAX_LINE_BYTES`.
+- `jsonl-scan.js`: chunked line scanner (full reads and `readMessageCount`) with `CHUNK_BYTES` (256 KiB) and `MAX_LINE_BYTES`.
 - `src/main/session-index/full-read-state.js`: content-index version, read witnesses, deterministic failures and
   startup deferrals.
 - `src/main/session-index/message-count.js`, `src/main/session-index/read-counters.js`: shared count predicate
