@@ -504,8 +504,13 @@ These results do not request a stop and retain any completed `before` delivery
 evidence. The check observes the note and transcript before the stop request;
 later writes to those files are outside that observation.
 On POSIX, an expired or overproducing validator terminates its process group.
-On Windows, termination targets the direct child only; descendants may remain
-running, but their inherited output streams cannot delay the stop result.
+On Windows, termination kills the validator's process tree by PID
+(`taskkill /T /F`), falling back to the direct child if that fails; inherited
+output streams cannot delay the stop result.
+The `<target id>` is the session's effective id (the continuation currently
+owning the tab), not necessarily the id the trigger named. It is read before
+the sample, before the verification and after the final recheck; if it changed
+at any of these points the stop is refused with `session target changed`.
 
 Stop never opens a closed session or stops siblings in a merged row. Remote,
 scheduled, background/attach and plain-terminal targets remain unsupported.

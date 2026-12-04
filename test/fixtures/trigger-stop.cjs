@@ -43,7 +43,9 @@ function fixture(t, options = {}) {
     writes.push(text);
     if (text === '\r') { setStatus('busy'); session._cliBusy = true; options.onEnter?.(); }
   } }, generation: 7, cwd: process.cwd(), projectPath: process.cwd(), composerState: createComposerState() };
+  if (options.projectsDir) session.projectFolder = 'folder';
   const map = new Map([[ID, session]]);
+  let writerId = ID;
   let status = { status: 'idle', statusUpdatedAt: Date.now() - 100 };
   let allowed = true, identity = 'writer-1', proven = true;
   function setStatus(value, stamp = Date.now()) { status = value == null ? null : { status: value, statusUpdatedAt: stamp }; }
@@ -59,8 +61,8 @@ function fixture(t, options = {}) {
     },
   };
   let observed = 0;
-  const observe = () => (observed++, options.onObserve?.(observed), { writer: proven && status ? { ...status, sessionId: ID } : null, uncertain: !proven, identity });
-  const ctx = createTriggerContext({ activeSessions: map, lifecycle, isPtyAlive: () => !session.exited,
+  const observe = () => (observed++, options.onObserve?.(observed), { writer: proven && status ? { ...status, sessionId: writerId } : null, uncertain: !proven, identity });
+  const ctx = createTriggerContext({ activeSessions: map, projectsDir: options.projectsDir, lifecycle, isPtyAlive: () => !session.exited,
     log: { info() {}, warn() {}, error() {} }, getCliStatus: () => status,
     cliSessionState: { deliveryPtyStart: () => 'pty-start', observeTabWriter: observe, observeTabWriterV1: observe,
       findDeliveryTab: () => ({}), refreshProcessTable: async () => {} } });
@@ -91,7 +93,7 @@ function fixture(t, options = {}) {
   return { session, map, ctx, lifecycle, execution, writes, events, markers, start, flush, tick, finish, setStatus,
     result: () => result, done: () => done, kills: () => events.filter(e => e[0] === 'kill').length,
     input: text => noteUserInput(session.composerState, text, Date.now()),
-    observed: () => observed, close: () => { allowed = false; }, writer: value => { identity = value; }, proof: value => { proven = value; } };
+    observed: () => observed, close: () => { allowed = false; }, writer: value => { identity = value; }, writerSession: value => { writerId = value; }, proof: value => { proven = value; } };
 }
 
 module.exports = { fixture, checkFixture, ID, STEM };

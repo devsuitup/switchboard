@@ -4,6 +4,7 @@ const nativeFs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { validateStopCheckCommand } = require('../../../public/setting-defaults');
+const { stopProcessTree } = require('../terminals/stop-process-tree');
 const { extractVerifiedCwdFromJsonl, resolveWorktreePath } = require('../../../derive-project-path');
 const { normalizeProjectPath } = require('../shared/normalize-project-path');
 const { projectHiddenMatcher } = require('../../../public/worktree-nesting');
@@ -16,7 +17,7 @@ const STOP_CHECK_REAP_GRACE_MS = 500;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const own = (value, key) => object(value) && Object.hasOwn(value, key);
 
-function runStopCheck(command, args, deadline, now, launch = spawn) {
+function runStopCheck(command, args, deadline, now, launch = spawn, killTree = stopProcessTree) {
   return new Promise(resolve => {
     const remaining = deadline - now();
     if (remaining <= 0) return resolve({ timedOut: true });
@@ -36,6 +37,8 @@ function runStopCheck(command, args, deadline, now, launch = spawn) {
       aborting = true; clearTimeout(timer);
       if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      } else if (Number.isInteger(child.pid) && child.pid > 0) {
+        void killTree(child.pid).then(stopped => { if (!stopped) child.kill('SIGKILL'); }, () => child.kill('SIGKILL'));
       } else child.kill('SIGKILL');
       child.stdout?.destroy?.(); child.stderr?.destroy?.();
       reapTimer = setTimeout(() => finish({ code: null, signal: 'SIGKILL' }), STOP_CHECK_REAP_GRACE_MS);
@@ -602,10 +605,16 @@ async function executeStop(trigger, execution) {
         try { command = ctx.getStopCheckCommand?.(); }
         catch (error) { reject('stop check unavailable', { detail: String(error.message || error).slice(0, 256) }); }
         if (!validateStopCheckCommand(command).ok || command === null || command === undefined) reject('stop check unavailable');
-        const common = ['--session-id', id, '--note', trigger.finalCheck.notePath];
+        const effectiveId = () => {
+          const value = pinned.binding.readId?.();
+          if (typeof value !== 'string' || !UUID.test(value)) reject('session target changed');
+          return value.toLowerCase();
+        };
+        const checkedId = effectiveId();
+        const common = ['--session-id', checkedId, '--note', trigger.finalCheck.notePath];
         const launch = deps.spawnStopCheck || spawn;
         const runCheck = async args => {
-          const result = await runStopCheck(command, args, deadline, now, launch);
+          const result = await runStopCheck(command, args, deadline, now, launch, deps.killStopCheckTree);
           if (result.timedOut) reject('stop check timed out');
           if (result.unavailable) reject('stop check unavailable', { detail: String(result.error || '').slice(0, 256) });
           if (result.overflow) reject('stop check failed', { detail: 'validator output exceeded limit' });
@@ -618,11 +627,13 @@ async function executeStop(trigger, execution) {
         try { tokens = JSON.parse(sampled.trim()); } catch {}
         if (!object(tokens) || Object.keys(tokens).length !== 2 || !/^[0-9a-f]{40}$/.test(tokens.noteCommit)
           || !/^[0-9a-f]{64}$/.test(tokens.transcriptTurn)) reject('stop check failed', { detail: 'invalid final check sample' });
+        if (effectiveId() !== checkedId) reject('session target changed');
         await runCheck(['--check-final', ...common, '--expected-note-commit', tokens.noteCommit,
           '--expected-transcript-turn', tokens.transcriptTurn]);
         check('stop check timed out');
         const verified = sample(effects.delivery?.final_turn);
         if (verified.remaining > 0) reject('session input not quiet');
+        if (effectiveId() !== checkedId) reject('session target changed');
         check('stop check timed out');
       }
       let stopped;
