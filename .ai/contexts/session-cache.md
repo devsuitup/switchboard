@@ -2550,8 +2550,8 @@ Project visibility separates persistent Project Archive, folder reappearance and
   archive time under the original key. Equality only: adding a descendant never reveals a hidden worktree group or its
   siblings.
 - Deletion stores canonical paths, lowercase on Windows; re-add compares normalized equality, never only the original
-  spelling.
-- Worktree cleanup retains path-wide cache/search deletion and removes every equal local hide entry regardless of scope,
+  spelling (#1188).
+- Worktree cleanup (#1304) retains path-wide cache/search deletion and removes every equal local hide entry regardless of scope,
   with its stored kind, scope and archive time.
 - Windows hidden matching resolves `~`-bearing 8.3 spellings before comparing (decided 2026-11-28, #1304 item 2; pinned
   by `test/visibility-long-path.test.js`). Non-Windows resolvers return null without filesystem calls.
@@ -2596,7 +2596,7 @@ Project visibility separates persistent Project Archive, folder reappearance and
   if disabled. `test/long-path.test.js` injects realpath into both helpers.
 - Global Settings Save uses serialized `saveGlobalSettings` and writer `mergeGlobal` to merge the latest global record,
   preserving scopes/archive state without a scope form field.
-- Project Settings offers Archive Project and Delete Project. `archive-project-settings` writes `global.hiddenProjects`,
+- Project Settings (#568) offers Archive Project and Delete Project. `archive-project-settings` writes `global.hiddenProjects`,
   `hiddenProjectKinds: 'archive'` and `hiddenProjectArchivedAt`; bare paths retain all-host matching, qualified entries
   match their host.
 - Settings → Archived lists legacy Hide and project/folder archives, excluding `delete` entries, with separate badges. A
@@ -2652,7 +2652,7 @@ Folder Archive snapshots known sessions and disabled schedules so reappearance a
   transactions. Injectable `archived-projects.js` helpers also cover the reverse path.
 - Archive returns `archivedAt`, stores the consumed offer as `priorOffer` (or null), and records only this Archive's
   successful disables in `disabledByArchive`; `disabledSchedules` also retains prior offered files still off.
-- `undoArchiveProjectFolders(groups, archivedAt)` validates all current timestamps before mutation: any missing/changed
+- Folder Undo (#565 PR5a): `undoArchiveProjectFolders(groups, archivedAt)` validates all current timestamps before mutation: any missing/changed
   record refuses all Undo. Writer removes entries without making new offers, restores prior offers and ACKs exact file
   lists; main re-enables using each group's root and reports `enabled`/`failed`, skipping deleted/changed files.
 - Backend Folder Undo neither changes session archive flags nor restarts processes; after success,
@@ -2662,8 +2662,9 @@ Folder Archive snapshots known sessions and disabled schedules so reappearance a
   identity bypasses project-Undo reconciliation and needs no load-generation stamp.
 - Before snapshotting, refresh every existing encoded folder and cached `row.folder` for the same project/alias.
   `knownSessionIds` unions top-level IDs from the all-archive view plus placeholders (including archived rows/plain
-  terminals), matching `activeSessions` keys/`realSessionId`, and disk `*.jsonl` basenames; `archivedEntry` separates
-  hosts.
+  terminals), matching `activeSessions` keys/`realSessionId`, and disk `*.jsonl` basenames. A running session belongs to the group when
+  `archivedEntry(session.host, projectPath)` equals the group's entry (local = absolute path, remote starts `<alias>::`,
+  an alias holds no `:`), which separates hosts.
 - Persist the snapshot/entries before disabling schedules: snapshot failure disables nothing. Record successful disables
   afterward; if completion persistence fails, return `disabled` so the renderer names files already turned off.
 - Both plan and Archive refuse while `!isInitialScanComplete()`; a partial known-ID snapshot must not make an archive
@@ -2719,22 +2720,22 @@ Folder Archive snapshots known sessions and disabled schedules so reappearance a
 - `remote-mirror.test.js` — covers the inventory diff, the no-op second pull, deletions, and both failure modes, against
   a fake transport
 - `remote-transport.test.js` — injected `spawn`: ssh/scp argv, inventory parsing, timeout kill, `dispose()`, exact
-  `LIST_COMMAND` (`.key` exclusion, single SSH call), `splitListOutput()`, `parseSessions()`, and `listFiles()` marking
+  `LIST_COMMAND` (`.key` exclusion, issue #211, single SSH call), `splitListOutput()`, `parseSessions()`, and `listFiles()` marking
   live `descriptorOnly` against the same inventory while dropping `ALIVE:0`.
 - `remote-transport-shell.test.js` — real `sh -c`/`LIST_COMMAND`: missing `.claude/projects` or failed `find` exits
   nonzero; missing `.claude/sessions` exits 0 with marker. Exclude `.key`, directories and symlink descriptors; count
-  ALIVE markers independently of PID liveness. Verify PID-directory existence using an injected `/proc/$pid` path on all
+  ALIVE markers independently of PID liveness. (F9) Verify PID-directory existence using an injected `/proc/$pid` path on all
   hosts and the runner PID in real `/proc` on Linux.
 - `remote-index.test.js` — no-host/no-timer/no-SSH, `MIN_REFRESH_MS` (60,000), per-host isolation/pruning and retained
-  `getRemoteSessions()` after `sync()` throws. `getPlaceholderSessions()`/`getAllPlaceholderSessions()` add placeholders
+  `getRemoteSessions()` after `sync()` throws (issue #278). `getPlaceholderSessions()`/`getAllPlaceholderSessions()` add placeholders
   until indexed; cover `findSessionAlias()`.
 - `remote-indexing-e2e.test.js` — covers the `<alias>::` prefix reaching session rows, the search entries, the metrics
   and the sidebar
 - `merge-placeholder-sessions.test.js` — covers `main.js`'s `mergePlaceholderSessions()`: appending to an existing
-  project group, creating a new one, and never duplicating a session id a real row already won
+  project group, creating a new one, and never duplicating a session id a real row already won (issue #278)
 - `dom-sidebar-remote-session.test.js` — covers the remote badge and the read-only click routing
 - `dom-sidebar-remote-placeholder.test.js` — covers the placeholder row: renders `.is-alive`, a stop control and
-  status/age, has no transcript affordance, and an attachable placeholder opens a terminal rather than the transcript
+  status/age, has no transcript affordance, and an attachable placeholder opens a terminal rather than the transcript (issue #278)
   viewer
 - `derive-project-path.test.js` — covers the worktree-collapse + cwd extraction paths
 - `read-session-file.test.js` — covers header parsing
@@ -2846,7 +2847,7 @@ Cached continuation proof groups linear parts for sidebar display and shared ope
   notification, so membership changes wait for reload. `mergedRowSnapshot` takes busy/turn state from the head, ORs
   attention/agentsBusy/backgroundWork and retains alive liveness from any member; an older busy part alone does not
   animate the row. General totals still count rolled parts; later branches can split rows again.
-- Remembered choices use the representative, not latest head. Restore/reload load records first, revalidate candidate
+- Remembered choices (#567) use the representative, not latest head. Restore/reload load records first, revalidate candidate
   sets, and open the choice's current row head with all members. Proven linear continuation updates the record; new
   candidates/vanished choice need manual choice; no external candidate removes stale choice. See
   [cli-session-state.md](cli-session-state.md) for record/write-failure rules.
@@ -2879,7 +2880,7 @@ Continuation indexes provide bounded, race-checked discovery and conservative cl
   database write precedes the final stamp check. Exclude raced rows from upserts, names, metrics, search, deletions,
   touches and size adoption; retain retry scope and zero folder watermark. Check again after later-file/bridge reads,
   not just after the header.
-- Do not add a redundant stat immediately after the display-header read: `linkedVersions` and the final pre-write check
+- Issue #879: do not add a redundant stat immediately after the display-header read: `linkedVersions` and the final pre-write check
   cover header and later-file races.
 - Keep header-race and later-file-race row assertions; the later-file race triggers on reading OTHER after OLD,
   independently of stat count.
@@ -2923,7 +2924,7 @@ Continuation indexes provide bounded, race-checked discovery and conservative cl
   restart once.
 - Claude full/subagent and both display-header `fileMtime` paths use BigInt-derived `continuationMtime()`; Codex
   `readSessionFile` uses its own stat mtime. Subagent full reads retain the pre-read stat, so a same-size later rewrite
-  stays stale; subagent/header size and half-up display Dates reuse that stat without another Number stat.
+  stays stale (#913); subagent/header size and half-up display Dates reuse that stat without another Number stat.
 - Subagent/header `modified` equals `fileMtime` when no message timestamp exists. Custom-title backfill compares
   header/cached `fileMtime`, never display `modified`; display-header and SDK-entrypoint reads retain their own budgets.
 - Without an in-memory snapshot (restart, Projects worker, eviction), reuse exact persisted stamps; otherwise resume
@@ -2941,7 +2942,9 @@ Continuation indexes provide bounded, race-checked discovery and conservative cl
   updating only that column, never upserting a stale row over concurrent display changes.
 - `test/session-continuations-mtime-891.test.js` injects Number/BigInt disagreement in disposable multi-chunk files,
   covers legacy ISO cursors, prepare/resolve, bounded stalled-read deferral/recovery and full-read→refresh on both sides
-  of `init()`, preserving merged rows. Keep scanner iteration guards.
+  of `init()`, preserving merged rows. Keep scanner iteration guards: the cause of the earlier D2 CI
+  timeout is not established; a plausible one is the #891 scan loop, where `index.mtime` and `stat.mtime` rounding
+  differently never reuse the cursor.
 - Local-background sidebar proof compares persisted ISO mtime, ignoring additive stamps: DB rows have no current stat.
   Never add a synchronous stat per parent to graph builds; refresh/resolve validate stamps where stats already exist.
 - For uncached targets, lazily share one asynchronous recursive filename inventory of the source's projects root/host
