@@ -1073,765 +1073,309 @@ an unsupported client continues using its default protocol on later fetches.
 
 ### Remote hosts — watch channel (issue #240)
 
-`remote-watch.js` keeps one long-lived `ssh -tt … inotifywait` child per
-declared alias and calls `remoteIndexer.refreshHostNow(alias)` (the periodic
-cycle's per-host entry point) on a coalesced "this host changed" signal —
-never on every line, and never in place of the periodic pull. Full rationale,
-the exact remote command, and the mutation proofs are in
-a local, untracked session note (`.work-files/` is gitignored).
+Maintain a bounded remote mirror, refresh its index and expose host activity without blocking main.
 
-- **One `ssh` inventory, then only the deltas.** `remote-transport.js` runs
-  `find .claude/projects -type f -name '*.jsonl' -printf '%T@	%s	%P
-'` over
-  a single ssh call and compares `(size, mtimeMs)` against
-  `<dataDir>/remote/<alias>/inventory.json`. `rsync` is not used because it is
-  absent on this Windows machine (measured); `ssh2` is not used because it would
-  drag an optional native addon into the `electron-builder` pipeline. First pull
-  moves the whole tree (249 MB on the probed host) as one `scp` per file at
-  concurrency 4 — slow once, near-free afterwards.
-
-- **Every child process is bounded and reaped.** Each `ssh`/`scp` gets a timeout
-  that `SIGKILL`s it, every child is registered in a live set, and
-  `remoteIndexer.dispose()` (called by `stopNonDatabaseResources` at shutdown)
-  kills whatever is left. On
-  Windows a child outlives the death of its launcher — on 2026-09-06 an unbounded
-  load left 24 orphans at 100% CPU on this machine.
-  **That kill timer must never be `unref()`'d.** It was, in the first cut: a
-  process whose only pending handle is an unref'd timer exits before it fires,
-  so the child is never killed and the promise never settles. This is invisible
-  from inside `node:test` (the runner holds the loop open) and surfaced only on
-  CI, as five `cancelledByParent` tests alongside `# fail 0`. Pinned from
-  outside by `test/remote-transport-eventloop.test.js`, which runs the case in a
-  child node process with nothing else pending. The repeating *interval* in
-  `remote-index.js` is unref'd on purpose — a poll must not hold the app open —
-  but a one-shot safety timeout never is.
-
-- **A failing host degrades quietly and leaves the mirror alone.**
-  `syncMirror` throws before mutating anything if the inventory call fails; a
-  partial fetch skips the deletion pass *and* keeps the vanished files in the
-  manifest, so the deletion is still owed on the next healthy run rather than
-  silently forgotten. `remote-index.js` catches per host, so one dead host does
-  not stop its peers or the local scan.
-
-- **Remote refresh failures back off per host, with a 30-minute cap; a host
-  is never disabled (issue #215).** `onHostFailure` in `remote-index.js` tracks
-  consecutive failures, the latest error, total attempts, and the next eligible
-  attempt time per alias. The delay is `min(intervalMs * 2^(failures-1), 30 min)`,
-  using the normalized refresh interval. The base equals the host's own cadence,
-  so an isolated blip costs nothing extra; the 30-minute ceiling bounds a dead
-  host to one attempt per 30 min while a recovered host is picked back up without
-  restarting the app. A plain fixed cadence is what #215 was filed against: a
-  permanently broken host (`transport disposed`) was retried every 300 s for
-  about 19 h and logged 226 identical `refresh failed` warnings.
-  **Slow down, never disable.** Disabling would flip the `enabled` flag the
-  Settings UI owns and turn a transient outage into a silent, permanent loss of
-  mirroring that nothing in the sidebar surfaces; the capped delay already makes
-  a dead host cheap to keep trying.
-  A non-forced refresh before `nextAttemptAt` skips that host without an SSH
-  attempt or a refresh-failure warning; eligible peers still run. An ordinary
-  success logs recovery once and clears the failure count, error, and deadline.
-  Forced refreshes reset the failure count and deadline before attempting, so a
-  forced failure starts a new streak at 1.
-  Logging is throttled to each change of tier below the cap, and one line per
-  attempt at the cap (#1110), including the failure that first reaches it. Both
-  use `[remote:<alias>] refresh failed (<count>x consecutive): <error>; retrying in <seconds>s`;
-  the capped delay is logged as `1800s` and the error is the current attempt's
-  message. This rule applies to both `refreshNow` and `refreshHostNow`, including
-  forced calls after their reset. Automatic attempts respect the deadline; forced
-  refreshes can run sooner, and a longer polling interval can run later.
-  `getRemoteHostState(alias)` exposes the state; the sidebar uses `nextAttemptAt`
-  in its error tooltip. `test/remote-index.test.js` covers the contract with
-  injected clocks and logs.
-
-- **A manual refresh means "I know the host is back": it ignores the backoff
-  instead of waiting it out (issue #252).** Field incident 2026-09-10 17:41: a
-  single transient ssh timeout put a host in backoff, and because
-  `refreshHostNow`/`refreshNow` honoured `nextAttemptAt` unconditionally, the
-  sidebar refresh button and a per-host reconnect action were both powerless
-  for the whole ≥300 s window even though the tmux sessions were alive.
-  `refreshHostNow(alias, { force: true })` and `refreshNow({ force: true })`
-  now reset `failures`/`nextAttemptAt` to nominal (`lastError` is left alone —
-  it only clears on an actual success, or gets overwritten by a fresh failure)
-  and run the transport immediately regardless of `nextAttemptAt`. A
-  skipped `refreshHostNow` carries a `reason` (`stopped`, `unknown-host`,
-  `in-flight`, `backoff`), and `getRemoteHostState` carries `attempts` and
-  `lastErrorTransport` (true only for a failure tagged by the ssh transport); Archive reads them (#556, `session-state.md`). The
-  automatic callers — the periodic timer's `refreshNow()` and the watch
-  channel's `onRemoteWatchEvent` → `refreshHostNow(alias)` in `main.js` — call
-  both functions with no options, so `force` defaults to `false` and the
-  backoff keeps applying exactly as before. IPC `remote-hosts-refresh` (all
-  enabled hosts) and `remote-host-refresh` (one alias, `main.js`) both force;
-  after the refresh, both also restart that alias's watch channel
-  (`remoteWatcher.stop` then the same `start(alias, onRemoteWatchEvent,
-  onRemoteWatchActivity)` `syncRemoteWatchers()` uses, factored into
-  `startWatcherForHost`/`restartWatcherForAlias` so the callback wiring is
-  never duplicated) — this also clears a channel stuck on the
-  `SWITCHBOARD-NO-INOTIFYWAIT` marker, since `remoteWatcher.start()` resets
-  `unwatchable`. Proven in `test/remote-index.test.js`: `force` bypassing the
-  backoff and clearing it on success, and the automatic (non-forced) path
-  still honouring it, both on an injected clock.
-
-- **The mirror is indexed off the main thread.** `workers/scan-projects.js` takes
-  `folderPrefix` and a `folders` subset in `workerData`, and
-  `sessionCache.scanFoldersViaWorker` writes each folder result through the same
-  delete-then-insert path as the cold-start scan. Parsing 249 MB on the main
-  thread would freeze the UI; `refreshFolder` is deliberately not the remote path.
-
-- **Every child's handlers are bound to that child, not to the alias state**
-  (audit finding F1, 2026-09-11). `restartWatcherForAlias`'s synchronous
-  `stop()` then `start()` — and `syncRemoteWatchers` doing the same on a host
-  toggle — kills child A and immediately spawns child B into the same state;
-  A's `'close'` (and any late stdout `'data'`) arrives afterwards, on ssh's own
-  schedule, not kill()'s. `close`/`data` handlers close over the specific
-  `child` they were attached to and check `s.child === child` before touching
-  state, so a superseded child's late events are dropped instead of nulling
-  B out from under `stop()`/`stopAll()` and spawning an unkillable third
-  child. Proven in `test/remote-watch.test.js` with a fake child whose `kill()`
-  does not itself emit `'close'` (a real ssh process doesn't either) — a test
-  drives the late close explicitly via `child.emitClose()`, after the
-  replacement child already exists.
-
-- **The ssh child gets a connect timeout and keepalive, and a quick failure is
-  logged with its stderr tail** (audit finding F4). `buildSshArgs` adds `-o
-  ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=3` (before
-  the alias, after `-tt`/`BatchMode`) so a half-open TCP session (laptop sleep,
-  NAT) is detected and reaped instead of leaving `isRunning()` reporting a
-  channel that receives nothing, forever. The last ≤200 bytes of stderr are
-  kept per child and logged once per backoff-tier change on a quick failure
-  (`< HEALTHY_MS`) — never on every attempt, never for a healthy long run that
-  just happened to exit.
-
-- **A pending coalesce cooldown cannot fire after `stop()`** (audit finding
-  F11, minor). `killChild` only ever cleared `restartTimer`; a coalesce
-  cooldown timer (and its `pending` flag) from `emitCoalesced` is now also
-  cleared and reset inside `stop()`, so a queued trailing event from before
-  the stop can never reach `s.onEvent` afterwards.
+- `remote-watch.js` keeps one long-lived `ssh -tt … inotifywait` channel per enabled alias. `COALESCE_MS` (15000)
+  coalesces project/session signals into `onRemoteWatchEvent` → `refreshHostNow(alias)`; periodic pull remains the
+  reconciliation path.
+- `LIST_COMMAND` inventories JSONLs and `.meta.json` sidecars in one SSH call; `syncMirror` compares `(size,
+  mtimeMs)` with `<dataDir>/remote/<alias>/inventory.json`. New files use one scp each, with `DEFAULT_CONCURRENCY`
+  (4), subject to mirror budgets; no rsync or ssh2.
+- Transport `run()` tracks every child and retains its `SIGKILL` timeout: never `unref()` a one-shot child safety
+  timer. `DEFAULT_LIST_TIMEOUT_MS` (60000) and `DEFAULT_FETCH_TIMEOUT_MS` (120000) bound inventory/copies; indexer
+  polling intervals are unref'd. Shutdown `stopNonDatabaseResources` calls `remoteIndexer.dispose()` and
+  `remoteWatcher.stopAll()`.
+- External (unverified) OS assumption: a Windows child can outlive its launcher; explicit child cleanup is required
+  rather than relying on launcher exit.
+- `test/remote-transport-eventloop.test.js` runs the safety-timeout case in a child Node process with nothing else
+  pending: node:test's own live handles can hide an incorrectly unref'd timer.
+- Inventory failure makes `syncMirror` throw before changing mirror files/manifest. Partial fetches skip deletions
+  and retain vanished existing files in the manifest so deletion remains owed. Per-host catches isolate peers and
+  local indexing.
+- **Remote hosts backoff**: `onHostFailure` records consecutive failures, current error, attempts and deadline;
+  `backoffDelayMs` is `min(normalizeRefreshMs(interval) * 2^(failures-1), MAX_BACKOFF_MS)` with `MAX_BACKOFF_MS`
+  (30 minutes). Slow down, never disable the Settings-owned host.
+- Automatic `refreshNow()`/`refreshHostNow(alias)` skip before `nextAttemptAt` without SSH or failure warnings;
+  eligible peers proceed. Success logs recovery once and clears failures/error/deadline. `getRemoteHostState`
+  exposes state; the sidebar error tooltip uses `nextAttemptAt`.
+- Both refresh APIs log each backoff-tier change below the cap and every attempt at the cap, including the first:
+  `[remote:<alias>] refresh failed (<count>x consecutive): <error>; retrying in <seconds>s` (cap `1800s`, current
+  error). Forced calls can run sooner; a longer polling interval can run later.
+- `{ force: true }` resets failures/deadline before attempting, retaining `lastError` until success or fresh
+  failure; a forced failure starts at 1. In-flight/stopped admission still applies. `refreshHostNow` skip reasons
+  are `stopped`, `unknown-host`, `in-flight`, `backoff`; state includes `attempts` and transport-tag-only
+  `lastErrorTransport` for Archive.
+- Periodic/watch callers omit force. IPC `remote-hosts-refresh` and `remote-host-refresh` force refresh and restart
+  enabled watch channels through `restartWatcherForAlias` → stop then `startWatcherForHost`, sharing
+  `syncRemoteWatchers` callback wiring. `start()` resets `unwatchable`, including `SWITCHBOARD-NO-INOTIFYWAIT`.
+- Mirror parsing uses `scanFoldersViaWorker` and `workers/scan-projects.js` with `folderPrefix` and explicit
+  folders/targets, never main-thread `refreshFolder`. Full results use `writeScannedFolder`; partial results use
+  `writeScannedFolderPartial` through the writer.
+- Watch child handlers close over that child and check `s.child === child`: late close/stdout/stderr from a
+  replaced child cannot clear or mutate its replacement. `test/remote-watch.test.js` must model kill separately
+  from an explicitly delayed close.
+- `buildSshArgs` supplies `-tt`, BatchMode, `ConnectTimeout=10`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`
+  before the alias. Quick exits below `HEALTHY_MS` (30000) use `RESTART_BASE_MS` (5000) backoff and log only tier
+  changes, with the last 200 JavaScript string characters of stderr; healthy exits do not produce that failure
+  warning.
+- `stop()` uses `killChild` for child/restart cleanup, then clears both `emitCoalesced` cooldown timers, flags and
+  pending events; no queued trailing callback may reach `s.onEvent` after stop. `test/remote-index.test.js` uses
+  injected clocks/logs for forced and automatic backoff.
 
 ### Remote hosts — busy spinner (issue #242, moved onto the remote-ssh adapter in #246 step 3)
 
-**Moved.** The mechanics below (decay timer, `armReady: false`, the F7 purge skip) are
-unchanged, but the entry point is now `public/remote-activity-ui.js`'s persistent
-`remote-ssh` `createSessionState()` adapter, not a bare `setActivity()` call — see
-`.ai/contexts/session-state.md` ("The remote-ssh adapter") for the full wiring
-(watch channel, descriptor, attach/detach) and why `setActivity()`/the Maps are
-still fed in parallel.
-
-Remote transcript-write activity feeds the adapter, which in turn still feeds the same
-`setActivity(sessionId, active, via)` dispatcher in `session-activity.js` that local PTY
-output uses (kept for two readers not yet migrated — the subagent rows built by `buildSubagentItem` and the
-grid busy dot) — `remote-activity-ui.js` calls `setActivity(sessionId, true, 'remote-watch')` on
-each `remote-activity` IPC event and arms a 20 s decay timer (one per session, reset on each
-event) that calls `setActivity(sessionId, false, 'remote-decay', { armReady: false })` when
-it fires, and `seedRemoteActivity(session)` (called from `renderProjects`, before any row is
-built) applies the same call from `session.remoteActiveAt` on first paint so a row rendered
-inside the decay window starts busy without waiting for the next event; the visual is the
-shared `.cli-busy` braille spinner, not a separate indicator — the DOM write itself now goes
-through `session-activity-dom.js`'s `applyStateClasses(sessionId, snapshot)`, projecting the
-adapter's own snapshot rather than being computed inline.
-
-The decay call passes `armReady: false`,
-not the bare two-argument form local PTY callers use. 20 s of transcript silence means
-"stopped writing", not "the response is ready" — a remote adapter has no PTY to ask
-whether a turn actually ended, so a long tool call or a parent delegating to subagents
-(its own transcript silent while children write theirs) would otherwise light every
-unviewed remote row as `.response-ready` on a plain inference. `armReady: false` clears
-`.cli-busy` and `sessionBusyState` through the normal path but skips adding the session to
-`responseReadySessions`, so a remote row falls idle without ever claiming "Claude finished,
-you haven't looked." Separately, `app.js`'s `updateRunningIndicators` PTY-set purge skips
-rows carrying `dataset.remoteAlias` (F7) — a remote row's busy state is owned by this decay
-timer, not by local PTY presence, so it must not be cleared just because some unrelated
-local PTY started or stopped. That same per-row loop is also where `updateRunningIndicators`
-feeds the adapter's `attached` port (`setRemoteAttached(id, running)`).
+- **Remote hosts — busy spinner (issue #242)**: `public/remote-activity-ui.js` owns persistent
+  `createSessionState('remote-ssh')` adapters. `projectRemoteState` uses `applyStateClasses(sessionId, snapshot)`
+  in `session-activity-dom.js` for the shared `.cli-busy` spinner; `setActivity` in `session-activity.js` still
+  feeds Maps for `buildSubagentItem` and the grid dot. See [session-state](session-state.md), "The remote-ssh
+  adapter".
+- `onRemoteActivityEvent` marks unattached parent activity and resets one decay timer: `PIP_DECAY_MS` (20000),
+  shortened to `SUBAGENT_PARENT_DECAY_MS` (3000) while `agentsBusy`. Subagent events use separate attribution.
+  Attached rows belong to local PTY activity; remote mark/decay is inert, and `setActivity` is called only without
+  an open tab.
+- `renderProjects` calls `seedRemoteActivity(session, hostError)` before building rows. A fresh `remoteActiveAt`
+  seeds busy and its remaining decay window; expired evidence or evidence at/below the attach-handoff seed floor
+  cannot reseed.
+- Transcript silence means stopped writing, never response-ready: `decayRemoteBusy` passes `armReady: false` to the
+  adapter and legacy dispatcher, clears `.cli-busy`/`sessionBusyState` without arming `responseReadySessions`.
+  `updateRunningIndicators` exempts remote rows from local PTY purge and feeds `setRemoteAttached` for each row
+  member.
 
 ### Remote hosts file-level rescan (issue #216, first half)
 
-**The unit of rescan used to be the folder, not the file.** `syncMirror`
-already tracks per-file size/mtime to decide what to `scp` (`remote-mirror.js`),
-but `remote-index.js`'s `refreshHost()` reduced that down to a `Set` of folder
-names via `topFolderOf()` before handing it to `scanFoldersViaWorker`, and
-`workers/scan-projects.js`'s `readFolderFromFilesystem` then re-read and
-re-parsed EVERY `.jsonl` in that folder — measured 08/09/2026: a folder with
-108 MB across 144 files got fully re-read because one line was appended to
-one of them. This is fixed additively; the local path (cold-start scan,
-`populateCacheViaWorker`, and the fs.watch-driven `refreshFolder`) is
-untouched.
-
-- **`syncMirror` now also returns `changedFilesByFolder`** (`Map<folder,
-  Set<relPathWithinFolder>>`), built from the exact same `fetched` list and
-  deletion-reconciliation loop that already built `changedFolders` — same
-  data, not collapsed.
-- **`refreshHost()` builds `fileSubsets`** (`Map<folder, Set<relFile>>`) from
-  it, but ONLY for a folder already present in `listIndexedFolderKeys()`. A
-  folder scanned for the first time (present on the mirror but not yet
-  indexed — the "mirror on disk but absent from the cache" case just above)
-  always gets the full walk: there is no baseline to restrict against.
-  A once-per-host-session ghost check also requests a full walk when a cached
-  parentless `agent-*` row has no matching mirror-root JSONL, including for
-  finished runs with no changed files. A successful repair overrides that
-  folder's subset and is remembered in memory; failed scans can retry.
-- **`scanFoldersViaWorker({..., fileSubsets})` is purely additive.** Omitting
-  `fileSubsets` reproduces the prior behavior byte-for-byte (proven by
-  `test/scan-projects-worker.test.js`, unmodified, and by
-  `test/remote-indexing-e2e.test.js`, unmodified). When given, it splits
-  `folders` into `fullFolders` (scanned exactly as before) and `targets`
-  (`{folder, files, existingRows}`, `existingRows` pulled from
-  `getCachedByFolder` before the worker is spawned — the worker itself has no
-  DB access). `workers/scan-projects.js`'s new
-  `readFolderFileSubsetFromFilesystem` reads only the named files and returns
-  `{ ..., partial: true, toDelete }`.
-- **The `mergeBridgeGroups` pitfall — this is the one that would regress
-  silently (PR #198 duplicate-sidebar-entry class of bug).** A file-subset
-  scan's `freshRows` contains only the changed file(s), so without more,
-  `mergeBridgeGroups([], freshRows, reread)` would see a bridge group of one
-  and never mark a changed compaction mirror as merged into its still-cached
-  parent. Fixed by threading real `existingRows` (the folder's cached rows,
-  fetched by `scanFoldersViaWorker` before spawning the worker) into
-  `mergeBridgeGroups` on the partial path instead of `[]` — exactly the
-  parameter the function already exists to take (`refreshFolder`'s local
-  targeted-refresh path does the same with `cachedSessions`). The full-folder
-  path (`readFolderFromFilesystem`) still calls `mergeBridgeGroups([], ...)`
-  unchanged, because a full read already has every group member in
-  `freshRows`.
-- **`writeScannedFolderPartial` (session-cache.js), not `writeScannedFolder`,
-  handles a `partial: true` result.** `writeScannedFolder`'s
-  delete-then-insert-the-whole-folder would wipe every other cached session
-  in that folder that the restricted scan never touched. The partial path
-  upserts only the returned `sessions` and deletes only the returned
-  `toDelete` ids (files gone from the mirror, or a merge member whose
-  re-derivation found nothing surviving the cutoff).
-- Proven by `test/remote-scan-file-granularity.test.js`, each property pinned
-  by an injected-then-reverted mutation: forcing `fullFolders` to ignore
-  `fileSubsets` reddens the single-file property; defaulting `subsets` when
-  `fileSubsets` is absent reddens the full-folder-by-default property;
-  dropping `existingRows` back to `[]` on the partial path reddens only the
-  merge-equivalence property.
-- **Out of scope, deliberately**: incremental parsing by byte offset within a
-  changed file (issue #216's second half) — a changed file discovered this
-  way is still read in full by `readSessionFile`.
-- **What the second half needs (measured at v0.0.86, not built).** A resume
-  has to restore the whole per-file accumulator, and the cached row holds only
-  part of it: `commandSummary`, `assistantSeen`, `sidechainSeen`, the first
-  timestamp's fallback and the per-day metric buckets built with the file-mtime
-  fallback date are not persisted. It therefore needs (1) a per-file state
-  record in the cache (byte offset of the last complete newline, a hash of the
-  first KB(s) of the consumed prefix, the accumulator above), with a schema
-  migration; (2) that state handed to the worker next to `existingRows`; (3) a
-  full re-read when the prefix hash differs or the size shrank (the
-  missing-project remap rewrites `.jsonl` atomically) and for any row touched by
-  `mergeBridgeGroups` (its counts are post-cutoff, so they cannot be resumed);
-  (4) pinning `readSessionFile` for local indexing first, since the same
-  function backs it. `test/remote-scan-file-granularity.test.js` pins the file
-  granularity, including a file that vanished from the mirror.
+- `syncMirror` returns `changedFilesByFolder: Map<folder, Set<relPathWithinFolder>>` using `topFolderOf` from
+  fetched files and deletion reconciliation, alongside `changedFolders`. `refreshHost` builds `fileSubsets` only
+  for indexed folders; a mirror folder absent from `listIndexedFolderKeys()` requires a full walk.
+- A once-per-host-session ghost check forces a full walk for a cached parentless `agent-*` row lacking its
+  mirror-root JSONL, including unchanged finished runs. Successful repair overrides subsets and is remembered in
+  memory; failed scans can retry.
+- Without `fileSubsets`, scanning remains full-folder by default. `scanFoldersViaWorker` splits `fullFolders` from
+  `{folder, files, existingRows}` targets, snapshotting `getCachedByFolder` before worker spawn; the worker has no
+  DB access. `readFolderFileSubsetFromFilesystem` returns `partial: true` and `toDelete`.
+- Never call partial-path `mergeBridgeGroups` with `[]`: supply real `existingRows` (excluding gone IDs), or a
+  changed compaction mirror loses its cached predecessor. Full `readFolderFromFilesystem` uses `[]` because fresh
+  rows include the group. Local `refreshFolder` likewise passes `cachedSessions`. Bridge re-derivation can reread
+  cached siblings beyond the named subset.
+- `writeScannedFolderPartial`, never whole-folder replacement, upserts returned sessions and deletes only
+  `toDelete` (vanished files or empty derived merge members), honoring `keepIfRunning`; untouched rows survive.
+- Tests: `test/remote-scan-file-granularity.test.js` covers single-file reads, default full scans, vanished files
+  and bridge-merge equivalence (including the `existingRows` guard); `test/scan-projects-worker.test.js` and
+  `test/remote-indexing-e2e.test.js` cover the full path.
+- A changed remote transcript is still read in full by `readSessionFile`, including after incremental fetch. Cached
+  rows do not persist the complete resume accumulator (`commandSummary`, `assistantSeen`, `sidechainSeen`,
+  first-timestamp fallback and mtime-based daily buckets).
+- Byte-offset parsing would require a schema migration for per-file state (last complete newline, consumed-prefix
+  hash, full accumulator) passed to the worker, full rereads for shrink/prefix mismatch and bridge-cutoff
+  derivations, and local `readSessionFile` coverage first; cached post-cutoff counts alone cannot seed a resumed
+  parse.
 
 ### Oversized remote transcripts (#699)
 
-The 64 MiB full-mirror ceiling remains. `syncMirror` returns `oversizedFiles`
-from its existing inventory; after ordinary folder indexing, `remote-index`
-publishes fresh descriptors and their timestamp, notifying on descriptor changes,
-before running `syncTurnTails` for live top-level heads only. A thrown local
-indexing error fails the cycle before publication, so a failed scan cannot make
-a session eligible for stop/archive. A scan that reports `ok: false` (the
-worker relay resolves it and never throws) still publishes descriptors, and
-stop eligibility depends on the descriptors. Descriptor publication needs no
-tail evidence; the head-turn refresh still runs after the tails have been
-registered. No extra listing or real-host discovery is needed. Successful cycle
-completion still advances the existing freshness stamp and clears the host's
-prior error/backoff.
-
-A restart (every settings save) bumps the generation and lets the new pass
-start at once; the old pass is only told to stop at its next check. Its
-`syncMirror` can overlap the new pass and still write its manifest after the
-SSH fetch was killed. Files that sync fetched are recorded in the manifest,
-so the next pass sees them unchanged and never re-indexes them. A pass
-cancelled by a restart therefore scans only `result.changedFolders`, provided
-its alias is still enabled in `hosts()`. A removed or disabled alias and a
-real stop (dispose, when the database may be closed) skip that scan. The new
-pass owns unindexed-folder repair, ghost-folder checks and missing-folder
-deletion; a cancelled pass does none of those repairs.
-It scans changed folders whole, without file-level subsets: the cancelled
-generation does not collect the indexed-folder baseline needed to restrict a
-scan safely. This can cost more than the current pass's incremental scan.
-
-Each `scanFoldersViaWorker` starts a separate worker: the writer serializes
-individual writes, not whole scans. A per-alias promise in `remote-index`
-therefore queues scans across generations. A new pass waits for the previous
-scan to settle, including rejection, before computing its indexed folders,
-repair set and file subsets or deleting missing folders. It therefore avoids
-rescanning unchanged folders that the preceding scan just indexed, and the
-older worker cannot overwrite the newer scan's rows afterwards. Other aliases
-can scan independently. The queue survives restart and releases its entry
-after the last queued scan settles. A queued scan rechecks stop, alias removal
-and generation before starting its worker. If another restart cancelled it
-while it waited, it skips repairs and scans only its original
-`changedFolders`; an empty set starts no worker. Mirror fetches are still
-concurrent; this orders scans, not the entire mirror-and-index cycle.
-Only the current generation remembers ghost checks or successful ghost repairs;
-a cancelled scan cannot refill the set cleared by restart. Removed-alias pruning
-never holds the pass: an alias with a queued scan has its drop chained onto that
-scan (rejection caught), and an alias without one is dropped at once. The
-chained drop reads the folder keys again to include late writes, and is skipped
-if the indexer stopped or the alias is declared and enabled again by then; it
-notifies when it dropped rows. Remaining hosts therefore sync, and
-`refreshHostNow` answers, while a removed host's scan is still running. A pass
-that waits behind an earlier scan of its own alias still keeps `refreshHostNow`
-returning `in-flight` for as long as that scan runs (up to
-`SUBSET_SCAN_TIMEOUT_MS`, 10 minutes, far beyond the Archive handler's existing
-20-second budget, which is unchanged); no timeout or retry was added. Removing
-the last host still prunes, without arming a timer or contacting SSH.
-
-A cancelled pass that already indexed rows reports a change, so the sidebar is
-notified even though the new pass finds an up-to-date mirror. A cancelled
-`refreshHostNow` returns `reason: 'in-flight'` when the indexer is running
-again, so the Archive handler retries, and `reason: 'stopped'` only when the
-indexer is really stopped. The stale-pass guards on the in-flight flags and the
-head-turn publication are pinned by `test/remote-turn-tail-followups-972.test.js`.
-Tail removal and inventory-write warnings are logged on change of error code,
-like the per-head tail logs, so a persistent failure warns once.
-
-Decision: use a remote tail read feeding only head-turn state (option b).
-Option a, placing aligned tails in the ordinary mirror, would reuse the fetch
-loop but would require persistent partial-file guards in indexing, search,
-viewer resolution, counts, continuation detection and startup scans. Missing
-one guard would present a tail as a complete transcript. Both options transfer
-the same bounded tail bytes; b needs fewer consumer changes and reads only live
-heads, so it is the smaller boundary with the same remote I/O cost.
-
-`readTurnTail` uses the existing SSH runner, timeout, cancellation, binary capture
-and output cap. `tail -c 262145` returns at most 256 KiB plus one alignment byte.
-The first cut JSONL line is discarded before an atomic replacement. No newline
-means an empty, unknown tail. Incomplete trailing JSON is left to the existing
-turn reader. This bounded raw tail can lack usable evidence when individual
-records (including API blobs) exceed the window; it never falls back to reading
-the full remote transcript. The cache mtime is the inventory's remote mtime so
-descriptor ordering uses the host clock.
-
-Tails live outside `projects/`, at `remote/<alias>/turn-state/<rel>.tail`, with
-their own inventory entries marked `partial: true`. Only `turnOnly` task-worker
-reads receive these paths. The normal mirror inventory and scan subsets never
-contain partial data; viewer paths still resolve only complete mirror files.
-A prior complete mirror remains a historical snapshot. Fresh oversized live
-sessions become descriptor-only placeholders, with no fabricated counts or
-continuation data. Bootstrap and post-pull head refresh select tails ahead of
-cached full copies, respect archives and liveness, and also accept heads absent
-from the session cache.
-Adding or removing descriptor-only placeholder IDs triggers a projects refresh;
-an unchanged placeholder does not. This also publishes a new oversized head
-that appears after an idle pull with no other indexing or capability change.
-
-The tail pass is serial and capped at 200 live descriptors and 200 files:
-at most 52,429,000 payload bytes in addition to the ordinary 256 MiB mirror
-budget. Unchanged size/mtime plus a present partial cache transfers nothing,
-including after restart. Changed tails replace bytes rather than append;
-failed reads preserve prior evidence and retry the unchanged remote version.
-That retained evidence can be stale after a failed refresh; it is still consumed
-without a runtime stale marker. Deleted, inactive or newly under-cap tails are
-removed. Removal and manifest-write errors warn without failing the host cycle;
-failed removals remain in the inventory for a later cleanup attempt. Per-head
-success/failure logs emit on state changes (including recovery), with state
-discarded when a head leaves the tail pass. Full-mirror warning throttling stays.
-Stopping invalidates the current indexer generation and releases its refresh
-guards before cancelling SSH. The tail loop checks that generation before each
-read and after it settles, so restart can refresh immediately without the old
-loop spawning more heads or publishing late results.
-
-Coverage: `test/remote-oversized-turn-699.test.js` uses injected SSH children,
-real disposable files and the real task-record worker; no SSH or Electron.
+- `MAX_FILE_BYTES` in `remote-mirror.js` keeps the full-mirror ceiling at 64 MiB. `syncMirror` returns
+  `oversizedFiles` from the same inventory; after folder indexing, `refreshHost` publishes descriptors/timestamp
+  and notifies descriptor changes before `syncTurnTails` for live top-level heads.
+- A thrown local scan fails before descriptor publication; a resolved `{ok: false}` scan still publishes.
+  Stop/archive eligibility depends on descriptors, not tails. Head-turn refresh follows tail registration;
+  successful completion advances freshness and clears error/backoff without extra discovery/listing.
+- Settings `restart()` increments generation and admits a new pass immediately. A cancelled sync may already have
+  written fetched files into its manifest; while still running and alias enabled, its pass scans only original
+  `changedFolders`, whole-folder without a baseline/subsets. Real stop or removed/disabled alias skips that scan.
+- Only the current generation repairs unindexed/ghost folders and deletes missing folders. `hostScans` queues
+  per-alias scans across generations, waiting through prior rejection before reading indexed folders, repairs or
+  subsets. Writer serialization orders individual writes, not whole workers; mirror fetches and other aliases
+  remain independent.
+- The scan queue survives restart and releases its last settled entry. Queued work rechecks stop, alias and
+  generation; another cancellation reduces it to original changed folders, and an empty set spawns no worker.
+  Cancelled scans cannot repopulate `checkedGhostFolders` cleared by restart.
+- Removed-alias pruning chains behind its queued scan, catching rejection and rereading keys for late writes;
+  without a scan it drops immediately. Chained drops skip stopped/re-enabled hosts and notify on deletion. Peers
+  continue; removing the last host still prunes without SSH/timer.
+- Waiting behind a scan of the same alias keeps `refreshHostNow` returning `in-flight`, potentially through
+  `SUBSET_SCAN_TIMEOUT_MS` (10 minutes), beyond Archive's unchanged `REMOTE_STOP_SYNC_TIMEOUT_MS` (20000). No extra
+  retry/timeout is supplied by the scan queue.
+- Cancelled passes that already scanned report a change and notify. A cancelled `refreshHostNow` returns
+  `in-flight` after restart so Archive retries, and `stopped` only while stopped. Generation guards protect
+  in-flight flags and head-turn publication; see `test/remote-turn-tail-followups-972.test.js`.
+- Turn-state tails stay outside `projects/`, in `remote/<alias>/turn-state/<rel>.tail`, with a separate manifest
+  and `partial: true`. Only `turnOnly` task-worker reads receive them: ordinary inventory/subsets, indexing,
+  search, viewer, counts, continuation and startup paths must never treat a tail as a complete transcript.
+- `readTurnTail` uses the existing bounded/cancellable binary SSH runner and `tail -c (TURN_TAIL_BYTES + 1)`;
+  `TURN_TAIL_BYTES` is 256 KiB plus one alignment byte on the wire. Discard through the first newline before atomic
+  replacement; no newline gives an empty unknown tail, and trailing incomplete JSON goes to the existing turn
+  reader.
+- Records larger than the tail window may leave no usable evidence; never fall back to a full remote read. Tail
+  mtime comes from remote inventory for host-clock ordering. Old complete mirrors remain historical snapshots;
+  fresh unmirrored oversized live heads become placeholders without fabricated counts/continuations.
+- Bootstrap/post-pull `refreshRemoteHeadTurns` prefers tails over cached full copies, honors archives and
+  descriptor liveness, and accepts heads absent from cache. Placeholder ID additions/removals notify projects even
+  on otherwise idle pulls; unchanged placeholders do not trigger that notification.
+- `syncTurnTails` is serial, bounded by `MAX_SESSION_DESCRIPTORS` (200) for descriptors and files: `200 *
+  (TURN_TAIL_BYTES + 1) = 52,429,000` payload bytes, additional to `MAX_CYCLE_BYTES` (256 MiB). Matching size/mtime
+  plus an existing partial file transfers nothing, including after restart; changed tails replace rather than
+  append.
+- Failed tail reads retain old evidence and retry the unchanged remote version; retained evidence is consumed
+  without a runtime stale marker. Deleted/inactive/under-cap tails are removed; failed removals stay in the
+  manifest for retry. Removal/manifest-write errors warn without failing the host cycle.
+- Per-head tail logs change on success/failure message (including recovery), and forget heads that leave the pass.
+  Cleanup/manifest warnings instead deduplicate by error code/name until recovery. Full-mirror warning throttling
+  remains independent.
+- `stop()` invalidates generation/releases refresh guards before cancelling SSH; tail loops check cancellation
+  before and after each read, preventing stale publication or further heads after restart.
+  `test/remote-oversized-turn-699.test.js` uses injected SSH children, disposable files and the real task-record
+  worker.
 
 ### Remote hosts — incremental fetch (issue #257)
 
-**The fetch itself is now incremental for a growing transcript; the parse
-downstream of it is not (still issue #216's second half, unchanged).**
-Measured 2026-09-11 (v0.0.76, main.log): 65 poll cycles in 19 min, one live
-session's transcript re-`scp`'d whole in 52 of them — the dominant ssh
-traffic of the app, since a session that keeps writing never stops being "the
-one changed file" for `syncMirror`.
-
-- **Decision, per file, in `remote-mirror.js`'s `syncMirror`.** For a `rel`
-  already in the manifest (`previous[rel]` exists) whose remote `size` grew
-  and whose remote `mtimeMs` did not go backward (`meta.mtimeMs >=
-  prev.mtimeMs`), and whose **on-disk mirrored file still has exactly
-  `prev.size` bytes** (`fs.statSync(localPath).size === prev.size` — the
-  cheap proxy for "the manifest's record of this file is still true"),
-  `syncMirror` fetches only `[prev.size, meta.size)` and appends it, instead
-  of re-pulling the whole file. `.meta.json` sidecars are excluded outright
-  (small, never worth the extra round-trip logic).
-- **Invalidation rule — full fetch, never a range, when any of these hold:**
-  remote size shrank (`meta.size < prev.size` — rotation or truncation);
-  remote size is unchanged but `mtimeMs` differs (a same-size rewrite, not an
-  append — nothing to safely append to); `prev` doesn't exist yet (first
-  pull for this file); the rel is a `.meta.json` sidecar; or the local
-  mirrored file's on-disk size doesn't match `prev.size` (someone or
-  something touched the mirror out of band since the manifest was written —
-  a crash mid-write, a manual edit). **Mtime alone is not trusted as proof of
-  an untouched prefix** — a rewrite that happens to grow the file could carry
-  any mtime, and `find -printf %T@`'s resolution/clock skew across hosts is
-  not something this code verifies further; the *size* check against the
-  actual on-disk file is what protects the prefix, mtime only screens out the
-  going-backward case cheaply before bothering to `stat()`.
-- **The range fetch itself lives in `remote-transport.js`.**
-  `createSshTransport().fetchIncremental(alias, requests, destRoot)` takes
-  `requests: [{ rel, offset }]` and, per file, runs a single `ssh` command —
-  `` tail -c +${offset + 1} '.claude/projects/<rel>' `` (1-indexed: byte
-  `offset+1` is the first new byte) — capturing stdout as a raw `Buffer`
-  (`run(..., { binary: true })`), never through the utf8 string path the
-  inventory/list command uses, so a byte range that happens to split
-  multi-byte content is preserved exactly. The result is written
-  copy-then-append-then-rename: `fs.copyFileSync(dest, dest+'.part')`,
-  `fs.appendFileSync` the new bytes, `fs.renameSync` over `dest` — the
-  previous mirror is only ever replaced by that final atomic rename, so any
-  failure before it (ssh exit code, timeout, a size cap on the range output,
-  a disk error mid-append) leaves `dest` byte-identical to before the call
-  and removes the `.part`. A transport with no `fetchIncremental` (an older
-  fake in a test) gets the same files routed through `fetchFiles` instead —
-  additive, matching the `fileSubsets` precedent above.
-- **Cycle bytes are now the transfer size, not the remote file size** — an
-  incremental candidate counts against `MAX_CYCLE_BYTES` as `meta.size -
-  offset`, not `meta.size`. Counting the full remote size would silently
-  undo the point of this feature: a 60 MB transcript that only grew by 4 KB
-  would otherwise still eat 60 MB of a cycle's 256 MB budget.
-- **`cycleFull` is no longer a single sticky flag (issue #257).** The old
-  loop set one `cycleFull` boolean the first time a file didn't fit either
-  the file-count or the byte ceiling, and every file listed after it in host
-  `find` order was deferred too — even a much smaller file that would still
-  fit the remaining budget. `syncMirror` now (a) sorts every candidate
-  ascending by transfer size, transcripts before `.meta.json` sidecars (same
-  priority the sidecar fix already established), and (b) checks each file
-  independently against the remaining count/byte budget with no flag
-  latching a permanent "no more this cycle" state — a file that doesn't fit
-  is deferred on its own, the next (larger-or-equal, after sorting) file is
-  still evaluated on its own merits. Proven by
-  `test/remote-mirror.test.js`'s "a single large straggler never defers a
-  smaller file that still fits the cycle budget" (five 60 MB files plus one
-  10 MB file, budget 256 MB — the 10 MB file is always fetched, regardless of
-  where it sits in host order).
-- **A skip/defer that recurs every cycle logs once per doubling of its streak,
-  not once per cycle.** Same motivation as `onHostFailure`'s throttling in
-  `remote-index.js` (issue #215) — a transcript permanently over
-  `MAX_FILE_BYTES`, or a file that keeps losing the cycle-budget race, would
-  otherwise produce one warning per poll forever. `bumpStreak(manifestPath,
-  rel)` in `remote-mirror.js` keeps an **in-memory-only** `Map<manifestPath,
-  Map<rel, count>>` (module-level; same durability tradeoff as
-  `remote-index.js`'s `hostBackoff` — lost on restart, which just logs once
-  again, cheap) and logs on count 1, 2, 4, 8, 16, ... A file that stops being
-  skipped/deferred has its streak dropped (`pruneStreaks`), so a later
-  recurrence logs fresh rather than resuming at its old tier. An oversized
-  file's streak also remembers the size and mtime it was last logged with: a
-  cycle that finds the same values never logs, so a stable oversized
-  transcript warns once per process; after either changes, the next cycle
-  whose count is a tier logs it, even if the change happened between tiers
-  (#1037,
-  `test/remote-mirror.test.js` "an oversized file warns again only after its
-  size or mtime changes"). Deferrals keep the plain doubling.
-- **Mutation-proven**: setting the incremental branch's `offset` to `0`
-  instead of `localSize` (i.e. breaking the range start so it always starts
-  from byte 0) reddens `test/remote-mirror.test.js`'s "a transcript that only
-  grew is fetched incrementally: only the new bytes are requested" — the
-  fake transport's recorded `bytesRequested` no longer matches the actual
-  growth (measured 4168 vs the expected 4096 for a 4 KB append with the
-  mutation live).
-- **Still out of scope**: parsing only the appended bytes. The mirrored file
-  on disk is now correct (fetched incrementally, but byte-identical to a
-  full fetch), and an incrementally-updated file still reaches
-  `scanFoldersViaWorker`/`readSessionFile` through the exact same
-  `fetched` → `changedFolders`/`changedFilesByFolder` → `fileSubsets` path a
-  fully-fetched file does (`syncMirror`'s return shape is unchanged by fetch
-  mode) — so the file-level rescan from issue #216 already re-reads only
-  this file, but still reads *all* of it, not just the new lines. Parse cost
-  is therefore unchanged by this issue; issue #216's second half remains the
-  place to fix that.
-- **Gap closed by issue #278 (below)**: a remote session with a live
-  descriptor (`~/.claude/sessions/<pid>.json`) but no `.jsonl` written yet (a
-  session that was launched but has not been prompted) used to be invisible —
-  `LIST_COMMAND`'s `find .claude/projects` only ever sees files that exist.
-  Observed 2026-09-11; not addressed by issue #257 itself, since fixed by a
-  placeholder session synthesized from the descriptor alone.
+- `syncMirror` uses a range only for a non-sidecar with a prior manifest entry, remote growth, nondecreasing mtime
+  and local `stat.size === prev.size`; offset is that local size. New files, shrink, equal-size changed-mtime
+  rewrites, backward mtimes, sidecars and local size mismatch require full fetch.
+- Local size checks detect length mismatch, not prefix identity; nondecreasing remote mtime does not prove
+  append-only content. A growing rewrite or same-size local edit can evade these checks. No prefix hash or remote
+  clock/resolution verification protects this incremental fetch path.
+- `fetchIncremental(alias, [{rel, offset}], destRoot)` runs one SSH `tail -c +<offset+1>` per file and captures raw
+  Buffers, preserving split UTF-8 bytes. `MAX_RANGE_FETCH_BYTES` bounds output. Copy the old file to `.part`,
+  append bytes, then `renameWithRetry`; failed SSH/timeout/cap never replaces dest, and failed local placement
+  removes `.part`.
+- Without `fetchIncremental`, transports fall back to `fetchFiles`. Cycle accounting uses transfer size (`meta.size
+  - offset` for ranges), under `MAX_CYCLE_FILES` (500) and `MAX_CYCLE_BYTES` (256 MiB). Sort transcripts before
+  sidecars, then ascending transfer size; test each candidate independently, never latch a sticky `cycleFull` after
+  one deferral.
+- `bumpStreak` tracks skips/deferrals only in memory by manifest path and rel; warn at 1, 2, 4, 8, … .
+  `pruneStreaks` drops ceased streaks, and restart starts fresh. Oversized files additionally compare last-logged
+  size/mtime: stable ones warn once per process; changed ones warn at the next doubling tier. Deferrals keep plain
+  doubling.
+- Both fetch modes feed the same `fetched` → `changedFolders`/`changedFilesByFolder` → `fileSubsets` path; parsing
+  still reads the complete changed file. `test/remote-mirror.test.js` pins requested append bytes, smaller-file
+  admission and oversized-warning suppression; `test/remote-transport-incremental.test.js` pins binary
+  append/atomic failure behavior.
 
 ### Remote hosts — descriptor-only sessions (issue #278)
 
-A CLI launched in tmux on the host writes its descriptor
-(`~/.claude/sessions/<pid>.json`) immediately; the transcript
-(`~/.claude/projects/<encoded cwd>/<sessionId>.jsonl`) only appears after the
-first prompt. Measured 2026-09-12 on host `planificator`: launched 00:47,
-invisible in the sidebar (and unstoppable) until a first prompt at 00:50
-created the `.jsonl`; a manual host refresh did not help.
-
-- **`descriptorOnly` is computed in `remote-transport.js`'s `listFiles()`**,
-  against the SAME ssh call's own inventory — no second round trip.
-  `transcriptSessionIds(files)` collects every inventory rel's basename (minus
-  `.jsonl`); a session whose `sessionId` is not among them gets
-  `descriptorOnly: true` on the object `parseSessions()` already produced.
-  Dead descriptors (`ALIVE:0`) are dropped exactly as before — that filter
-  runs first, inside `parseSessions()`, unchanged.
-- **The placeholder itself is synthesized in `remote-index.js`**, lazily, from
-  the latest published descriptor inventory — never persisted, never mirrored.
-  `getPlaceholderSessions(alias)` filters `descriptorOnly` sessions that also
-  carry a `cwd` (nothing to group under, otherwise) and builds a session-shaped
-  object via `buildPlaceholderSession()`: `sessionId` is the descriptor's own
-  id (parseSessions already requires one; a `pid:<n>` fallback exists only for
-  a descriptor shape this build has never produced — that path cannot
-  smoothly replace itself once a transcript appears, since the real row's id
-  would then differ from the placeholder's `pid:<n>`),
-  `folder` is `encodeProjectPath(cwd)` (the same derivation a real session's
-  folder gets), `remoteDescriptorSeen: true`, `status`/`statusUpdatedAt` from
-  the descriptor, `placeholder: true`, and `summary` set to the cwd's
-  basename. `getAllPlaceholderSessions()` aggregates across every alias
-  `remoteSessions` currently knows about.
-- **`main.js`'s `mergePlaceholderSessions(projects)` folds these into the
-  `get-projects` payload**, BEFORE `annotateRemoteAttachable()` runs — so a
-  placeholder gets the exact same `status`/`remoteAttachable`/`remoteActiveAt`
-  annotation a real remote session does, off the same descriptor. For each
-  placeholder it finds the project group matching `remoteAlias` +
-  `projectPath` and appends the session (skipping it if a real session with
-  the same id already won the race), or creates a new project group when the
-  host has no other indexed session under that cwd yet.
-- **Replacement is "same id, same row", not a swap main.js orchestrates.**
-  Once the transcript is scanned, the very next `listFiles()` cycle sees the
-  matching inventory entry and reports `descriptorOnly: false`, so
-  `getPlaceholderSessions()` simply stops offering that session — and the real
-  row (now present via `buildProjectsFromCache()`, same `sessionId`) is what
-  the sidebar's key-by-`sessionId` render already treats as the same row. No
-  code anywhere diffs "was this a placeholder a moment ago" — there is nothing
-  to reconcile because only one of the two sources is ever offering that id at
-  a time.
-- **`open-terminal`'s remote-attach lookup had to change to reach this row at
-  all.** It used to derive the alias solely from `getCachedFolder(sessionId)`
-  (a `session_cache` row) — a placeholder has none, by design (nothing is
-  mirrored or indexed for it), so that lookup silently found nothing and fell
-  through to the local-spawn path instead of attaching. It now falls back to
-  `remoteIndexer.findSessionAlias(sessionId)` — a plain in-memory scan of the
-  last known descriptors — whenever `getCachedFolder` returns nothing at all
-  (a folder that IS cached but local is left alone: `alias` stays `null`,
-  exactly as before).
-- **Stop, delete-guard and the DOM row needed no such fix.** `remote-stop-session`
-  and the sidebar's `resolveSessionStop`/`stopBeforeArchive` already take
-  `alias`/`sessionId` straight from the session object the renderer holds, never
-  from a DB lookup — a placeholder's `remoteAlias` is set directly by
-  `mergePlaceholderSessions`, so stop works unmodified. `read-session-jsonl`
-  (transcript viewer), `list-subagents` and the subagent-meta paths all key off
-  `getCachedFolder`/`getCachedSession`/`getCachedByParent`, which return
-  nothing for an unindexed id and already degrade to an error object rather
-  than throwing — a placeholder is skipped there, not crashed, with no code
-  change needed. The one renderer-side change is `sidebar.js`'s
-  `buildSessionItem`: the `.session-jsonl-btn` ("View messages") is not
-  rendered for a `session.placeholder` row, since there is nothing to view yet.
-
-- **A remote project is never "missing".** `buildProjectsFromCache` sets
-  `missing: false` for any aliased row. Probing the local filesystem for
-  `/srv/supervision` would flag every remote project missing and offer it to the
-  missing-project remap UI, which rewrites transcripts for a path this machine
-  never owned. Sidebar grouping is keyed on `alias + projectPath`, not
-  `projectPath` alone, so two hosts holding the same absolute path stay two groups.
-
-- **Switchboard never stores, reads or displays an SSH credential.** A host row
-  is an alias and a label. Resolution (user, port, key, agent, proxy) stays in the
-  user's `~/.ssh/config`, which is already on the sensitive-path denylist
-  (`SENSITIVE_PATH_PATTERNS` in `ipc-path-validator.js`, checked through `isSensitivePath` in `main.js`) and stays there. The alias is passed
-  as its own argv element, never concatenated into a shell string; a remote
-  relative path is validated by `isSafeRelPath` before it is joined onto a local
-  directory or handed to `scp` (OpenSSH 9 runs scp over SFTP, where quoting would
-  become part of the name — the validation is the guard, not quoting).
-
-- **Session descriptors ride the SAME ssh call as the inventory (issue #211)
-  — never a second connection.** The CLI writes one descriptor file per live
-  session to `~/.claude/sessions/<pid>.json` on the remote host, alongside
-  unrelated `*.key` secret files (mode 600) in the same directory.
-  `remote-transport.js`'s `LIST_COMMAND` is a
-  single shell command: the existing `find .claude/projects`
-  inventory, then a `printf` of a marker line, then a bounded pull of
-  `.claude/sessions`. `listFiles(alias)` still spawns exactly one `ssh` — the
-  test "listFiles spawns one bounded ssh…" in `test/remote-transport.test.js`
-  asserts both `find .claude/projects` and `find .claude/sessions` appear
-  inside that single command string.
-  - **The two halves fail independently, in opposite directions — neither
-    direction should be mistaken for the other.** The inventory `find` is
-    followed by `|| exit $?`: if it fails (missing `.claude/projects`, an
-    unmounted home, a permission change or a BusyBox `find` with no `-printf`),
-    the whole command aborts immediately with that `find`'s own exit status —
-    `listFiles` still throws and `syncMirror` still refuses to touch the local
-    mirror, exactly as before issue #211 introduced the sessions pull. The
-    sessions half's own failure (a missing or unreadable `.claude/sessions`)
-    is independently swallowed (`2>/dev/null`, and the final pipeline's exit
-    status is the trailing `while` loop's, not `find`'s) and degrades to zero
-    descriptors without affecting the inventory half. Before this fix, the `;`
-    between the two stages let the sessions half's `while` loop mask a failed
-    inventory `find` — an unreachable/misconfigured host's inventory failure
-    was silently read as "nothing remote exists", which `syncMirror` then
-    read as license to delete every locally mirrored file for that host.
-  - **The marker (`SESSIONS_MARKER = '\u0001SWITCHBOARD-SESSIONS\u0001'`)
-    cannot collide with real descriptor content, by construction.** It is
-    wrapped in a raw SOH control byte (0x01) on each side — written in source
-    with an explicit `\u0001` escape, not a raw byte, so the constant stays
-    legible in a diff — sent to the shell as `\001` inside a `printf` format
-    string. Valid JSON text can never contain a raw, unescaped control byte —
-    the JSON spec requires control characters inside a string to be escaped
-    (per RFC 8259 section 7) rather than appear as a raw byte — so no
-    legitimate descriptor line can ever contain the two raw 0x01 bytes that
-    frame the marker. `splitListOutput(stdout)` (`remote-transport.js`) only
-    accepts a marker occurrence preceded by a newline (or at byte offset 0 —
-    the legitimate case when the inventory `find` found zero files) and
-    followed by a newline, consuming that trailing newline into the boundary;
-    a marker substring that doesn't sit on its own line, or an absent marker
-    (an unexpected truncation), both degrade to treating the whole stdout as
-    the inventory block and return `sessionsBlock: ''` rather than throwing —
-    `parseInventory` keeps working exactly as before on the degraded input.
-  - **The command assumes a POSIX-sh-compatible remote login shell.** `;`,
-    `||`, pipes, `2>/dev/null` and `while … do … done` are `sh`/`bash`/`dash`/
-    `ksh` syntax, not portable to `fish` (different loop syntax, no `do`/`done`)
-    or `csh`/`tcsh` (different control-flow syntax entirely) — a host whose
-    login shell is one of those would get a syntax error from `ssh`, whereas
-    the pre-#211 command (a single `find` invocation with no shell operators
-    at all) was portable to any shell. No such host is declared today; this is
-    a known, undemonstrated limitation, not something this change attempts to
-    fix.
-  - **`-name '[0-9]*.json'` is the only thing standing between this feature and
-    reading a `.key` secret file** — it structurally cannot match any `*.key`
-    filename regardless of the digit-prefix part, because the extension itself
-    is wrong. This is a property of the glob, not an added exclude-filter.
-    Pinned by two tests in `test/remote-transport.test.js`: an exact-string pin
-    of `LIST_COMMAND` (so widening the glob, or swapping the `find`+`head -c`
-    pipeline for a bare `cat *`, changes the string and fails immediately), and
-    a belt-and-suspenders `!LIST_COMMAND.includes('.key')` check that survives
-    unrelated wording changes.
-  - **Byte and count caps are enforced remotely, in the shell command itself**
-    (defense in depth, not just in JS): `head -c 8192 "$f"` bounds each
-    descriptor, `head -n 200` bounds the count. Worst case the sessions payload
-    adds ≈ 200 × 8193 ≈ 1.64 MiB to a cycle, comfortably under the existing
-    8 MiB `MAX_LIST_BYTES` combined-output cap on its own — so this addition
-    cannot by itself push a cycle over that cap. A projects inventory already
-    near 8 MiB could still combine with this to overflow, but that is the
-    pre-existing risk of an oversized inventory, not a new failure mode.
-    `LC_ALL=C sort` orders the descriptor files deterministically (byte order,
-    not locale-dependent) — cosmetic, but keeps test/log output stable.
-  - **A missing or unreadable `~/.claude/sessions` degrades to zero
-    descriptors instead of failing the whole cycle.** The sessions half is a
-    pipeline ending in `while IFS= read -r f; do …; done`, whose exit status is
-    the *loop's* status (0, even on empty input) — not the `find`'s. `find`'s
-    own stderr is swallowed by `2>/dev/null`, so a missing directory produces
-    empty stdout and exit 0. The two `find` stages are joined by `;`, not
-    `&&`, and deliberately carry no `set -e`/`pipefail` — a failure in the
-    sessions half must never fail the inventory half it rides alongside.
-  - **`parseSessions(block)` preserves every field verbatim** — the schema
-    belongs to the CLI, not to Switchboard — validating only `pid` (positive
-    integer) and `sessionId` (non-empty string) before accepting a line.
-    Malformed lines (a `head -c`-truncated descriptor produces incomplete
-    JSON) are dropped with a **fixed, generic warning string only** — never the
-    raw line, the parsed object, or any field value — because descriptor
-    content must never be logged. `listFiles`'s return contract changed from a
-    plain array to `{ files, sessions }`; every stub of `transport.listFiles`
-    across `remote-mirror.test.js`, `remote-index.test.js` and
-    `remote-indexing-e2e.test.js` was updated to match in the same change.
-  - **A descriptor's pid is checked for liveness on the host itself (F9,
-    audit-fable-2026-09-11)** — until this fix `parseSessions` kept every
-    descriptor unconditionally, so a killed remote CLI's file (deleted only on
-    a clean exit, same as the local one — see `.ai/contexts/cli-session-state.md`)
-    surfaced as permanently live, and `sidebar.js`'s host-dot `liveCount`
-    counted it. `LIST_COMMAND`'s per-file loop now emits one more line after
-    each descriptor: `printf '\002ALIVE:%s\n' "$( [ -d "/proc/$pid" ] && echo
-    1 || echo 0 )"`, `$pid` taken from the filename via `basename "$f" .json`
-    — no second ssh round trip. `parseSessions` matches that exact
-    `ALIVE:0`/`ALIVE:1` line immediately following a descriptor,
-    consumes it either way (so it can never itself be mis-parsed as a bogus
-    descriptor), drops the descriptor on `ALIVE:0`, and counts the drops in
-    its returned `dropped` field; `listFiles` logs `dropped N dead session
-    descriptor(s)` when non-zero. **Backward compatible by construction, not
-    by a version check**: a descriptor with no marker line following it (an
-    older host script, or simply the last line of the block) is kept exactly
-    as before — the absence of the marker is the compatibility signal, there
-    is no protocol version field.
-  - **`remote-index.js` keeps the latest descriptors per alias, keyed and
-    pruned exactly like folder keys.** `createRemoteIndexer()`'s private
-    `remoteSessions` map is set from `result.sessions` inside `refreshHost()`
-    and read back through `getRemoteSessions(alias)` (defaults to `[]` for an
-    alias never refreshed). `pruneUnknownAliases()` deletes its entries for any
-    alias no longer declared, the same pass that prunes folder keys, so the map
-    cannot grow unboundedly across host-list edits. Attach now exists off this
-    data (issue #221, below); capacity tiers and a liveness badge in the UI
-    (#218, #212) still don't.
-    **Corrected 2026-09-10 (issue #252): failed pulls never clear this map.**
-    Since #972, a successful mirror/index pass publishes descriptors before tail
-    reads, with its own publication timestamp. A local scan exception still fails
-    before publication. `refreshHost()`'s failure path used to also do `remoteSessions.set(alias,
-    [])`, so one transient ssh timeout wiped every live descriptor and
-    `annotateRemoteAttachable` (`main.js`) then found none — every remote
-    session read as non-attachable for the whole backoff window even though
-    the tmux sessions were alive (field incident 2026-09-10 17:41). The wipe is
-    removed from both `refreshNow()`'s and `refreshHostNow()`'s catch blocks;
-    `getRemoteSessions(alias)` on a pull failing before publication returns the previous
-    `sessions` list unchanged, the previous `at`, and the fresh `error` from
-    `hostBackoff` — the host dot already renders `error` as "unreachable", so
-    the UI signal is unchanged, only the underlying data survives. Attach
-    itself is the honest failure mode for a genuinely dead host: it tries the
-    stale descriptor and the ssh call inside it fails. A host that is
-    disabled or removed is still pruned by `pruneUnknownAliases()`, unaffected
-    by this change. Proven by `test/remote-index.test.js` ("getRemoteSessions
-    keeps the last known descriptors, not wiped, after a cycle where sync()
-    throws").
-  - **Remote hosts — meta.json sidecars (issue #244).** A subagent's agent
-    type lives in a sidecar `agent-<id>.meta.json` next to its transcript,
-    read by `readSubagentMeta()` (`read-session-file.js`). `LIST_COMMAND`'s
-    projects `find` matches `*.jsonl` **or** `*.meta.json`, and
-    `isSafeMirrorRelPath` (`remote-hosts.js`) — not `isSafeRelPath` — gates
-    both in `parseInventory` and in `remote-mirror.js`'s inventory filter and
-    fetch queue, so the sidecar rides the same `scp` path as its transcript
-    and lands in the same mirrored directory (no path-layout code needed:
-    `fetchOne` already preserves the full relative path). `isSafeRelPath`
-    itself is untouched on purpose — `remote-watch.js` still imports it
-    directly, so a `.meta.json` write on the host is never classified as
-    project activity; the sidecar only ever arrives on the next inventory
-    refresh. Inside `syncMirror`, transcripts are sorted ahead of sidecars
-    before the per-cycle budget (`MAX_CYCLE_FILES`/`MAX_CYCLE_BYTES`, #238) is
-    applied, so a flood of tiny sidecars can never push a transcript out of a
-    full cycle. A sidecar that arrives (or leaves) on its own — the transcript
-    itself unchanged — is reported to the indexer under its **transcript's**
-    rel path, not its own, because `readSubagentMeta()` in the transcript's
-    row is what actually needs re-deriving.
+- External (unverified) CLI assumption: a live CLI may publish `~/.claude/sessions/<pid>.json` before its
+  first-prompt transcript `~/.claude/projects/<encoded cwd>/<sessionId>.jsonl` exists; descriptor-only sessions
+  must remain visible and stoppable. The descriptor directory may also hold `.key` secrets (reported mode 600);
+  exclusion must not depend on mode.
+- `listFiles()` marks `descriptorOnly` against its same-call inventory via `transcriptSessionIds(files)` (JSONL
+  basename without extension), after `parseSessions` drops dead descriptors. No second round trip discovers missing
+  transcripts.
+- `getPlaceholderSessions(alias)` lazily builds nonpersisted, nonmirrored rows for descriptor-only sessions with a
+  nonempty string cwd; `getAllPlaceholderSessions` aggregates known aliases. `buildPlaceholderSession` uses
+  descriptor ID, `encodeProjectPath(cwd)`, descriptor status/timestamp, `remoteDescriptorSeen: true`, `placeholder:
+  true`, cwd-basename summary and zero messages.
+- The `pid:<n>` fallback in `buildPlaceholderSession` is unreachable from valid `parseSessions` output; it cannot
+  smoothly replace itself with a real transcript UUID. Preserve the descriptor's session ID for row identity.
+- `mergePlaceholderSessions` runs before `annotateRemoteAttachable`, groups by `remoteAlias` plus `projectPath`,
+  and creates missing groups. It skips any same-ID real row already present; the sources can overlap. A later
+  inventory clears `descriptorOnly`, and the sidebar keeps the same session-ID row identity.
+- `open-terminal` uses the cached remote folder alias, or `findSessionAlias(sessionId)` only when no cached folder
+  exists. A cached local folder never falls through to remote descriptor lookup.
+- Stop paths use the renderer's alias/session ID and support placeholders without a DB row. With no cached folder,
+  `read-session-jsonl` returns an error, `list-subagents` returns `[]`, and missing/unreadable subagent metadata
+  readers return null. `buildSessionItem` hides `.session-jsonl-btn` for `session.placeholder`.
+- Remote projects use `missing: false`: never test their cwd on the local filesystem or offer local missing-project
+  remap. Group identity includes alias and project path, keeping identical paths on different hosts separate.
+- Host settings store alias/label/enabled, never SSH credentials. SSH resolves user/port/key/agent/proxy through
+  `~/.ssh/config`; `SENSITIVE_PATH_PATTERNS` in `src/main/shared/ipc-path-validator.js` blocks `.ssh/` paths
+  through main's `isSensitivePath`. Alias is its own argv element, never shell-concatenated; validate relative
+  paths before local joins or scp.
+- External (unverified) OpenSSH assumption: default scp uses SFTP, where extra shell quotes become filename bytes.
+  Keep the validated scp remote operand unquoted; legacy SCP retry is described under "Remote hosts — legacy SCP
+  fallback".
+- **Remote SSH hosts (issue #211)**: session descriptors ride the same `LIST_COMMAND` SSH inventory call, never a
+  second connection. The command finds projects, prints `SESSIONS_MARKER`, then pulls bounded descriptor files;
+  `listFiles` returns `{ files, sessions }`, including in transport stubs.
+- The halves fail independently: inventory `find … || exit $?` aborts with its own status, so a failed listing
+  never authorizes mirror deletion. Descriptor `find` suppresses stderr and ends in a while-loop pipeline;
+  missing/unreadable sessions degrade to zero descriptors. Keep the separating semicolon and no `set -e`/`pipefail`
+  for that half.
+- `SESSIONS_MARKER` is `\u0001SWITCHBOARD-SESSIONS\u0001` (SOH bytes, explicit source escapes, shell printf octal
+  escapes); valid JSON cannot contain those unescaped controls. `splitListOutput` accepts only a standalone marker
+  line (start or preceding newline, followed by newline), consuming its trailing newline. Missing/embedded marker
+  treats all stdout as inventory and returns an empty sessions block without throwing.
+- External (unverified) host requirement: `LIST_COMMAND` assumes a POSIX-sh-compatible login shell and GNU-style
+  `find -printf`; fish/csh syntax and incompatible find implementations can fail the inventory. No login-shell
+  portability is established by the JavaScript parser.
+- Descriptor selection is `-maxdepth 1 -type f -name '[0-9]*.json'`: never broaden it to `cat *` or include `.key`
+  secrets. `test/remote-transport.test.js` pins exact `LIST_COMMAND` and absence of `.key`; shell tests exclude
+  secret files, directories and symlinks.
+- Shell caps are `MAX_SESSION_DESCRIPTORS` (200) and `MAX_SESSION_DESCRIPTOR_BYTES` (8192), sorted with `LC_ALL=C
+  sort`. Descriptor output costs at most `200 * (8192 + 1 + 9) = 1,640,400` bytes (content, newline, STX
+  `ALIVE:0|1` line), plus the sessions marker; inventory shares `MAX_LIST_BYTES` (8 * 1024 * 1024 decoded
+  characters in the text runner), so combined output can exceed the cap.
+- `parseSessions` preserves CLI fields, requiring only an object with positive integer pid and nonempty string
+  sessionId. Invalid/truncated lines produce fixed generic warnings, never raw lines, objects or field values.
+  Descriptor content must never enter diagnostic logs.
+- `LIST_COMMAND` checks `/proc/$pid` using the descriptor filename and appends STX-prefixed `ALIVE:0|1` in the same
+  call. `parseSessions` consumes only the immediately following exact marker even for malformed JSON, drops on 0,
+  counts `dropped`, and `listFiles` logs the count. No marker keeps the descriptor for compatibility; no
+  protocol-version field is required.
+- **Remote hosts — freshness contract**: `getRemoteSessions(alias)` returns `{sessions, at, error}`, defaulting to
+  `[]`, null, null. Descriptors publish after mirror/index and before tails, with their own timestamp; successful
+  completion advances it again. Failure before publication retains sessions/at and exposes the fresh backoff error.
+  Disabled/removed aliases are pruned; no stale-map growth across host edits.
+- Main projects descriptor freshness/error/profile and the renderer shows host error from the first failure without
+  erasing underlying descriptors. A stale-descriptor attach still attempts its own SSH and can fail honestly.
+  `test/remote-index.test.js` pins retention after sync failure; capability gates are below.
+- **Remote hosts — meta.json sidecars**: `readSubagentMeta` reads `agent-<id>.meta.json` beside the transcript.
+  `LIST_COMMAND`, `parseInventory`, `syncMirror` and fetch queues use `isSafeMirrorRelPath` for JSONL or sidecar;
+  watch activity retains JSONL-only `isSafeRelPath`, so sidecar-only writes wait for inventory refresh.
+- Preserve sidecar relative layout and prioritize transcripts before sidecars under
+  `MAX_CYCLE_FILES`/`MAX_CYCLE_BYTES`. A sidecar arriving or disappearing alone marks its transcript's relative
+  path dirty, never the sidecar path, so the transcript row's type is re-derived.
+- Tests: `test/merge-placeholder-sessions.test.js`, `test/dom-sidebar-remote-placeholder.test.js`
+  (live/stop/status/age, no viewer control, attach click), `test/remote-hosts.test.js`,
+  `test/remote-transport.test.js`, `test/remote-transport-shell.test.js`, `test/remote-mirror.test.js` and
+  `test/dom-sidebar-remote-subagent-attribution.test.js`.
 
 ### Remote hosts — capability tiers (issue #218, first and second slice)
 
-`remote-host-profile.js` is a pure function: `computeHostProfile({ at, error, descriptors })` returns
-`{ tier, tiers, missing }`, the highest of `observe < liveness < inject < attach < launch` that is
-available plus, for every tier above it, the reason it is not. The indexer's `getRemoteHostProfile(alias)`
-feeds it the last cycle's own data (`at`, `error`, live descriptors) and the probe result (`tools`), and the profile
-also returns `blocked` (why nothing could be read, or null) and the normalised `tools`.
-
-- `none`: never synced, or the last cycle failed. A failed `find ~/.claude/projects` fails the whole
-  cycle, so an unreadable projects directory and an unreachable host are not told apart; the ssh error is the reason.
-- `liveness`: at least one live descriptor. `inject`: a live descriptor with a `messagingSocketPath` that is a POSIX
-  absolute path. `attach`: a live descriptor naming a tmux pane with a valid pid (the adapter's own test).
-  The tiers are independent requirements: the reported tier is the highest available one, not the highest contiguous one.
-- `launch`: available under the same rule as attach (probe `tmux: true`, or a live descriptor naming a tmux pane, and not `tmux: false`), and unlike the other tiers it is not withdrawn by a failed last refresh (launch runs its own ssh, as Send does); its reason otherwise starts with "needs tmux on the host". See "Remote hosts — launching a session".
-- A tier that needs a live session reads as missing on an idle host; that is "nothing to read it from", not "unsupported".
-- `annotateRemoteAttachable` (main.js) puts the profile on the project (`remoteHostProfile`). After 3 consecutive failed
-  cycles (`attachBlockReason`), it sets `remoteAttachable: false` plus `remoteAttachBlocked` (the last error) on the
-  session: a single transient poll failure blocks nothing, and the descriptors of the last good cycle are kept.
-  Stop is never blocked, it runs its own ssh. The renderer only shows the strings: the host dot's tooltip (which states
-  the last error from the first failure), the row and badge titles.
-- The new-session button was already disabled for every remote host; it is unchanged.
-- The new-session button was already disabled for every remote host; its title now carries the launch tier's reason.
-- Not done: the launch tier itself (issue #222), multiplexers other than tmux (`parseTmuxField` is the only recogniser).
+- `computeHostProfile({at, error, descriptors, tools})` is pure and returns `{tier, tiers, missing, blocked,
+  tools}`. `getRemoteHostProfile` supplies the published descriptor snapshot and probe answer. Highest available
+  tier follows `observe < liveness < inject < attach < launch`, not a requirement for contiguous lower tiers;
+  `missing` lists tiers above it.
+- `none` means no available tier: never synced, or failed refresh without confirmed launch capability. A refresh
+  error blocks observation/liveness/inject/attach but can leave launch available through a positive tmux probe or
+  valid pane descriptor unless tmux is known false. Unreadable inventory and unreachable host share the
+  refresh-error reason.
+- On a readable host, liveness needs a live descriptor; inject needs one with a POSIX absolute
+  `messagingSocketPath`. Attach accepts `tmux === true` even when idle, or a pane recognized by `parseTmuxField`
+  with valid pid, unless `tmux === false`. Session-level attach still needs its own supported descriptor; absent
+  live-session evidence is not proof of unsupported capability.
+- Launch uses the same tmux evidence, with a refusal reason beginning "needs tmux on the host".
+  `annotateRemoteAttachable` exposes `remoteHostProfile`; `renderProjects` enables remote New session when its
+  launch tier is available, otherwise disables it with that reason. `launchRemoteSession` reaches main's
+  independently gated `remote-launch-session`; only tmux is recognized.
+- `attachBlockReason` blocks after `ATTACH_BLOCK_AFTER_FAILURES` (3), using the observe error, or immediately for
+  known missing tmux. Main sets `remoteAttachable: false`/`remoteAttachBlocked` for otherwise-supported sessions;
+  one transient failure alone leaves attach possible and retains descriptors. The host tooltip shows the first
+  error; row/badge titles explain transcript fallback. Stop runs its own SSH and has no tier gate.
 
 #### The probe and the gates (second slice)
 
-- `PROBE_COMMAND` (remote-transport.js) is its own ssh command, pinned exactly in `test/remote-transport-probe.test.js`;
-  `LIST_COMMAND` is not widened. It prints `tmux=0|1` and `inotifywait=0|1`; `parseProbe` accepts exactly those two
-  lines and `probeTools` throws on a timeout (15 s), a cap overrun (1 KiB), a non-zero exit or any other output. It goes
-  through the same `run()`, so the same ssh binary, `BatchMode` and `ConnectTimeout` apply and no new spawn site exists.
-- The indexer probes after successful mirroring in `refreshHost`, at most every `PROBE_INTERVAL_MS` (6 h). It also probes after a non-transport sync error, then rethrows the original error without changing the mirror or indexed folders. A missing `.claude/projects` directory remains an inventory failure, preserving an existing mirror if the home is unmounted. Changed tools and errors share one renderer notification per cycle; unchanged tools and errors do not notify. Transport errors skip the probe, including forced reconnects and post-launch refreshes;
-  a failed probe is retried after `PROBE_RETRY_MS` (30 min), keeps the previous answer, and never fails the cycle. A
-  forced reconnect re-arms it without forgetting the answer. A removed alias drops its answer. A transport without
-  `probeTools` is skipped.
-- `tools.<name>` is `true`, `false` or `null` (unknown). Only `false` withholds anything. `tmux === false` makes the attach tier
-  unavailable even when a descriptor names a pane, because the attach adapter runs a bare `tmux` over the same
-  non-interactive ssh, so a failing `command -v tmux` there is a failing attach. `tmux === true` makes attach available on
-  an idle host. Liveness is unchanged: it needs a descriptor, which the probe cannot tell.
-- `attachBlockReason(profile, failures)` returns the observe reason from the third failure on (the fallback for a host
-  whose ssh keeps failing, which wins), else the tmux reason when tmux is known missing, else null. The session carries it in
-  `remoteAttachBlocked`; the renderer already opens the transcript and puts it in the row and badge titles.
-- `sendBlockReason(profile)` is the inject tier's reason on a host that was read (`blocked` null), else null: a failing host
-  does not disable Send, which runs its own ssh. The tier is host-level, "some live session reports a socket", so a
-  session without its own socket on a host where another one has one is still offered Send and fails at the click.
-  `session.remoteSendBlocked` disables the button with the reason in its title.
-- Stop has no gate (`test/annotate-remote-tier-gates.test.js` and `test/dom-sidebar-remote-tier-gates.test.js` pin it).
+- `PROBE_COMMAND` is a separate SSH call, never a widened `LIST_COMMAND`, printing only `tmux=0|1` and
+  `inotifywait=0|1`. `parseProbe` requires those two nonempty lines; `probeTools` rejects timeout, cap, nonzero
+  exit or invalid output, using shared `run()`, resolver, BatchMode and ConnectTimeout. Limits:
+  `DEFAULT_PROBE_TIMEOUT_MS` (15000), `MAX_PROBE_BYTES` (1024).
+- `probeHostTools` uses `PROBE_INTERVAL_MS` (6 hours) only after a successful answer with both tools present;
+  failures or a successful missing-tool answer use `PROBE_RETRY_MS` (30 minutes). Failed probes retain the last
+  answer and do not fail the cycle; force re-arms without forgetting it, removed aliases drop it, and transports
+  without `probeTools` skip it.
+- Probe after successful mirror/index/tail work or a non-transport sync error; the latter rethrows the original
+  inventory error and preserves mirror/index. Transport errors skip probes, including force/post-launch refresh.
+  Changed tool/error state coalesces into one cycle notification; unchanged tool/error state does not notify
+  (descriptor changes have their separate earlier notification).
+- Normalized `tools.<name>` is true, false or null. Only known false is a negative tool veto: `tmux === false`
+  blocks attach despite a named pane because both probe and adapter use non-interactive SSH. Positive tmux permits
+  host-level attach on idle hosts; liveness still needs descriptors.
+- `attachBlockReason(profile, failures)` gives the observe reason priority from the third failure, then
+  known-missing tmux, else null; `remoteAttachBlocked` carries it to transcript routing and row/badge titles.
+- `sendBlockReason` returns the inject reason only for a readable host (`blocked` null); host failure leaves Send
+  available to attempt its own SSH. This is host-level evidence: another session's socket can leave Send offered
+  for a socketless session, which then fails at click. `remoteSendBlocked` disables the button and supplies its
+  title; Stop has no gate.
+- Tests: `test/remote-transport-probe.test.js` pins the exact probe; `test/remote-index.test.js` covers
+  scheduling/retention; `test/annotate-remote-tier-gates.test.js` and `test/dom-sidebar-remote-tier-gates.test.js`
+  pin main annotations, rendered button gates/reasons and ungated Stop.
 
 ## Remote hosts — launching a session (issues #218, #222)
 
