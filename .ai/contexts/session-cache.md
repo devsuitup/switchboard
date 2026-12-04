@@ -865,211 +865,156 @@ The Projects read path builds sidebar snapshots while the writer owns durable in
 
 ## Remote SSH hosts (issue #201)
 
-The main-process SSH modules live in `src/main/remote/` (ADR 0005, step 5).
-The activity context keeps `remote-activity.js` at the repository root;
-Touched uses `src/main/changes/remote-touched-files.js`. Bare remote module filenames
-in this document refer to `src/main/remote/` unless another path is given.
+- **Remote hosts**: Main-process SSH modules live in `src/main/remote/` (ADR 0005); bare remote filenames
+  below resolve there. `remote-activity.js` remains at the root; Touched uses
+  `src/main/changes/remote-touched-files.js`.
+- A declared host’s `~/.claude/projects` is mirrored into `<dataDir>/remote/<alias>/projects/` and indexed as
+  an additional projects root for reading, search and metrics.
+- Remote browsing does not resume a mirrored transcript locally: `annotateRemoteAttachable` →
+  `rebindSidebarEvents` routes supported live descriptors to `open-terminal` attach, otherwise to the
+  transcript viewer. Launch and Send have separate IPC; `delete-session-preview` and `delete-session` still
+  refuse remote folders.
+- Without `enabledHosts()`, `start()` returns false: no timer, SSH call or mirror directory. It still starts
+  detached pruning of undeclared/disabled aliases and notifies when indexed folders were dropped.
+- With no remote roots, `resolveFolderDir()` remains `path.join(PROJECTS_DIR, folder)` for local keys;
+  `buildProjectsFromCache`’s directory-root list contains only `PROJECTS_DIR`, with its existing
+  `readdirSync`.
+- Folder keys are `<alias>::<folder>`; `encodeProjectPath`/`sanitizeProjectPath` emit only `[a-zA-Z0-9-]`,
+  excluding `::`. `parseFolderKey` rejects invalid alias prefixes as local; local keys remain unprefixed
+  without migration.
+- `session_meta.sessionId` and `session_cache.sessionId` are global primary keys, not host-qualified. A
+  repeated ID across hosts shares star/title/archive metadata and lets one cached row shadow the other:
+  investigate this when stars or titles fight.
+- External CLI assumption (unverified): generated session IDs are UUIDv4; the schema does not enforce
+  cross-host uniqueness.
+- Periodic pull remains reconciliation/ground truth even with the watch channel; hosts without push rely on
+  it. `normalizeRefreshMs` uses `MIN_REFRESH_MS` (60,000 ms) and `DEFAULT_REFRESH_MS` (300,000 ms).
+- `startProjectsWatcher()` watches local `PROJECTS_DIR`, never the mirror: mirror writes are our own copies,
+  not remote activity.
+- External OS assumption (unverified): `fs.watch` notifications are kernel-local and cannot observe writes
+  across SSH.
+- Tests: `test/remote-index.test.js` rejects unexpected transport/sync calls without hosts;
+  `test/remote-indexing-e2e.test.js` covers folder prefixes through rows, search, metrics and sidebar.
 
 ### Head-turn refresh failures (issue #701)
 
-Remote head-turn refresh is best-effort after a successful mirror/index cycle.
-`remote-index.js` logs each distinct failure once per host until the next
-successful head-turn refresh, which logs one recovery message (#873, #885).
-Failure identity combines `err.code || err.name` with the message after
-normalising digits, bare UUIDs and absolute paths anchored at the start of text,
-whitespace, a quote, `=`, `(` or `:`. Slash and backslash paths are accepted after
-those separators; a single backslash root requires a nonempty path component
-and another backslash, preserving a lone `\n`, `\t` or `\u001b[0m` token.
-Two adjacent escape tokens (`\r\n`, `\n\t`) still normalise as a path, and a
-one-component backslash root (`\tmp`) does not.
-Forward-slash UNC paths normalize at ordinary anchors; `//` is excluded only
-immediately after `:`, preserving `http://` and `file:///` URL hosts (#914).
-Relative paths and URL hosts remain distinct. Each host
-retains at most 20 signatures, evicting the oldest on overflow; alternating
-failures retain their dedup entries within that bound. Warnings keep the
-original diagnostic text. Removing a host and calling
-`restart()` prunes its entries, including when the last host is removed; a
-re-added host warns again. Both `refreshNow` and
-`refreshHostNow` still clear host errors/backoff and advance descriptor freshness.
-`main.js` delegates head-turn selection to `refreshRemoteHeadTurns` in
-`remote-index.js`. For a specific alias with no live descriptors, it returns
-before `getAllMeta` or `getAllCached`; live hosts still scan individually.
-The unscoped snapshot refresh continues to select live heads across aliases.
-`get-task-snapshots` warns if that refresh fails and continues refreshing local
-tasks from readable cache rows. If the local row read also fails, it warns and
-returns the worker's existing snapshots. A per-row child cache read failure skips
-only that row's children, warns once per IPC call and continues with later rows.
-The initial task state (pills and head-turn spinner) therefore loads despite a
-failing refresh, instead of being lost to the renderer's silent snapshot IPC
-rejection catch (`public/task-registry.js`). Remote turn evidence can remain stale
-until a successful refresh; there is no new error panel UI.
-The VM-loaded handler regressions are in `test/main-task-records-wiring.test.js`.
-`test/remote-index.test.js` exercises the shipped helper and both refresh APIs.
+- After mirror/index, head-turn refresh is best-effort: `refreshHost` warns once per distinct failure per host
+  until success, then logs one recovery.
+- Failure signatures combine `err.code || err.name` with the message normalized for digits, bare UUIDs and
+  absolute paths anchored at text start, whitespace, quotes, `=`, `(` or `:`. Warnings retain the original
+  diagnostic.
+- Slash/backslash paths normalize at those anchors. A single-backslash root needs a nonempty component plus
+  another backslash: lone `\n`, `\t`, `\u001b[0m` and one-component `\tmp` stay; adjacent `\r\n`/`\n\t` still
+  normalize as paths.
+- Forward-slash UNC paths normalize at ordinary anchors; `//` is excluded only immediately after `:`,
+  preserving `http://`/`file:///` URL hosts. Relative paths and URL hosts remain distinct.
+- The per-host signature Set has an inline limit of 20 and evicts oldest entries; alternating failures retain
+  deduplication within that bound. `restart()` prunes removed hosts, including the last one; re-adding a host
+  rearms warnings.
+- Despite a head-turn failure, successful `refreshNow`/`refreshHostNow` cycles clear host errors/backoff and
+  advance descriptor freshness.
+- Main delegates to `refreshRemoteHeadTurns`: an explicit alias with no live descriptors returns before
+  `getAllMeta`/`getAllCached`; live hosts scan individually, while unscoped refresh selects live heads across
+  aliases.
+- `get-task-snapshots` warns on remote refresh failure and continues local tasks from readable cache rows; a
+  local cache read failure also warns and returns existing worker snapshots.
+- A per-row child cache read failure skips only that row’s children, warns once per IPC call and continues
+  later rows.
+- These catches preserve initial task pills/head-turn spinner evidence for `public/task-registry.js`, whose
+  snapshot rejection catch is silent. Remote evidence can stay stale until recovery; there is no dedicated
+  error panel.
+- Tests: `test/remote-index.test.js` exercises the shipped helper and both refresh APIs;
+  `test/main-task-records-wiring.test.js` VM-loads the shipped handler and checks preserved snapshots, pills
+  and head-turn evidence.
 
 ### Host display names (issue #677)
 
-`public/utils.js` owns `remoteHostLabel(alias, hosts)` and the renderer's
-display-only host list, updated by `setRemoteHostLabels`. `app.js` seeds it
-from the existing `getSetting('global')` call in `loadProjects` before rendering;
-Settings updates it after a successful global save, before refreshing the sidebar.
-The lookup trims labels, keeps the normalizer's 64-character limit, includes
-disabled hosts and falls back to the alias for blank labels or removed hosts.
-Settings passes its working host list when showing archived rows and a pending
-Check host, so an edited label can be previewed without changing the saved list.
-
-Project headers, session badges, reconnect/launch tooltips, launch/send/stop
-dialogs and action notices use this lookup. HTML templates escape the result;
-other surfaces use `textContent`. The helper is also exported for main-process
-archive errors and `remote-launch.js` / `remote-enrol.js` errors. Those adapters
-receive a `getHosts` callback from main and resolve the current label only for
-display text. Raw SSH diagnostics and example SSH commands retain their alias.
-
-No `remoteLabel` is added to cached project or session payloads. `remoteAlias`,
-`alias::folder`, archived/hidden keys, notice IDs, IPC arguments, SSH arguments,
-logs and traces remain keyed by alias. The Agents roster currently has no remote
-host name field or host-name display. The strip and terminal header show session
-names and paths, without a host name; context-menu action labels are generic.
-
-`test/dom-remote-host-labels.test.js` loads shipped renderer functions with the
-jsdom harness and `loadAppFunctions`, checks real DOM text and clicks through
-the alias-bearing IPC boundary. Backend error tests cover launch refusals,
-attach failures and concurrent checks; `remote-stop-cold-cache.test.js` covers
-the archive refusal through the main handler and sidebar notice.
-
-A declared SSH host's `~/.claude/projects` is mirrored into
-`<dataDir>/remote/<alias>/projects/` and indexed as a **second projects root**.
-Observation only: a remote session is read, searched and counted, never resumed
-or deleted from here.
-
-- **The local path is unchanged when no host is declared.** `remote-index.js`
-  `start()` returns false without arming anything if `enabledHosts()` is empty:
-  no `setInterval`, no ssh, no mirror directory. It still starts a detached
-  prune that reads the indexed folder keys and drops those of an undeclared
-  alias, notifying if it dropped any. `session-cache.js`'s
-  `remoteRoots` map stays empty, so `resolveFolderDir()` is `path.join(PROJECTS_DIR, folder)`
-  and `buildProjectsFromCache`'s root list has exactly one entry — the same
-  `readdirSync` it always did. Proven by `test/remote-index.test.js` (a transport
-  and a `sync` that throw on any call) and `test/remote-indexing-e2e.test.js`.
-
-- **Folder keys are `<alias>::<folder>`.** `encodeProjectPath` emits only
-  `[a-zA-Z0-9-]` (`sanitizeProjectPath` in `encode-project-path.js`), so `::` cannot occur in a local
-  key and a remote key can never collide with one. `parseFolderKey`
-  (`remote-hosts.js`) refuses a prefix that is not a valid alias, so a local
-  folder whose name happens to contain `::` still reads as local. Local rows keep
-  their current unprefixed form — nothing migrates.
-
-- **The primary key is NOT namespaced, and that risk is accepted here in
-  writing.** `session_meta.sessionId` and `session_cache.sessionId` stay global
-  PKs (their `CREATE TABLE` statements, now in `session-index-store.js`). Two hosts whose CLIs generate the same session id
-  would overwrite each other's star, title and archive state, and one host's row
-  would shadow the other's in the sidebar. The ids are CLI-generated UUIDv4 and no
-  collision exists in the measured data (255 transcripts on the probed host, 2026-09-07).
-  Migrating the PK to `(host, sessionId)` touches every table, every IPC payload
-  and every renderer id — it is not worth doing before a second host exists.
-  **If you ever see two sessions fighting over a star or a title, this is why.**
-
-- **The mirror is pulled on a timer, floored at 60 s, as the reconciliation
-  path — it never goes away.** `fs.watch` cannot cross SSH
-  (inotify/FSEvents/ReadDirectoryChangesW are kernel-local), and the local
-  watcher at `main.js` `startProjectsWatcher()` is deliberately not pointed at the
-  mirror — it would fire on our own `scp` writes, not on remote activity.
-  Issue #240 adds a push channel alongside it (below) so a live host is not
-  stale for up to 5 minutes; the pull remains the ground truth and the only
-  path for a host with no push channel (see below).
+- `public/utils.js` owns `remoteHostLabel(alias, hosts)` and the display-only list set by
+  `setRemoteHostLabels`.
+- `loadProjects` seeds labels from its existing `getSetting('global')` result before rendering.
+- Settings updates labels after `saveGlobalSettings` resolves, before sidebar refresh, including its
+  `deferred` outcome during a deletion race; a thrown save never reaches the label update.
+- Labels are trimmed and limited to 64 characters, including disabled hosts; blank labels and removed hosts
+  fall back to the alias. Keep this inline limit aligned with `normalizeHosts`.
+- Settings passes its working host list for Archived and pending Check host previews without changing the
+  saved display list.
+- Project headers, badges, reconnect/launch tooltips, launch/send/stop dialogs and action notices use the
+  lookup; HTML templates escape it, other text surfaces use `textContent` or DOM text properties.
+- The exported helper supplies main archive errors and `remote-launch.js`/`remote-enrol.js` display errors via
+  current `getHosts` callbacks. Raw SSH diagnostics and example SSH commands retain aliases.
+- Never add `remoteLabel` to cached payloads: `remoteAlias`, `alias::folder`, archived/hidden keys, notice
+  IDs, IPC/SSH arguments, logs and traces remain alias-keyed.
+- The Agents roster has no remote host-name field/display; the strip and terminal header show session
+  names/paths without a host name, and context-menu action labels remain generic.
+- Tests: `test/dom-remote-host-labels.test.js` loads shipped functions with jsdom/`loadAppFunctions`, checks
+  DOM text and clicks through alias-bearing IPC. `test/remote-launch.test.js` and `test/remote-enrol.test.js`
+  cover refusal/attach/concurrent-check errors; `test/remote-stop-cold-cache.test.js` covers main archive
+  refusal and sidebar notices.
 
 ### Remote hosts — ssh and scp binaries (issue #359)
 
-`remote-ssh-binary.js` is the one place that decides which `ssh` and `scp` run;
-the order is user-facing and stated in `docs/remote-hosts.md` ("Which ssh and
-scp run"). What the code relies on:
-
-- **One value for every consumer.** The attach PTY is spawned with the home
-  directory as cwd (`main.js` `spawnPty`), the `child_process` sites with the
-  app's cwd. A relative value, or a bare name looked up late, could name two
-  binaries; the resolver therefore returns an absolute path whenever it finds
-  one (the PATH is searched by the resolver itself, relative PATH entries
-  skipped) and ignores a relative `SWITCHBOARD_SSH_PATH`/`SWITCHBOARD_SCP_PATH`
-  with a warning. The bare name is returned only when nothing was found.
-- **scp is given its ssh.** `scp` starts its own ssh from a path compiled into
-  it, not from `SWITCHBOARD_SSH_PATH`; `fetchOne` passes `-S <resolved ssh>` so
-  the copy uses the same client as everything else.
-- **Searched once per process, re-checked with one probe.** A search probes
-  the disk (PATH entries, then the system candidates); on Windows a UNC entry
-  can stall the main thread, and `fetchFiles` copies files in the hundreds. The
-  result is memoised in the module. A path the search found is probed again on
-  each call, one `stat` of a known file, so an `ssh` removed or upgraded away
-  is searched for again instead of failing with `ENOENT` until a restart. A
-  configured value and the bare-name fallback are not re-checked: the first
-  would re-resolve to itself, and the second would redo the whole search on
-  every spawn. `resetResolvedBinaries()` exists for tests, and
-  `createBinaryResolver({ env, platform, isExecutable, log })` gives a
-  resolver with no process state. `main.js` hands it the app log with
-  `setResolverLog`.
-- **No shell.** Every spawn is shell-less. On Windows Node refuses a `.cmd` or
-  `.bat` without a shell (`EINVAL`), so such a value is kept, and a warning
-  says to name an `.exe` instead.
-
-`test/remote-ssh-spawn-sites.test.js` holds the guarantee that nothing bypasses
-the resolver. It parses every main-process module (root `*.js` and `workers/`)
-with espree and eslint-scope and follows the values that reach a spawn:
-
-- **Spawners.** A call is a spawn site when its callee evaluates to a
-  `child_process` or `node-pty` function, however it was reached: a
-  destructuring rename, a member of the `require` result, an alias of the
-  module, an `opts.spawn || …` default. Spawners injected purely through
-  options (`spawnPtyFn`) are listed by hand.
-- **Programs.** Each site's program argument is followed through constants,
-  destructuring, defaults, `path.join`'s last segment, and a local wrapper's
-  callers (`run` in `remote-transport.js`). The verdicts are: a resolver call,
-  another literal (`git`, `powershell.exe`, `process.execPath`), an ssh/scp
-  literal (a bypass), or unresolved. Module names are matched with or without
-  the `node:` prefix.
-- **Failures.** A bypass fails the test, and so does an unresolved site outside
-  `UNRESOLVED_ALLOWED`, where each entry names its enclosing function and why its
-  program is not ssh. A second test fails on a spawning call — a
-  `child_process`/`node-pty` function, or a wrapper in `SPAWN_WRAPPERS` such as
-  `runToExit` — that passes an ssh/scp name as its first argument, in any
-  module; it covers the callers of exported wrappers. Each failure message says
-  what to change.
-- **Enumeration.** The resolver-backed sites are compared to an explicit table,
-  so a new one is noticed. The scanner is itself tested on fixtures that
-  reproduce each known evasion.
+- `remote-ssh-binary.js` is the single resolver for every consumer; preserve the user-facing search order in
+  `docs/remote-hosts.md` (“Which ssh and scp run”).
+- Attach PTYs use home cwd (`main.js`’s `spawnPty` injection); child-process sites inherit app cwd. Resolve
+  found binaries to absolute paths, skip relative PATH entries and ignore relative
+  `SWITCHBOARD_SSH_PATH`/`SWITCHBOARD_SCP_PATH` with a warning; return the bare name only when none is found.
+- `fetchOne` passes `-S <resolved ssh>` to scp so copies use the same SSH client.
+- External scp assumption (unverified): its own default SSH path is compiled in, rather than read from
+  `SWITCHBOARD_SSH_PATH`; keep the explicit `-S`.
+- Search probes PATH entries before system candidates; scp first checks beside configured SSH. The process
+  resolver memoizes searches and rechecks a found path with one file probe per call; disappearance triggers a
+  new search. Configured values and bare-name fallbacks are not rechecked.
+- External OS assumption (unverified): probing a Windows UNC PATH entry can stall main; never repeat the full
+  search for every copied file.
+- Use `resetResolvedBinaries()` in tests or isolated `createBinaryResolver({ env, platform, isExecutable, log
+  })`; main supplies the app logger with `setResolverLog`.
+- Remote spawns are shell-less. On Windows a configured `.cmd`/`.bat` is retained with a warning to name an
+  `.exe`.
+- External Node/Windows assumption (unverified): spawning `.cmd`/`.bat` without a shell fails with `EINVAL`.
+- `test/remote-ssh-spawn-sites.test.js` parses root `*.js` plus recursive `workers/` and `src/` (excluding the
+  resolver) with espree/eslint-scope; keep its nested enumeration and trigger-module guards.
+- Its spawn analysis follows `child_process`/`node-pty` function values through destructuring renames, require
+  members, module aliases and `opts.spawn || …`; purely injected `spawnPtyFn` sites are listed explicitly.
+- Program analysis follows constants, destructuring, defaults, `path.join`’s last segment and local wrapper
+  callers (`run`): resolver, other literal (`git`, `powershell.exe`, `process.execPath`), SSH/SCP bypass or
+  unresolved; module names accept the `node:` prefix.
+- Bypasses and unresolved sites outside `UNRESOLVED_ALLOWED` fail; exemptions name enclosing functions and
+  non-SSH reasons. A separate program-name guard rejects SSH/SCP arguments to spawners and `SPAWN_WRAPPERS`
+  such as `runToExit`, including exported-wrapper callers; failures explain the fix.
+- Keep `EXPECTED_RESOLVER_SITES`, stale-exemption checks and scanner evasion fixtures: new/changed resolver
+  sites must be noticed. Resolver behavior is covered by `test/remote-ssh-binary.test.js`.
 
 ### Remote hosts — legacy SCP fallback (issue #1108)
 
-`fetchOne` retries a timed-out default-protocol copy once with `scp -O`.
-Both attempts use the resolved scp/ssh pair, BatchMode and `fetchTimeoutMs`.
-Timeout and cancellation kill the scp process tree: a detached process group
-on POSIX, `stopProcessTree` (`taskkill /T /F`) on Windows. A stopped child's
-`exit` settles the attempt and destroys its stdout/stderr pipes without waiting
-for descendants to release them. If it already exited, stopping still signals
-its POSIX process group (a missing group is harmless) and settles it directly.
-Windows retains the live-leader guard for PID-based tree termination.
-Its `.part` must be removed before retrying; only exit zero without
-timeout can reach the atomic rename.
-Ordinary SFTP errors and cancellation do not trigger fallback. A failed retry
-leaves any existing mirror intact.
-
-A successful legacy transfer records the SSH alias in `legacyHosts` within
-the transport. Main creates one transport for its lifetime, so later files,
-queued work and later pulls use legacy mode. Only a non-timeout failure in
-remembered legacy mode forgets the alias and tries SFTP once. A legacy timeout
-fails that copy without removing the learned mode or retrying SFTP. Timeouts
-are recorded in `legacyTimedOut` only while the alias has no learned legacy mode;
-every legacy success clears that suppression. This also handles concurrent first
-copies in either completion order: a timeout cannot erase a sibling's success,
-and a later sibling success clears an earlier timeout. Without such a success,
-further SFTP-to-legacy retries stay suppressed until the transport restarts.
-Cancellation increments an epoch checked before
-any retry and kills the trees of copies already in flight. The host profile only
-normalizes alias, label and enabled, so this learned capability is not
-persisted. Incremental SSH range fetches are unchanged.
-
-An unknown/illegal/invalid-option diagnostic naming `O`, or a non-timeout
-failure with a `usage:` line (including localized getopt diagnostics), disables
-legacy retries for that resolved scp executable within the transport. Any
-failed legacy retry preserves the original timeout failure. There is no retry loop;
-an unsupported client continues using its default protocol on later fetches.
+- `fetchOne` retries a timed-out default-protocol copy once with `scp -O`; both attempts use the resolved
+  scp/ssh pair, BatchMode and `fetchTimeoutMs` (default `DEFAULT_FETCH_TIMEOUT_MS`).
+- Timeout/cancellation kills the scp tree: a detached process group on POSIX, `stopProcessTree` with `taskkill
+  /PID <pid> /T /F` on Windows.
+- After stopping, child `exit` settles and destroys stdout/stderr without waiting for descendant pipes.
+  Already-exited children still have their POSIX group signalled (missing groups are harmless) and settle
+  directly; Windows retains the live-leader guard.
+- Remove `.part` before retry; only exit zero without timeout reaches `renameWithRetry`. A failed retry leaves
+  the existing mirror intact.
+- Ordinary SFTP errors and cancellation never trigger legacy fallback.
+- Legacy success records the alias in transport-local `legacyHosts`; main keeps one transport for its
+  lifetime, so later files, queued work and pulls use the learned mode.
+- A non-timeout failure in remembered legacy mode forgets the alias and tries SFTP once. A legacy timeout
+  fails the copy without forgetting learned mode or retrying SFTP.
+- `legacyTimedOut` records timeouts only without learned legacy mode; every legacy success clears it.
+  Concurrent first copies work in either completion order: timeout cannot erase sibling success, and later
+  success clears prior timeout.
+- Without a legacy success, further SFTP-to-legacy retries remain suppressed for that alias until the
+  transport restarts.
+- `cancelInFlight()` increments the epoch checked before any retry and kills in-flight copy trees; it does not
+  dispose the transport.
+- Host normalization stores only alias, label and enabled: learned mode is not persisted. Incremental SSH
+  range fetches retain their separate path.
+- A non-timeout unknown/illegal/invalid-option diagnostic naming `O`, or a `usage:` line (including localized
+  getopt), disables legacy retries for that resolved scp executable in `legacyUnsupported`. Failed legacy
+  retries preserve the original timeout diagnostic; no retry loop, unsupported clients use their default
+  protocol on later fetches.
+- Tests: `test/remote-transport.test.js` covers fallback, learned mode, unsupported clients, cancellation,
+  exit/pipe settlement and mirror preservation.
 
 ### Remote hosts — watch channel (issue #240)
 
