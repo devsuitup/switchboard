@@ -3,6 +3,10 @@ covers:
   - "public/header-controls.js"
   - "public/terminal-manager.js"
   - "public/terminal-replay-queries.js"
+  - "src/main/app/clipboard-ipc.js"
+  - "src/main/app/ipc-activity.js"
+  - "src/main/app/main-hang-watchdog.js"
+  - "workers/main-hang-watchdog-worker.js"
   - "src/main/app/power-log.js"
   - "src/main/terminals/output-buffer.js"
   - "src/main/terminals/pty-size.js"
@@ -29,7 +33,7 @@ control starts a process. A hidden open terminal is revealed for refresh.
 | `src/main/terminals/output-buffer.js` | Main's reattach buffer, filtered with the same matcher. |
 | `src/main/app/power-log.js` | `createPowerLog`: the `[power]` log lines, the `terminal-backlog-request` on resume/unlock, validation of the renderer's `terminal-backlog` summary. |
 | `src/main/app/main-hang-watchdog.js` | The heartbeat buffer, the activity recorder, the stall detector, the bounded `main-hang.log` writer and `startMainHangWatchdog` (#1351). |
-| `src/main/app/workers/main-hang-watchdog-worker.js` | The watchdog thread: one detector check every 500 ms. |
+| `workers/main-hang-watchdog-worker.js` | The watchdog thread: one detector check every 500 ms. |
 | `src/main/app/ipc-activity.js` | `instrumentIpcMain`: records the IPC channel as main's activity around every `ipcMain` invoke handler and every `ipcMain.emit` dispatch. |
 | `src/main/app/clipboard-ipc.js` | The clipboard IPC handlers, their activity names and their `clipboard.*` trace events. |
 | `public/header-controls.js` | The Refresh button's place in `#terminal-header-session`. |

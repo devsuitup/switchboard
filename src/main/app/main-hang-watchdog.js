@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const WORKER_PATH = path.join(__dirname, 'workers', 'main-hang-watchdog-worker.js');
+const WORKER_PATH = path.join(__dirname, '..', '..', '..', 'workers', 'main-hang-watchdog-worker.js');
 const DEFAULT_BEAT_MS = 250;
 const DEFAULT_CHECK_MS = 500;
 const DEFAULT_THRESHOLD_MS = 2000;
