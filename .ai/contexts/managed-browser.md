@@ -64,7 +64,7 @@ process work. No renderer, IPC, settings or session launch calls `open` or `ensu
   `recoverPending`, reuse of a live verified browser, otherwise port, discovery, spawn.
   Readiness polls inside a 20 s budget. Chromium's sandbox stays enabled. The child
   environment is `browserEnv` (`cleanEnv` minus `ELECTRON_*`, `APPIMAGE*`, `SWITCHBOARD_*`,
-  systemd and `LD_*` variables).
+  systemd variables, `NODE_PATH`, `LD_LIBRARY_PATH` and `LD_PRELOAD`; other `LD_*` variables pass).
 - The port is reserved before discovery and reused across Stop/Open. A port taken by a foreign
   process is replaced and the result carries "Browser port changed; restart existing
   sessions". A bind/spawn race is checked against the actual listener: a `foreign` listener
@@ -155,8 +155,9 @@ process work. No renderer, IPC, settings or session launch calls `open` or `ensu
 - Identity = `/proc/<pid>/stat` field 22 (index 19 after the final `)`), boot ID, executable,
   exact profile and port argv, and the listening socket inode in that PID's fds. A version
   HTTP response alone never establishes ownership.
-- `matchesArgv` accepts joined and NUL argv, at most 64 KiB and 256 arguments, with exactly one
-  profile and one debugging-port argument.
+- `matchesArgv` accepts joined and NUL argv: the text is at most 65536 UTF-16 code units, it
+  contains exactly one profile and one debugging-port argument, and NUL-separated argv has at most
+  256 entries (a joined command line is one entry, whatever its word count).
 - `listener` returns `missing`, `owned` or `foreign`; TCP6 and wildcard listeners are
   `foreign`. A listener held by a browser child rather than the verified PID is deliberately
   unsupported pending real headful evidence.
