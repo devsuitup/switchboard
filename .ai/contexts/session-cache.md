@@ -1092,7 +1092,7 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
 - Inventory failure makes `syncMirror` throw before changing mirror files/manifest. Partial fetches skip deletions
   and retain vanished existing files in the manifest so deletion remains owed. Per-host catches isolate peers and
   local indexing.
-- **Remote hosts backoff**: `onHostFailure` records consecutive failures, current error, attempts and deadline;
+- **Remote hosts backoff** (issue #215): `onHostFailure` records consecutive failures, current error, attempts and deadline;
   `backoffDelayMs` is `min(normalizeRefreshMs(interval) * 2^(failures-1), MAX_BACKOFF_MS)` with `MAX_BACKOFF_MS`
   (30 minutes). Slow down, never disable the Settings-owned host.
 - Automatic `refreshNow()`/`refreshHostNow(alias)` skip before `nextAttemptAt` without SSH or failure warnings;
@@ -1101,10 +1101,10 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
 - Both refresh APIs log each backoff-tier change below the cap and every attempt at the cap, including the first:
   `[remote:<alias>] refresh failed (<count>x consecutive): <error>; retrying in <seconds>s` (cap `1800s`, current
   error). Forced calls can run sooner; a longer polling interval can run later.
-- `{ force: true }` resets failures/deadline before attempting, retaining `lastError` until success or fresh
+- Manual refresh ignores the backoff (issue #252): `{ force: true }` resets failures/deadline before attempting, retaining `lastError` until success or fresh
   failure; a forced failure starts at 1. In-flight/stopped admission still applies. `refreshHostNow` skip reasons
   are `stopped`, `unknown-host`, `in-flight`, `backoff`; state includes `attempts` and transport-tag-only
-  `lastErrorTransport` for Archive.
+  `lastErrorTransport` for Archive (#556, `session-state.md`).
 - Periodic/watch callers omit force. IPC `remote-hosts-refresh` and `remote-host-refresh` force refresh and restart
   enabled watch channels through `restartWatcherForAlias` → stop then `startWatcherForHost`, sharing
   `syncRemoteWatchers` callback wiring. `start()` resets `unwatchable`, including `SWITCHBOARD-NO-INOTIFYWAIT`.
@@ -1127,7 +1127,8 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
 - **Remote hosts — busy spinner (issue #242)**: `public/remote-activity-ui.js` owns persistent
   `createSessionState('remote-ssh')` adapters. `projectRemoteState` uses `applyStateClasses(sessionId, snapshot)`
   in `session-activity-dom.js` for the shared `.cli-busy` spinner; `setActivity` in `session-activity.js` still
-  feeds Maps for `buildSubagentItem` and the grid dot. See [session-state](session-state.md), "The remote-ssh
+  feeds the legacy Maps (`sessionBusyState`, read for subagent rows by `buildSubagentItem`) and the local-pty
+  adapter; the grid dot reads snapshots (`updateGridCardActivity`). See [session-state](session-state.md), "The remote-ssh
   adapter".
 - `onRemoteActivityEvent` marks unattached parent activity and resets one decay timer: `PIP_DECAY_MS` (20000),
   shortened to `SUBAGENT_PARENT_DECAY_MS` (3000) while `agentsBusy`. Subagent events use separate attribution.
@@ -1277,7 +1278,7 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
 - Host settings store alias/label/enabled, never SSH credentials. SSH resolves user/port/key/agent/proxy through
   `~/.ssh/config`; `SENSITIVE_PATH_PATTERNS` in `src/main/shared/ipc-path-validator.js` blocks `.ssh/` paths
   through main's `isSensitivePath`. Alias is its own argv element, never shell-concatenated; validate relative
-  paths before local joins or scp.
+  paths with `isSafeRelPath` (`isSafeMirrorRelPath` on the mirror/fetch path) before local joins or scp.
 - External (unverified) OpenSSH assumption: default scp uses SFTP, where extra shell quotes become filename bytes.
   Keep the validated scp remote operand unquoted; legacy SCP retry is described under "Remote hosts — legacy SCP
   fallback".
@@ -1285,7 +1286,8 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
   second connection. The command finds projects, prints `SESSIONS_MARKER`, then pulls bounded descriptor files;
   `listFiles` returns `{ files, sessions }`, including in transport stubs.
 - The halves fail independently: inventory `find … || exit $?` aborts with its own status, so a failed listing
-  never authorizes mirror deletion. Descriptor `find` suppresses stderr and ends in a while-loop pipeline;
+  never authorizes mirror deletion. A missing `.claude/projects` (for example an unmounted home) stays an
+  inventory failure, never an empty inventory; `test/remote-transport-shell.test.js` pins this. Descriptor `find` suppresses stderr and ends in a while-loop pipeline;
   missing/unreadable sessions degrade to zero descriptors. Keep the separating semicolon and no `set -e`/`pipefail`
   for that half.
 - `SESSIONS_MARKER` is `\u0001SWITCHBOARD-SESSIONS\u0001` (SOH bytes, explicit source escapes, shell printf octal
@@ -1296,7 +1298,8 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
   `find -printf`; fish/csh syntax and incompatible find implementations can fail the inventory. No login-shell
   portability is established by the JavaScript parser.
 - Descriptor selection is `-maxdepth 1 -type f -name '[0-9]*.json'`: never broaden it to `cat *` or include `.key`
-  secrets. `test/remote-transport.test.js` pins exact `LIST_COMMAND` and absence of `.key`; shell tests exclude
+  secrets. `test/remote-transport.test.js` pins exact `LIST_COMMAND` and absence of `.key`, and that `listFiles` spawns exactly one ssh carrying both
+  `find .claude/projects` and `find .claude/sessions`; shell tests exclude
   secret files, directories and symlinks.
 - Shell caps are `MAX_SESSION_DESCRIPTORS` (200) and `MAX_SESSION_DESCRIPTOR_BYTES` (8192), sorted with `LC_ALL=C
   sort`. Descriptor output costs at most `200 * (8192 + 1 + 9) = 1,640,400` bytes (content, newline, STX
