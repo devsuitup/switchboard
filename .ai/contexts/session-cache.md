@@ -786,680 +786,222 @@ Tests: `test/session-cache-message-count-1017.test.js`, `test/session-cache-mess
 
 ## Projects query worker
 
-During population, both the IPC handler and the client's dispatch-time
-`canReconcile` guard suppress reconciliation; dispatch produces a read-only
-build even for a reconcile queued before population began. A warm scan write
-outside a populate still allows reconciliation and retains the effect-conflict
-checks. The handler observes the shared populate promise on cold and warm
-loads. Success with the completeness marker advances the five-second throttle
-and clears deferred reconciliation, so the first post-scan load is a plain
-build. A failed or partial populate leaves the deferred request armed, even
-inside that throttle window. Module-level state coalesces overlapping loads
-into one reconcile.
+The Projects read path builds sidebar snapshots while the writer owns durable index changes; the contracts below cover publication, recovery and the identities exposed to the renderer.
 
-Caller deadlines cancel an abandoned read-only build, but leave a reconcile
-running and retrying within its existing conflict budget and original hard
-ceiling. Late accepted reconciles still reach the `delivered: false` callback
-and notify the sidebar. Only timeout resets detach the receive queue so a
-replacement worker can proceed past a stalled writer acknowledgment. All
-unsettled receive chains, including detached ones, remain tracked until they
-settle; shutdown awaits them as well as worker termination before the writer
-can close.
-
-Issue #616 slice 1 routes get-projects through projects-worker-client.js to workers/projects-query.js. The worker opens its own readonly, fileMustExist better-sqlite3 connection to DB_PATH; the writer worker enables WAL. It materialises session_cache, session_meta, cache_meta and settings in one short read transaction, releasing the snapshot before filesystem work. Reconciliation's stat sweep, incremental header reads, bridge computation and both project builds reuse session-cache.js with an in-memory DB adapter. The adapter collects ordered effects instead of writing SQLite. The original synchronous helpers remain for explicit archive operations and tests.
-
-Async reconciliation logs a missing projects directory and resolves, matching the synchronous entry point. Each folder has its own error boundary so a failed refresh does not prevent later folders from reconciling. Deleted deferred transcripts are accounted for even in full refreshes; vanished folders and folders without a project path clear deferred work after the writer acknowledges the effects. The final synchronous refresh checks filesystem stamps before applying its batch; no intervening await or cache-index write can change the cached continuation index there.
-
-The projects worker never writes: main relays its effects to the writer worker ([session-index-writer.md](session-index-writer.md)). Before applying effects without an intervening await, the relay checks the request token against SQLite total_changes/data_version, the writer's `_writer_revision` and the current projected activeSessions/remoteRoots. The worker sends ordered effects after each completed folder only when effects exist or retained live rows changed; unchanged folders send no progress message. Main validates the version before each batch and refreshes the token after its own writes; a watcher/scan/settings/live-session change stops further writes from that snapshot and retries with a fresh snapshot. Worker reconciles bypass the synchronous helper's throttle because main owns their five-second throttle. A read-only reply with no retained-row changes and no reconciliation may publish its partial snapshot during cold-scan writes, so first paint never waits for the background scan to settle. Retained live rows are copied back for releaseLiveSession on exit. The worker skips reconciliation while the completeness marker is absent. Pending repair markers survive incremental reconciliation; they do not exclude folders from discovery. An accepted reconciliation advances main's five-second throttle, and so does a completed cold scan whose completeness marker is set (#1125): the scan just read every file, so the first post-scan load is a plain build rather than a full stat sweep that could outlive the caller's deadline. Cold-start population stays fire-and-forget; the existing entrypoint backfill, archive state persistence, remote placeholders and attachability annotation stay on main.
-
-There is one in-flight job and at most one pending job. Each dispatch owns its
-callers; pending options retain reconcile and byte-measurement requests with
-logical OR. Caller deadlines remain 30 seconds including queue time. The generic
-client retains its three-dispatch default, but main selects one dispatch for
-snapshot races (#1194). A deletion epoch conflict still gets one additional
-read-only build, preserving the deletion fence without replaying old effects.
-Effect-free conflicted replies can be delivered stale; effect-bearing replies
-still reject internally without publishing their remaining effects.
-
-For every conflict main does not recover from (see "A reconcile that loses to
-writes"), paired and boolean callers receive the exact
-`projectsError` conflict envelope recognized by preload. Main retains no fallback
-worker-result cache, makes no full-result clone for it, and never reassembles or
-persists old lists after a rejection. The renderer keeps its previous lists and
-provisional paint without committing a generation, announcing trigger readiness
-or advancing restore. Persisted last-known lists remain provisional paint only.
-Effect-free stale worker replies pass through with their current DB rows and
-only `projectsStale: true`, as in #1125; they never overwrite the persisted
-last-known lists. No conflict or stale result immediately notifies the renderer.
-One unrefed five-second timer retries the snapshot in
-main, independently of renderer visibility. Concurrent failures share it; while
-it runs they cannot arm another timer. A stale or unavailable reply arms one
-further interval: five seconds, or the reconcile backoff while a streak is
-open. Non-conflict retry errors back off through 5 seconds,
-30 seconds and a two-minute cap. The snapshot boundary logs each backoff step
-once, suppressing repeated capped errors. Any successful non-stale snapshot,
-including a foreground load, resets the failure count and log suppression.
-A successful retry emits one reconcile notification. Persistent contention
-therefore costs at most one background refresh per five seconds, without a
-renderer feedback loop. Quitting prevents new retries and makes the timer inert.
-Real errors still follow the error path. Expected conflicts log at info with
-dispatch count, reason and changed live components.
-
-projectsReconciledAt continues to mean accepted reconciliation or successful
-population, preserving #1185's startup rule. A separate
-projectsReconcileAttemptedAt records admission, including failed attempts.
-Both the usual five-second interval and post-populate reconciliation debt
-respect that attempt interval, which the backoff below extends. A failed/partial populate still forces the first
-eligible reconciliation; a failed attempt does not clear that debt.
+- `get-projects` uses `projects-worker-client.js` → `workers/projects-query.js`: an independent readonly, `fileMustExist` connection to `DB_PATH`, with WAL enabled by the writer. A short transaction snapshots `session_cache`, `session_meta`, name provenance, `cache_meta`, settings and deletion fences before filesystem work.
+- Reconciliation and both builds reuse `session-cache.js` through an in-memory adapter recording ordered effects; the Projects worker never writes SQLite. Synchronous helpers remain for explicit archive operations and tests.
+- The IPC handler and dispatch-time `canReconcile` suppress reconciliation throughout population, including already-queued reconciles; the worker also requires `initial_scan_complete`. Warm writes outside population retain normal reconciliation and conflict checks.
+- Main observes cold and warm population: an `ok` result with `initial_scan_complete` advances `projectsReconciledAt` and clears reconciliation debt, including successful publication with deferred sources. Failure retains debt for the next eligible attempt.
+- `projectsReconciledAt` records accepted reconciliation or successful population; `projectsReconcileAttemptedAt` records admission even on failure. Overlapping loads coalesce; both ordinary admission and post-populate debt respect the attempt interval.
+- Main owns worker reconcile throttling: its `5000` interval duplicates `RECONCILE_THROTTLE_MS` in `session-cache.js`; worker calls bypass the helper throttle. These values remain revisable together.
+- Async reconciliation logs a missing projects directory and resolves; per-folder error boundaries let later folders proceed. Deleted deferred transcripts, vanished folders and unresolved folders clear deferred work only after publication ACK; final synchronous refresh validates stamps without an intervening await or cache-index write.
+- The relay validates SQLite `total_changes`/`data_version`, `_writer_revision` and projected live state before submitting effects without an intervening await, then refreshes its DB token after its own ACK. Concurrent watcher, scan, settings or live changes stop further writes and require a new snapshot; already-committed batches remain.
+- Progress is emitted after a folder only for effects or changed retained live rows. Main copies retained rows back for `releaseLiveSession`; unchanged folders produce no progress. Pending repair markers permit discovery but survive incremental reconciliation.
+- The client has one active and one pending job; each owns its callers. Pending `reconcile`, `readOnly` and `measureBytes` options OR together. Caller deadlines include queue time (`timeoutMs`, default `30000`); reconciliation retains its original `RECONCILE_TIMEOUT_MS` hard ceiling.
+- Generic `maxDiscards` defaults to 3; main selects 1. Deletion-epoch conflicts allow an additional read-only dispatch (`Math.max(2, maxDiscards)`) without replaying old effects. Exhausted effect-bearing conflicts reject; effect-free, non-reconciled replies without retained-row changes may be delivered stale.
+- Caller expiry abandons a read-only build, but a reconcile keeps its bounded retries and original hard deadline. Late acceptance invokes `delivered: false` and notifies the sidebar. Only timeout resets detach receive queues; shutdown awaits every detached/unsettled receive chain and worker termination before closing the writer.
+- Unrecovered conflicts return the exact `projectsError` envelope recognized by preload to paired and boolean callers; main keeps no fallback result cache or full-result clone and never reassembles or persists rejected lists.
+- A rejected event reload keeps previous/provisional lists without committing a generation or announcing trigger readiness. Startup separately runs restore after its two immediate load attempts, even if both reject.
+- Effect-free stale results carry current worker rows; paired replies expose `projectsStale: true`, while boolean replies remain arrays. Stale results never replace persisted last-known lists, and neither stale nor conflict immediately notifies the renderer.
+- `queueProjectsRetry` coalesces failures into one unrefed timer, excludes concurrent retry runs and becomes inert on quit. Stale/unavailable retries wait the `5000` interval or reconcile backoff; other errors use `[5000, 30000, 120000]`, logging each tier once. A non-stale success resets failure/log state; a successful retry sends one reconcile notification. Retries run regardless of renderer visibility; persistent contention costs at most one background refresh per 5 s, with no renderer feedback loop.
+- Expected conflicts log at info with dispatch count, reason and changed live components; real errors retain their error path.
 
 ### A reconcile that loses to writes
 
-A lost reconcile does not fail the load it was attached to (#1272). The handler
-issues a separate `readOnly` request, whose reply has no effects, no retained
-rows and no reconciliation, so the client never rejects it for a conflict. It
-is a fresh build, never the rejected lists. A live change during it still
-delivers `projectsStale: true`. `readOnly` rather than `reconcile: false`
-matters when the request merges into a pending reconcile: it cancels that
-reconcile instead of being failed by it. The main-side retry passes
-`requireReconcile: true` and keeps the conflict envelope: falling back there
-would notify the renderer without a reconcile. Losing plain builds that carry
-effects still reject as before. Trigger lookups take the fallback and still
-refuse a stale reply.
-
-`projectsReconcileStreak` counts consecutive lost reconciles; callers sharing
-one rejected job count it once. Admission and the retry timer wait 5, 10, 20
-then 30 seconds after the first, second, third and later lost attempts. The
-streak closes only when a reconcile is accepted or a populate completes the
-index; a retry whose reconcile was not admitted, or was cancelled by a merge,
-re-arms the timer. The cap bounds the delay after writes pause. It does not
-make a reconcile win against writes that never pause: the epoch checks that
-stop effects computed from an old snapshot (#719) are unchanged, and batches
-committed before the loss stay committed.
-
-The log carries one `reconcile conflict` line when a streak opens and one
-`reconcile accepted` line per accepted reconcile, with the conflict count and
-duration when it ends a streak. Plain-build conflicts keep their own line. A
-streak interrupted by quit or ended by a populate has no closing line. A job
-whose callers have all timed out has nobody to report its conflict, so it does
-not count in the streak.
-
-Tests: `test/projects-reconcile-conflicts-1272.test.js`.
+- A foreground lost reconcile gets a separate fresh `readOnly` build: no effects, retained rows or reconciliation, so conflicts cannot reject it; live changes may make it stale. `readOnly` cancels a reconcile when merged into pending work, whereas `reconcile: false` does not.
+- Background retries use `requireReconcile: true` and retain the conflict envelope; a plain effect-bearing build still rejects. Trigger lookups accept the fresh fallback but refuse stale results.
+- `projectsReconcileStreak` counts a shared rejected job once. Admission/retries wait `5000 * 2 ** (streak - 1)`, capped at `30000`, from the last admitted attempt. Only accepted reconciliation or successful population clears it; unadmitted/cancelled reconciles re-arm the timer. Continuous writes need not converge.
+- Log one `reconcile conflict` when a streak opens and `reconcile accepted` on acceptance, including count/duration when closing it. Plain-build conflicts log separately; quit/populate have no closing line, and jobs whose callers all expired do not enter the streak. Tests: `test/projects-reconcile-conflicts-1272.test.js`.
 
 ### Lost watcher refreshes
 
-The filesystem watcher drains events into a batch but returns failed folder
-scopes to pendingChanges. Targeted scopes union with new files; a full-folder
-event dominates. Later folders in the batch still run and successful changes
-still notify. WRITER_STALE logs at info and retries after five seconds. Other
-failures back off per folder at 5 seconds, 30 seconds, then a capped 2 minutes;
-only the first failure and each backoff step log at error. Success clears that
-folder's backoff. One timer selects the earliest due folder; not-yet-due scopes
-stay pending. Incoming events do not postpone a failed folder's retry, and
-healthy folders retain their ordinary 500 ms debounce while others back off.
-Retry work always re-reads current files rather than
-replaying rejected effects. This is an in-process retry guarantee; process
-exit still relies on the next startup scan.
-
-test/projects-conflict-loop.test.js executes the shipped handler, client and
-watcher with a synthetic writer admission race, controlled timers and disposable
-files. Across ten immediate requests it measures 30 builds / 30 reconciliations /
-10 notifications before #1194, and 10 / 1 / 0 after, with one pending retry
-(11 / 1 / 0 since #1272, the extra being the read-only build).
-It covers continued contention, eventual convergence, deferred population,
-lost watcher events, scope merging and error classification. These are pass
-counts, not live CPU measurements.
-
-getProjects(false/true) still returns its existing array. loadProjects calls getProjects('both') once per reload and receives {defaultProjects, allProjects}; the false view is assembled before the true view, preserving archive reappearance writes. The renderer samples global settings after the worker reply, preventing a pending session from reappearing when its project was archived during that fetch. Each view retains its own project/session arrays until the renderer's existing dedup joins session identities. Search, archived parents/subagents, SDK filtering, hidden repositories, remote placeholders, pending sessions and plain/panel terminals keep their policies. Worker failure rejects IPC. Event reloads catch rejection and retain the previous sidebar lists; there is no S3 persistent-notice surface in this slice, and an empty list uses the loading status for an error. Startup first paints the previous run's last accepted paired reply as inert provisional rows while the real load runs ([ipc-bridge.md](ipc-bridge.md), "Last known projects"), then retries the load once and runs working-set restore even when both attempts fail. After both immediate attempts fail, three additional reloads run one second apart, stopping at the first success without waiting for a filesystem event. Scheduled persistence is guarded until restoreWorkingSet has read global.openWorkingSet, matching the exit-flush guard.
-
-Diagnostics emits main.loop once per second while TRACE.on, with lagMs (the existing one-second interval’s lateness, clamped to zero). The expected tick is rebased after every callback, even while tracing is off; enabling tracing preserves that baseline. This signal adds no timer and does not measure a latency percentile: a stall that ends before the next tick is not seen. Measured idle lagMs on Windows was 0–20 ms, with rare outliers (one at 73 ms). Sleep/resume probably appears as one large lagMs sample; this has not been verified. Sampling stops on quit. For an explicit fine measurement, start with SWITCHBOARD_MAIN_LOOP_HISTOGRAM=1 (read once at monitor startup) and enable tracing. Only then is monitorEventLoopDelay enabled at 20 ms, adding maxMs and p99Ms (nanoseconds converted to milliseconds) to each event. Histogram values have a floor at least equal to the 20 ms resolution, including when idle; armed at 20 ms, the histogram measured about 32 ms at idle in Electron, so a 32 ms histogram value alone is not a stall. Disabling tracing disables the histogram even when armed. ipc.get-projects carries totalMs (including queue/retries), rows (cache rows in the built snapshot) and replyBytes (UTF-8 JSON size of the worker-built view selected for the reply, before main adds placeholders or applies archive and attachability filters; not the final IPC payload or Electron wire framing). The worker measures boolean and paired views only when requested by tracing; main reads the numeric measurement without serializing the full reply.
-
-Tests: app-projects-single-invoke, get-projects-worker-wiring, projects-worker-client, projects-worker-equivalence (real isolated WAL DB with an Electron Node-mode worker), main-loop-monitor, plus the existing cold-start and pending/archive tests. Regression coverage includes the reviewer's 51-caller arrival probe, caller deadlines across retries, three-conflict stale delivery for effect-free replies and rejection otherwise, event-driven recovery, startup failure/retry and pre-read persistence. Real worker equivalence applies effects to a second unreconciled WAL DB copy and compares session_cache/cache_meta; dropping the worker upsert must fail that comparison. The test-only projects-worker-delayed.cjs wrapper intercepts the shared reconcile helper and uses Atomics.wait after folder publication, keeping the delay seam out of the shipped worker. Real-worker regressions cover recovery from a hung sweep and zero progress for unchanged folders versus one for a changed folder. No stress runs or live typing measurements.
-
+- Failed watcher scopes return to `pendingChanges`: targeted filenames union, full-folder `true` dominates, other folders still run and successful changes notify. Retries re-read current files, never replay rejected effects; process exit relies on startup recovery.
+- `WRITER_STALE` logs at info and waits `5000`; other per-folder failures use `[5000, 30000, 120000]` and log only the first/tier changes. Success resets that folder. One timer selects earliest due work; new events do not postpone failures, and healthy folders retain the `500` debounce.
+- `test/projects-conflict-loop.test.js` runs the shipped handler/client/watcher with controlled writer races, timers and disposable files; it checks bounded contention, convergence, population debt, lost-event scope merging and error classification.
+- `getProjects(false/true)` returns arrays; `loadProjects` invokes `getProjects('both')` once for `{defaultProjects, allProjects}`. Build false before true to preserve archive-reappearance effects; keep separate arrays until renderer dedup, and sample global settings after the reply to exclude newly archived pending sessions.
+- Search, archived parents/subagents, SDK/hidden-repository filters, remote placeholders, pending sessions and plain/panel terminals retain their policies. Worker failure rejects IPC; event loads keep prior lists, with loading status for an empty-list error and no persistent S3 notice.
+- Startup paints only the last accepted paired reply as inert provisional rows ([ipc-bridge.md](ipc-bridge.md), "Last known projects"), retries once immediately, then runs restore; after both failures it schedules three more reloads at `1000` intervals, stopping on success. Scheduled and exit persistence wait until `restoreWorkingSet` reads `global.openWorkingSet`.
+- `main.loop` uses the existing `1000` interval while `TRACE.on`; `lagMs` is nonnegative lateness, not a percentile, and misses stalls ending before the tick. Rebase after every callback even with tracing off; stop on quit.
+- External OS assumption (unverified): sleep/resume may produce one large `lagMs` sample.
+- `SWITCHBOARD_MAIN_LOOP_HISTOGRAM=1` is read once at startup; only tracing enables `monitorEventLoopDelay({resolution: 20})`. `maxMs`/`p99Ms` convert nanoseconds to milliseconds, with a resolution floor even idle (a ~32 ms value at idle is not a stall); tracing off disables the histogram.
+- `ipc.get-projects.totalMs` includes queue/retries; `rows` counts snapshot rows. Requested `replyBytes` is UTF-8 JSON size of the selected worker view before main placeholders/archive/attachability changes, not final IPC framing. Main consumes the number without serializing the result.
+- Test pointers: `test/app-projects-single-invoke.test.js`, `test/get-projects-worker-wiring.test.js`, `test/projects-worker-client.test.js`, `test/projects-worker-equivalence.test.js`, `test/main-loop-monitor.test.js`, plus cold-start/pending/archive tests. `test/projects-conflict-loop.test.js` pins the conflict-loop pass counts (11 builds, 1 reconcile, 0 notifications; pass counts, not CPU measurements). Preserve the 51-caller arrival probe, retry deadlines, generic three-conflict stale/rejection cases, event recovery, startup retries and pre-read persistence coverage.
+- Worker equivalence needs an isolated real WAL database and a second unreconciled copy: apply effects and compare `session_cache`/`cache_meta`; omitting an upsert must fail. `projects-worker-delayed.cjs` intercepts the shared helper with `Atomics.wait` after folder publication, never a production delay seam; cover hung sweeps and zero unchanged/one changed-folder progress. The Electron worker fixture requires its dedicated CI environment.
 
 ### Memory queries
 
-The Memory list uses a lazy filesystem worker. Its client reuses the Projects client's queue, caller-deadline,
-hard-ceiling and bounded-conflict pattern without sharing its SQLite reader
-or reconciliation lane. FTS deltas are prepared off main and applied by main
-in guarded, yielding batches; unchanged files are not re-indexed. See
-[viewer-panel.md](viewer-panel.md#file-list-workers) for the path-policy,
-incremental indexing and test contracts. `getKnownProjectPaths` remains on
-main for explicit guarded panel reads/saves; the list handler does not call it.
+- The lazy filesystem Memory worker has its own queue/deadlines/hard ceiling/bounded conflicts, sharing the Projects protocol pattern but no SQLite reader or reconciliation lane. FTS deltas are prepared off main, applied in guarded yielding batches, and unchanged files are not re-indexed. `getKnownProjectPaths` stays on main for explicit guarded reads/saves, never list loading; see [viewer-panel.md](viewer-panel.md#file-list-workers).
 
 ## Invariants
 
-Cold population shares one in-flight promise through scan-worker termination.
-Folder read errors are reported individually and do not stop other folders.
-If scanning or writing a folder fails, population schedules its own failed-folder
-retries after 30 seconds, 2 minutes and 10 minutes, even for a startup scan with
-the completeness marker already set. Exhausted retries wait for startup or a
-forced rebuild; shutdown or a new scan cancels the pending timer. The timer
-bypasses only the deadline check so an early wake or clock rollback cannot
-drop a retry; its synchronous and rejected-promise errors use the existing logger.
-Failure status names the first failed folder with that folder's reason plus
-the count of others, and a successful retry uses the existing done status and
-five-second clear.
-An enumeration failure or worker crash with unknown remaining folders retries
-the previous scope under the same backoff. A successful subset retry marks the
-whole initial scan complete because earlier successful folders remain committed.
-The retry clock is injectable through `init({now})`; retry state resets at startup.
-
-- **`modified` is always ISO8601 string** (`2026-05-22T20:59:33.000Z`). `substr(modified, 1, 10)` is the canonical "day" derivation. Don't switch to epoch ms without migrating.
-- **`session_cache.folder` is the encoded form** (`-home-jean-baptiste-workspace`). Use `encodeProjectPath()` to derive it from an absolute path.
-- **WAL mode is enabled on SQLite open** — multiple readers OK; writes go through the one writer worker (ADR 0004, [session-index-writer](session-index-writer.md)). Main's `db.js` connection is readonly: a mutation there throws `SQLITE_READONLY`.
-- **`refreshFolder` is idempotent** — calling it twice with the same `opts.files` is safe; the `filePathToDbId` inverted index makes lookups O(1).
-- **Header-only refresh** (via `readSessionDisplayHeader`) merges with the cached row to preserve `textContent`, `aiTitle`, etc. Don't overwrite cached fields with `null` from a partial read. For `scheduleSlug`, a visible marker replaces the cached one; a null clears it only when `scheduleSlugComplete` confirms the entire transcript was read within the 256 KB / 500-line bounds with no JSON parse failure. An incomplete negative read preserves the cached marker, including when a later user record may carry it. A failed header read keeps the existing mtime-only fallback.
-- **FTS entries follow `{id, type, folder, title, body}`** shape. `type` is one of `'session'`, `'subagent'`, `'memory'`, `'work-file'`. Mixing types within one upsert is fine.
-- **`get-projects` never awaits the cold-start scan.** `main.js`'s handler fires `populateCacheViaWorker()` without `await` when a populate is needed (marker absent, cache or search index empty) or indexing has not finished, returning whatever's cached right now (still non-empty for project *names* — the projects query worker lists on-disk directories even with zero indexed sessions). Progressive fill-in relies entirely on `notifyRendererProjectsChanged()` firing per folder. Don't reintroduce the `await` — it's what caused the multi-minute blocking "Loading…" on a large `~/.claude/projects/`.
-- **"Cache has rows" does not mean "initial scan finished".** The worker streams one DB write per folder, so killing the app mid-first-scan leaves `session_cache` partially populated. The authoritative signal is the `initial_scan_complete` settings key: written by `session-cache.js` only on the worker's final successful `done` message, backfilled once by migration v8 for pre-marker installs (their populated caches could only come from completed batch-write scans), cleared whenever the schema-reconciliation pass wipes the cache. `get-projects` treats "rows present but marker absent" as an interrupted scan: it resumes the background worker (safe — each folder message is delete-then-insert, so re-scanned folders never duplicate) and must NOT run the synchronous `reconcileCacheFromFilesystem()` sweep, which would re-parse every missing folder on the main thread. While the marker is absent, `buildProjectsFromCache`'s empty-dir fallback also skips `deriveProjectPath()` (per-folder readdir + 256 KB read) in favor of a zero-I/O best-effort decode of the folder name (`decodeProjectFolderBestEffort`), never persisted to `cache_meta`.
+- Population shares one promise through scan-worker termination; per-folder read/write failures do not stop other folders. Failed/deferred scopes use `[30000, 120000, 600000]` in both success-with-deferrals and failure branches: keep the duplicated schedules aligned. Exhausted failures wait for startup/forced rebuild; successful deferral exhaustion clears retry state.
+- Shutdown/new scans cancel the retry timer; `retryTimerFired` bypasses only the deadline check against early wakes/clock rollback. Log synchronous and rejected-promise timer errors. Failure status names first folder/reason and remaining count; success sends done and clears it after the `5000` timeout. `init({now})` injects the clock; startup resets retries.
+- Unknown remaining scope after enumeration failure or worker crash retries all eligible local folders under the same backoff (`folders: null`), not necessarily the previous subset. Successful subset publication marks the initial scan complete because prior committed folders remain.
+- `modified` is an ISO8601 string; canonical day derivation is `substr(modified, 1, 10)`. Never switch to epoch milliseconds without migration.
+- For local Claude transcripts, `session_cache.folder` is `encodeProjectPath(absolutePath)`. Remote keys include `<alias>::`; harness folders such as `codex/<date>` use their adapter contract, not the Claude encoder.
+- Writable SQLite open enables WAL; production writes use the single writer worker (ADR 0004, [session-index-writer.md](session-index-writer.md)). Main reads through a readonly connection; mutations there throw `SQLITE_READONLY`.
+- `refreshFolder` is idempotent for repeated `opts.files`; `filePathToDbId` provides O(1) cached-id lookup.
+- `readSessionDisplayHeader` refresh merges into cached rows, preserving `textContent`, `aiTitle` and other unavailable fields. A visible `scheduleSlug` replaces the cached marker; null clears it only with `scheduleSlugComplete` (whole file within `MAX_BYTES`/`MAX_LINES`, no parse failures). Incomplete negatives preserve it; failed headers retain the mtime-only fallback.
+- FTS upserts accept mixed `{id, type, folder, title, body}` entries; types are `session`, `subagent`, `memory`, `work-file`.
+- Never await cold population in `get-projects`: missing marker or unfinished indexing starts background work; empty cache/search also does so unless local repair markers already own recovery and returns cached results plus on-disk project names. Per-folder `notifyRendererProjectsChanged` supplies progressive results; entrypoint backfill, archive persistence, remote placeholders and attachability stay on main.
+- Rows do not prove completion: `initial_scan_complete` is written after successful final scan/publication, backfilled by migration v8 for older completed caches, and cleared on schema-reconciliation wipes. Interrupted scans safely replace folders; never run synchronous main reconciliation to fill missing rows. Without the marker, empty-folder builds use nonpersisted `decodeProjectFolderBestEffort`, never `deriveProjectPath`.
 
 ## Transcript size freshness (#740)
 
-Refresh compares the already-statted byte size with persisted `fileSize` in both
-unchanged-row guards, alongside `fileMtime`. Full reads (including scan-worker
-and subagent reads) and header refreshes carry that size. An absent legacy size
-is adopted through a size-only writer effect; it does not invalidate the content,
-trigger a full read, or change `modified` on an otherwise idle row, including a
-linked continuation. An unchanged size and mtime skip again after the write is
-acknowledged. Size alone is not a sidebar notification field. Growth that happened
-before the first size observation cannot be inferred from an unknown size.
-
-For an unlinked or subagent row whose size changes while its mtime stays equal,
-refresh uses the full-read/bridge-merge publication path only when the total file
-size fits the remaining shared per-refresh synchronous continuation byte budget
-(`CONTINUATION_BYTE_BUDGET`, initially 1 MiB), updating counts, titles, message
-timestamps for top-level rows, FTS and metrics together. This full read consumes
-the remaining budget, matching the existing continuation scan reservation. Later
-changed known linked rows defer in full if they cannot reach verified EOF;
-prepared continuations retain their separate budget and targeted retry scope.
-If the file exceeds the remaining budget, refresh uses the bounded header path and records the size:
-counts, FTS body and metrics may remain stale until the next cold full scan,
-while display fields refresh. Subagents retain their existing filesystem
-timestamp semantics. The same cap applies to a size change downward; ordinary
-advancing-mtime writes keep the bounded header path and its existing count/body
-trade-off. Linked continuations retain
-their stamp validation, preparation budget and race deferral. A pinned full read
-returning null falls back to the existing header/count path without attempting
-another full read in that walk (#868). The fallback records the observed size,
-clears the obsolete continuation index and full-content certificate, and retains
-cached display fields when the header has no usable signal. An unchanged next
-walk skips that row, leaving its continuation budget available to other files.
-Size-only adoption is insufficient here: the old continuation stamp could still
-force a scan on the next walk. Content unavailable to the bounded fallback
-remains cached until a later source change or full scan.
-
-The writer store adds nullable `fileSize INTEGER` through its existing
-version-independent schema reconciliation, without wiping cached rows. Existing
-rows acquire the size on refresh. Size adoption uses the recorded
-`setCachedFileSize` effect (a one-column UPDATE); full/header reads use recorded
-upserts. Both run through the writer worker, including Projects query effects;
-no additional writable connection exists.
+- Both unchanged-row guards compare stat size with nullable `fileSize` and `fileMtime`. Full, scan-worker, subagent and header paths persist size. Legacy null size uses a one-column `setCachedFileSize` effect, without content invalidation, full read, `modified` change or structural notification, even for linked continuations; pre-observation growth cannot be inferred.
+- A same-mtime size change on an unlinked/subagent row takes full-read/bridge publication only if the total file fits the remaining `CONTINUATION_BYTE_BUDGET` (1 MiB); it reserves the remaining budget and updates counts, title, top-level message timestamps, FTS and metrics together. Later known linked rows defer unless verified EOF fits; prepared continuations retain their separate budget and targeted retries.
+- Larger files, shrinkage beyond that cap and ordinary advancing-mtime changes use bounded headers/counts: display and recorded size advance, but body/metrics and possibly counts stay cached until full scan. Subagents keep filesystem timestamps; linked continuations keep stamp validation/preparation/race deferral.
+- A pinned full read returning null must not cause another full read in that walk: fall back to header/counts, record size, clear obsolete continuation index/full-content certificate and preserve display fields without a usable header. The next unchanged walk skips it; size-only adoption would leave a stale stamp forcing another scan.
+- Version-independent reconciliation adds `fileSize INTEGER` without wiping rows; recorded size effects and full/header upserts all use the writer worker, including Projects effects. No additional writable connection.
 
 ## Transcript cwd trust (issue #385)
 
-A transcript's `cwd` is trusted for a filesystem decision only if it encodes back to the name of the folder holding the transcript: `verifiedTranscriptCwd(cwd, folderName)` in `encode-project-path.js` returns the resolved absolute cwd when `encodeProjectPath(path.resolve(cwd)) === folderName`, else `null`. The seed of the schedule registry uses the same function.
-
-The one exception is a recorded remap: `remap-project` (main process, `project-remap.js`) rewrites every transcript's cwd of the folder `enc(oldPath)` to `newPath` but cannot rename the folder, so it first records `folder -> newPath` in the `projectRemaps` setting, which only main writes and which survives a cache rebuild. `verifiedTranscriptCwd` also accepts a cwd equal to the value recorded for that folder, read through `setRemappedProjectReader` (set by `session-cache.js` `init`; the scan worker gets the map in `workerData.remaps`). No check on whether the directory exists: it would be circular.
-
-Why: a sandboxed session can write its own transcript folder `~/.claude/projects/<enc(P)>/` and the subtree of P, so it can forge a JSONL there whose `cwd` is `P/evil` and plant `P/evil/.claude/commands/schedule-x.md`. An unverified cwd became the sidebar project path, the resume/fork spawn directory, the sandbox's `SWITCHBOARD_SANDBOX_PROJECT_FOLDER`, the target of the schedule creator's `mkdir`, and a schedule-registry entry at the next launch, where a per-launch unsandboxed choice runs the planted schedule outside the sandbox. The sandbox cannot write any other encoded folder, so a cwd that encodes to the folder it sits in is one the session could not have chosen freely.
-
-Where it applies:
-
-| Consumer of a transcript cwd | Status |
-|---|---|
-| `deriveProjectPath` (sidebar project path, `session.projectPath`, `cache_meta`, `getKnownProjectPaths`, and the cold-start scan in `workers/scan-projects.js`) | Verified: a JSONL with no cwd that verifies, in its head or tail window (see "A transcript moved into a worktree folder"), is skipped, then the worktree collapse applies to the verified cwd; no verified JSONL gives `null` |
-| `refreshFolder` reuse of a stored `cache_meta.projectPath`; `buildProjectsFromCache` (empty-folder section); `reconcileCacheFromFilesystem` | Verified by `storedProjectPathMatchesFolder` (the verified path, the repository of a worktree folder, or the remap record). A value stored before the upgrade is re-derived: `reconcileCacheFromFilesystem` refreshes a folder whose stored path fails the check even when its mtime is current, and `refreshFolder` rewrites a cached row whose `projectPath` differs from the folder's even when its file is unchanged. A folder with no verifiable transcript has its cached rows deleted |
-| `resolveSessionRealCwd` (resume and fork spawn cwd in `open-terminal`, Changes panel, panel terminal, terminal path links, subagent worktree discovery, the sandbox bind folder, which follows the spawn cwd) | Verified against the folder holding the session's JSONL, which main finds on disk; a transcript that does not verify is skipped for the next folder holding the same id; none left means resume starts in the requested project path as for a session without a recorded cwd |
-| `create-schedule-session` `mkdir enc(projectPath)` and `open-terminal` registration of `projectPath` | The path comes from the sidebar, so from `deriveProjectPath`; the registration stays a plain launch registration |
-| Remote hosts | Not verified: a remote cwd is a path on the host, `deriveProjectPath` takes `{ remote: true }` there, and nothing local is opened from it |
-| `resolveSessionRealCwd` for a worktree session | Kept: its JSONL lives in `enc(P/.claude/worktrees/x)` and its cwd encodes to that folder |
-
-A folder that holds transcripts with a cwd but none that verifies is logged once per folder, `[session-cache]` prefix with the folder name and the first rejected cwd (main log; the cold-start worker reports it through its folder message), so a change of the CLI's naming shows up in the log instead of as projects silently missing.
-
-Residuals: `encodeProjectPath` truncates at 200 characters and appends a 32-bit hash, so a path of 200 characters or more can collide (`enc(P/long) === enc(P)`), seed included. The hash is taken over the raw characters of the path, as the CLI does; normalising before hashing would stop matching the CLI's folder names, so it was left alone (the verified cwd is already `path.resolve`d before it is encoded). A transcript written by the CLI whose cwd does not encode to its folder (a symlinked cwd named by its real path, say) no longer gives a project path or a resume directory. A `projectPath` persisted by session restore before the upgrade is not re-verified; the renderer's own strings are out of scope.
+- **Transcript cwd trust**: `verifiedTranscriptCwd(cwd, folderName)` accepts an absolute cwd only when `encodeProjectPath(path.resolve(cwd)) === folderName`, or it equals the recorded remap. Reuse this helper for schedule-registry seeding; untrusted cwd must not select launch/sandbox/schedule filesystem paths.
+- `remap-project` records `folder → newPath` in durable `projectRemaps` before rewriting every transcript in the existing encoded folder, without renaming that folder; main orchestrates the writer command rather than mutating its readonly DB. `setRemappedProjectReader` is installed by cache `init`, and scans receive `workerData.remaps`. Do not require directory existence to validate the remap.
+- Local `deriveProjectPath` verifies head/tail cwd before worktree collapse; no verified cwd yields null. Sidebar paths, `session.projectPath`, `cache_meta`, `getKnownProjectPaths`, cold scans and schedule creation/registration inherit this trust; launch registration itself stays plain.
+- `storedProjectPathMatchesFolder` accepts an exact encoded path, supported worktree repository suffix or remap. Invalid stored metadata is re-derived even with unchanged folder mtime; changed project paths rewrite unchanged rows. Unresolvable folders drop non-live rows through `dropFolderRows`, retaining live PTYs.
+- `resolveSessionRealCwd` verifies each on-disk folder for the id, trying another on rejection, including worktrees; none means main falls back to requested project path. Consumers include resume/fork, Changes/panel terminal/path links, subagent worktree discovery and `SWITCHBOARD_SANDBOX_PROJECT_FOLDER` sandbox bind cwd; `create-schedule-session` uses `mkdir enc(projectPath)`. Remote paths use `{remote: true}` without local verification or local filesystem opening.
+- Report rejected cwd once per folder with `[session-cache]`, folder and first rejected value; cold-scan messages relay that warning to main.
+- `encodeProjectPath` hashes only names longer than `ENCODED_NAME_MAX` (200), using a 32-bit hash over raw path characters. Sanitizing/truncation/hash collisions remain possible; do not normalize before hashing. A mismatching symlink/realpath cwd is rejected; previously saved renderer restore paths are not re-verified here.
+- External CLI assumption (unverified): its folder naming uses the same raw-character hash as `encodeProjectPath`; a CLI naming change can invalidate otherwise legitimate cwd values.
+- The Linux sandbox exposes the project subtree and only its own encoded transcript folder read-write; other transcript folders stay readonly. Never trust a forged descendant cwd merely because the session can create files there: `verifiedTranscriptCwd` must protect schedule paths and launch/sandbox scope.
 
 ## Bounded cwd scan
 
-A transcript's cwd is read from bounded windows of the file (`CWD_SCAN_BYTES`, 256 KB, in `derive-project-path.js`), never from the whole of it. Reading the whole file froze the main process: `refreshFolder()` derives the project path on every watcher flush, so a 338 MB host-session JSONL meant a multi-second `readFileSync` per flush, back to back (witnessed 2026-06-11: main thread pegged ~65% CPU re-reading the same file in a loop, UI freezes). A cwd that appears only between the head and tail windows is not seen.
+- Read cwd only from bounded windows (`CWD_SCAN_BYTES`, 256 KiB), never the whole transcript on a watcher flush. A cwd present only between head and tail windows is invisible.
 
 ## A transcript moved into a worktree folder
 
-When a session started at a repository's root enters a worktree (`EnterWorktree`), the CLI moves its transcript from `enc(P)` to `enc(P/.claude/worktrees/x)`; the old folder can disappear with it. The lines written before the move keep `cwd = P`, which does not encode to the new folder; only the lines written after carry the worktree's cwd. Witnessed 2026-10-07 with a 600 KB transcript: the first worktree cwd sat at byte 483 010, past the 256 KB head window, so `deriveProjectPath` returned `null` for the folder, `refreshFolder` dropped it, and the session, whose transcript had also left `enc(P)`, vanished from the sidebar while its PTY kept running.
-
-`extractVerifiedCwdFromJsonl(filePath, folderName, tailBudget)` returns the first cwd of the head window that verifies against the folder. The first rejected cwd ends the scan, as the head-only scan did, unless the folder may be a worktree folder of that cwd or of one of its ancestors (`mayBeWorktreeFolderOf`; a session started in `P/sub` moves the same way); then the rest of the head and, failing that, the file's last 256 KB are searched, last line first. The trust rule is unchanged: whichever line it comes from, a cwd is used only if it encodes to the folder holding the transcript.
-
-- **Long paths.** `encodeProjectPath` truncates a name over 200 characters and appends a hash of the whole path, so the folder of `P/.claude/worktrees/x` does not start with `enc(P)` when either is long. `mayBeWorktreeFolderOf` compares through `encodedFolderMayExtend` (`encode-project-path.js`), which applies the encoder's sanitising and its 200-character cut to `P/<worktree dir>/` and compares that prefix only. It is a gate for reading more of the file, not a trust decision, so a false positive costs one bounded read and nothing else. `storedProjectPathMatchesFolder` keeps its own exact prefix check.
-- **Cost.** One derivation (`deriveProjectPath`) gives the tail reads a budget of four windows (1 MiB). A transcript whose tail was skipped for lack of budget, or whose stat, open or read threw (`EBUSY` while the CLI holds it, say), is not memoised, and the derivation reports itself incomplete (`opts.onIncomplete`); so does a failed listing of the folder or of a session subdirectory. The next derivation of the folder starts its walk of the folder's transcripts at the first one skipped for budget (`resumeAt`, per folder, at most 1 024 folders; a transcript that failed is retried but never becomes the starting point, so one that keeps failing cannot hold the walk back), so a valid transcript listed after more unresolved ones than one budget covers is reached even when the memo cannot hold them all. `refreshFolder` then stores the folder's `indexMtimeMs` as 0 instead of its mtime, so `reconcileCacheFromFilesystem` derives it again on its next pass; each pass reads only the transcripts not yet memoised, so the folder resolves, or is marked indexed as unresolved, after a bounded number of passes. Every transcript found unresolved after a complete scan is memoised by path, size and mtime (`unresolvedMemo`, at most 4 096 entries), and is not read again until it changes. A remap rewrites the transcripts it remaps, so it changes their mtime and clears their memo. A file rewritten to the same size with its mtime restored keeps a stale memo; the CLI only appends, so this is not a case it produces. Measured on a folder of 50 rejected 660 KB transcripts: 7.9 ms per flush with the former head-only scan, which read every head on every flush; 0.64 ms per flush averaged over repeated flushes with the memo, the first pass reading the heads as before.
-- **Callers.** `deriveProjectPath` (local) and `resolveSessionRealCwd` go through it; the remote path keeps the plain head scan. The Touched panel does not: it resolves a relative touched path against one cwd per transcript, and the worktree cwd of a moved transcript is wrong for the touches made before the move. It keeps the head-only `extractCwdFromJsonl`, so the moved transcript's head cwd, which does not verify, leaves those touches unresolved.
-- **Residual.** A transcript whose last line alone exceeds 256 KB (a large tool result) has no complete line in the tail window. While its session runs, the row is kept (next section); after exit, the folder resolves again only once a later line carries the worktree's cwd.
+- External CLI assumption (unverified): `EnterWorktree` may move a transcript from `enc(P)` to `enc(P/.claude/worktrees/x)` without rewriting earlier root cwd records; later records carry worktree cwd and the old folder may disappear.
+- `extractVerifiedCwdFromJsonl` returns the first verified head cwd. First rejection stops scanning unless `mayBeWorktreeFolderOf` matches that cwd or an ancestor; then search the rest of the head and tail newest-line-first. Every accepted cwd still must verify against the containing folder.
+- Long-path `encodedFolderMayExtend` applies sanitization and the encoder cut to the worktree prefix; it authorizes more bounded reading, never trust. `storedProjectPathMatchesFolder` retains its separate exact prefix check.
+- Tail budget is `DERIVE_TAIL_BUDGET_BYTES = 4 * CWD_SCAN_BYTES` (1 MiB); each window uses one preceding alignment byte. Incomplete file reads are not memoized. If derivation remains unresolved, budget skips, stat/open/read failures and folder/session-subdirectory listing failures report `opts.onIncomplete` and store `indexMtimeMs: 0`; a later verified cwd can still resolve that pass.
+- Per-folder `resumeAt` (`RESUME_MAX`, 1024) starts the next derivation at the first budget-skipped transcript, never a failed file. Complete unresolved scans enter `unresolvedMemo` (`UNRESOLVED_MEMO_MAX`, 4096), keyed by path/folder/size/mtime; subsequent passes skip memoized files without starving later candidates. Remap writes change mtime and invalidate evidence.
+- External CLI assumption (unverified): append-only writes avoid stale unresolved memos. A same-size rewrite with restored mtime can retain stale memo evidence.
+- Local `deriveProjectPath` and `resolveSessionRealCwd` use verified head/tail scanning. Remote cwd stays head-only; Touched keeps verified head-only `extractCwdFromJsonl`, because a later worktree cwd must not reinterpret earlier relative touches. A rejected moved head leaves those touches unresolved.
+- A last line exceeding `CWD_SCAN_BYTES` leaves no complete tail record. Keep the row while its PTY runs; after exit, resolution requires a later visible verified cwd. Tests: `test/derive-project-path.test.js`, `test/worktree-moved-transcript.test.js`.
+- A complete unresolved derivation stores the observed folder mtime; an incomplete one stores 0 and reconciliation retries. The per-call tail budget does not guarantee a fixed number of passes when reads keep failing or unresolved evidence exceeds `UNRESOLVED_MEMO_MAX`; `resumeAt` still advances to later direct transcripts.
 
 ## A running session keeps its row
 
-`dropFolderRows(folder, { search })` (`session-cache.js`) deletes a folder's `session_cache` rows except those of a session with a live, non-plain PTY in `activeSessions` (`exited` false), and deletes the whole folder only when no row is kept. It is the path for every deletion that follows from the disk: a folder that has vanished (`refreshFolder`'s first branch and the watcher's `flushChanges` in `main.js`), a folder that stops resolving to a project, and a cold-scan folder with no verifiable transcript. `refreshFolder` applies the same rule to a single transcript missing from its folder (full walk and targeted). Deliberate deletions (hide or remove a project, drop a remote host) still use `deleteCachedFolder`.
-
-A kept row is recorded with its folder. On PTY exit, `main.js` calls `releaseLiveSession` for both ids after removing them from `activeSessions`; it refreshes that folder again, which drops the row if its transcript is still gone. That call goes through the writer (`writer.releaseLiveSession`) and is wrapped in a `try`. At quit, `shutdownForExit` kills the PTYs, awaits their exit drains, releases every session through the writer, and only then closes the database. A transcript that leaves a folder while its session runs therefore leaves the session in the sidebar until it reappears elsewhere, where the upsert on the same `sessionId` replaces the row's folder.
+- `dropFolderRows(folder, {search})` retains live non-plain `activeSessions` rows (`exited` false), deleting the whole folder only if none remain. Apply it to vanished/unresolved folders, cold unverified scans and missing files in full/targeted refreshes. Explicit destructive drops use `deleteCachedFolder`; hiding/archiving a project need not delete cache rows.
+- Track kept rows by folder. After removing both PTY ids, main tries `writer.releaseLiveSession` for each, refreshing the folder to drop still-missing rows. `shutdownForExit` kills PTYs, awaits exit drains, releases rows, then closes DB; a reappearing same-id transcript upserts its new folder.
 
 ## Non-obvious behaviors
 
-- **`resolveWorktreePath` collapses `<repo>/.worktrees/<name>`, `<repo>/.claude-worktrees/<name>`, `<repo>/.claude/worktrees/<name>` and `<repo>/.work-files/worktrees/<name>` → `<repo>`** while the parent dir exists, repeating to a fixed point for nested layouts. The worktree itself may be deleted. Layout matching (including encoded-layout gates and stored metadata suffixes) is case-insensitive on win32 only. A second refresh/reconcile reuses the final metadata without opening transcripts again. Callers that list unique projects must dedupe.
-- **Two-table sidebar payload**: projects are aggregated, but each session row has its own `subagentType` field. A `null`/empty `subagentType` means it's a parent session; anything else (e.g. `'general-purpose'`, `'researcher'`) marks a subagent.
-- **`fs.watch` debouncing**: the watcher batches per-folder events in a `pendingChanges = Map<folder, Set<filename> | true>` for 500 ms (debounced, in `main.js`) before flushing to `refreshFolder`. A `true` value means "full walk needed" (rare path).
-- **The same raw watcher callback also feeds a second, lighter-weight signal that bypasses this debounce entirely** (issue #246 step 4): for a top-level session transcript with no live PTY in `activeSessions`, it sends `session-transcript-activity` straight to the renderer, coalesced to ≤1/s per session by `local-transcript-activity.js`. This exists so a session launched outside Switchboard gets a busy indicator without waiting on the cache refresh — see `.ai/contexts/session-state.md` ("The local-transcript adapter") and `.ai/contexts/ipc-bridge.md`.
-- **A session's title comes from its first *real* user turn, and a transcript without one is not indexed.** `classifyUserText()` in `read-session-file.js` sorts each user record into `prompt` / `command` / `skip`. `skip` is local-command bookkeeping (`<bash-input>`, `<bash-stdout>`, `<local-command-caveat>`, `<local-command-stdout>` — the CLI writes a command's own output back as a `user` record too); `command` is a bare slash-command record, recognised by a `<command-name>` tag next to a `<command-message>` or `<command-args>` one — the CLI writes both orders (`<command-name>` first for `/clear`, `<command-message>` first for `/auto-compact` and `/pre-compact`), so neither tag can be required to come first. The `skip` test is anchored to the start of the record: a real prompt that *quotes* `<local-command-stdout>` (a pasted transcript excerpt) is a turn, and skipping it can leave a session with no indexable prompt at all. This matters because **`/clear` opens a NEW jsonl and writes only that bookkeeping into it**; `/model`, by contrast, is written into the transcript that is already open, so it is a summary candidate only when it lands before any real prompt. Taking a `command` record as the summary therefore (a) titled every session started by `/clear` "`/clear clear </com…`" (the raw tags survive `cleanDisplayName`'s tag strip as a truncated fragment) and (b) indexed the bookkeeping-only transcript as a phantom sidebar session that the user never started. A `command` record is now a *fallback* title, used only when the transcript also holds an assistant turn (`/code-review high` → a real headless-command session); with no assistant turn both readers return `null` and nothing is indexed, matching how a brand-new session stays out of the sidebar until its first prompt. Rows written by the pre-fix parser cannot self-heal — the phantom ones sit on a file that never changes again, and the real ones keep the bad title because the header-only refresh path only overwrites a summary it can re-derive — so `db.js` migration **v9** purges rows whose summary starts with `<command-name>`, `<command-message>` or `<local-command-stdout>` — from `session_cache`, the three search tables and `session_metrics` (a phantom's file is never re-read, so its metrics would inflate the heatmap and the totals forever) — plus the `cache_meta` gate of their folders, which makes the next reconcile re-read exactly those files. The whole purge runs in one transaction: it cannot be resumed, since the relaunch that follows an interrupted run is already at db_version 9 and no longer matches the rows it dropped.
-- **Stats `firstSessionDate`** is the first date of `getDailyMetrics()` (`buildStatsFromDb` in `main.js`), i.e. the earliest message timestamp in `session_metrics`, not `MIN(created)` — by design (the heatmap measures activity, not creation).
-
-- **The async write facade owns production cache injection (ADR 0004 slice 1a).** `main.js` calls `writer.initializeCache`; the facade injects the existing synchronous `db.js` backend into cache algorithms, and its asynchronous commands into worker/backfill producers. `test/main-ctx-db-wiring.test.js` checks the exported backend dependencies through this actual initialization boundary. Main retains its connection for reads. Writer inventory, aggregate command boundaries, ordering, lifecycle and the deliberately direct background-continuation metadata writer are documented in [session-index-writer.md](session-index-writer.md).
-
-- **`search` IPC is routed through a dedicated worker thread, with a bounded query.** Historically `ipcMain.handle('search', ...)` ran the `better-sqlite3` FTS5 `MATCH` query synchronously on the Electron main process — a long pasted string (e.g. a GitLab MR URL) became a ~58-trigram phrase intersect that pinned the main thread for up to ~60 s and froze the whole app (witnessed 2026-06-22). Two guards now exist: (1) `buildFtsMatch()` in `fts-match.js`, shared by `searchByType()` and the worker, truncates the query to `FTS_QUERY_MAX_CHARS` (48) before building the MATCH expression (terms and the id path: "Search" above); (2) the `search` IPC goes through `searchViaWorker` (`search-worker-client.js` + `workers/search-query.js`) so even a slow query can't block IPC dispatch. The client falls back to the synchronous main-thread `searchByType` only when the worker isn't ready (first-launch race, or circuit-breaker open after repeated worker failures) — the length cap makes that fallback safe. Protocol logic (correlation IDs, drain, backoff, restart storm guard) is unit-tested in `test/search-worker-protocol.test.js`; the cap in `test/db-search-query-bound.test.js`.
-
-- **A manual `/compact` leaves a second transcript ("mirror") for the same session; it is merged on `bridgeSessionId`, not on file order, and NEITHER file is discarded (issue #197).** The CLI writes a `{"type":"bridge-session","bridgeSessionId":"cse_..."}` bookkeeping record into a transcript once bridging is established; both the pre-compaction file and the mirror it continues into carry the SAME `bridgeSessionId`. Measured on a real pair (16 MB parent + 3.1 MB mirror, same folder): **neither size nor first-event date tells them apart** — the mirror is *smaller* (it starts fresh at the compaction point) and *looks newer* (its first event is the compaction timestamp, later than the parent's). The parent's very last line is a `{"type":"continued-in","continuedInSessionId":"<mirror>"}` marker, after which the parent file goes quiet; the mirror keeps receiving new lines afterward — **the CLI keeps writing to the mirror, not the parent, once compaction happens.** `continued-in` is NOT a safe merge signal by itself: the same parent file carried a *second* `continued-in` record earlier, pointing at a transcript with a completely different `bridgeSessionId` (a genuinely independent session) — only a `bridgeSessionId` match is trustworthy.
-  - **First cut of this fix kept the earliest file and dropped the mirror outright — wrong, caught in review before merge.** Given the CLI keeps writing to the mirror, discarding it forever would make every post-compaction message invisible to the cache: a session that compacts and keeps working loses all *later* activity, which is a worse failure mode than the double-count it replaces (double-count is a visible cost anomaly; silent loss of live activity is not visible at all, and this machine compacts routinely — nominal case, not an edge case). The design below is a real union instead.
-  - **Copied tails often retain timestamps, but time order does not establish identity.** An independent member can have thousands of its own messages before another member's `modified`. Complete conversation UUID coverage permits an exact union: exclude the UUIDs already present in preceding members. Timestamp cutoffs remain a compatibility fallback for legacy transcripts, with the limitations below.
-  - **Detection is full-read-only.** `readSessionFile()` extracts `bridgeSessionId` from the first `bridge-session` record it sees; `readSessionDisplayHeader()` (the incremental/header-only refresh path, capped at 256 KB / 500 lines) never attempts it, because the record is not reliably near the head of the file — on the real mirror fixture it sat at byte ~3.08 MB of a 3.08 MB file, past the cap. A `readSessionFile()` full read still happens once per file, the first time it's seen (the "NEW file" branch of `refreshFolder`), so the value is captured and then persisted in `session_cache.bridgeSessionId`, carried forward unchanged by every later header-only merge.
-  - **Members with a contribution keep their own `session_cache` rows.** `mergeBridgeGroups` groups top-level rows by `bridgeSessionId` and orders them by `created`, then `sessionId`. With complete UUID coverage, each contribution excludes preceding UUIDs, even when its own messages have older timestamps. A continuation attaches to the predecessor with the most shared UUIDs, breaking ties by the latest shared position in its message sequence and then predecessor `modified`; a merged predecessor resolves to its visible root. If that predecessor has later activity, or there is no shared UUID, the contribution remains independent. Pure duplicates contribute no row.
-  - **Cached merge labels do not prove that a group is still correctly derived.** Ordinary cached-file refreshes retain their merge labels. New-member discovery and deletion-driven promotion re-read histories in `refreshFolder`, on the calling thread: main for watcher refreshes, the Projects query worker for reconciliation. Startup and remote subsets use the scan worker. Each merge excludes gone predecessors and derives contributions, metrics and search entries from the surviving histories. An unchanged watcher group stays stat-only. See "Issue #534 follow-up triage" below.
-  - **`mergedIntoSessionId` rows are excluded from sidebar/session-count listings, but their contributions count in message/token aggregates.** `buildProjectsFromCache` rolls the contributions and activity onto their visible root; `getTotalCounts().totalSessions` excludes merged rows. Complete UUID coverage makes the contributions disjoint by message identity, not by timestamp: their date ranges can overlap. A plain `SUM` of `session_metrics` therefore remains correct.
-  - **Residual gaps, named rather than hidden**: (1) the transcript viewer (`read-session-jsonl`) still resolves a sessionId to exactly one physical file, so opening a grouped session shows the selected physical part only. The Parts menu and search can open other parts separately; there is no stitched view. (2) FTS search body for the winner is built from its own `textContent` only (pre-compaction text); the mirror keeps its own, separate search entry (its post-compaction `textContent`), so post-compaction text is findable but surfaces as a second, unlabelled-in-the-sidebar search hit rather than under the visible session's own entry. Both are scoped follow-ups, not silently-accepted data loss — nothing here drops tokens, messages, or the ability to eventually find the content, only the "one unified view" polish.
-  - **Winner tie-break is `created`, then `sessionId` string order, and can be picked "wrong" in a narrow case**: if a session is short enough that the mirror's recopied context window covers its *entire* history, the mirror's own unfiltered `created` can tie the true parent's. The sessionId string tie-break is then arbitrary. This does not affect correctness of totals (the group still partitions all activity with no double-count either way) — only which of the two sessionIds ends up as the visible "primary" one. Not fixed here; flagged for whoever hits it.
-  - **Open question #1 (absence)**: a transcript with no `bridgeSessionId` is never grouped with anything — `mergeBridgeGroups` only builds a group when the field is a non-empty string, so old-format transcripts and any layout that never emits the field simply keep their own row, exactly like today.
-  - **Open question #2 (which file keeps being written)**: established by measurement above — the mirror, not the parent. That is exactly why the mirror is never discarded: dropping it would silently erase every message written after the compaction, for as long as the session keeps being used. The union design keeps both files' rows, forever, each independently refreshed.
-  - **Open question #3 (existing databases)**: repaired on the next index pass, not left alone. `bridgeSessionId` and `mergedIntoSessionId` are added purely via the schema-reconciliation block (not a numbered migration — deliberately, to avoid coupling `migrations.length` to unrelated migration-ordering tests; see `db-schema-reconcile.test.js`'s "foreign higher-version" precedent for why reconciliation is the version-independent mechanism). Their absence sets `mustReindex = true`, which wipes `session_cache` + `cache_meta` + the `initial_scan_complete` marker, forcing every folder through the now-merging indexer on the next scan — the same repair path already used when `fileMtime` (v7) or the fork subagent columns (v4) were introduced.
-  - **"Open on claude.ai" (issue #213).** `buildProjectsFromCache` passes `bridgeSessionId` to the renderer (`null` when absent). `bridgeSessionUrl()` in `public/bridge-url.js` turns it into `https://claude.ai/code/session_<suffix>`: the transcript record carries `cse_<suffix>`, the CLI descriptor and the web URL carry `session_<suffix>`, and the suffix is the same (measured on local transcripts that mention both forms). Any other shape, or an id with a character outside `[A-Za-z0-9]`, gives no URL and the row shows no button. The button (`.session-bridge-btn` in `buildSessionItem`) opens the URL through `window.api.openExternal`, whose main-side handler already refuses anything but `http(s)`.
-
-- **Working-set restore retries until indexing is done, not once.** `populateCacheViaWorker` streams `sessionMap` one folder at a time on a cold start, so a saved working-set id can be missing for many ticks before it's genuinely indexed. `createRestorePlanner()` (`public/restore-plan.js`) is ticked from every `projects-changed` handler and from `updateIndexingBanner` on `payload.done`; it keeps returning `'wait'` until every saved id is indexed (as a row primary or via a row's `mergedMemberIds`) or indexing is over (then the rest is presumed deleted), restoring incrementally in `auto` mode and asking once (`askOnce: true`) in `ask` mode instead of re-prompting per tick. The end of indexing reaches the renderer on its own `indexing-finished` channel, sent at the end of **every** `populateCacheViaWorker` run, warm start included: `indexing-progress` is first-run only, so a warm start never told the planner that indexing was over and a saved session missing from the index left the "Finishing indexing" toast up for good. When the planner gives up (indexing over, or the tick cap) it returns the saved entries it never found as `unavailable`, and `tickRestorePlanner` names them in a "Not restored" notice. The end is also pullable (`get-indexing-state`, read once when the planner starts) because the startup scan can finish before the renderer listens, and `markRestoreIndexingDone` reloads the projects before the final tick because the last folders may not have reached `sessionMap` yet. See `test/session-restore-cold-cache.test.js`, `test/restore-unavailable.test.js`. A persist during that window keeps the entries not resolved yet (`pendingRestoreEntries`: the planner's pending ones, the ones awaiting the restore toast, and `restoreInFlight`, those handed to `runRestore` while their live-elsewhere check and open are awaited, even across two overlapping restores), otherwise any click or close would erase them from `openWorkingSet` before they are reached; see `test/restore-pending-persist.test.js`. A saved entry marked `fresh` (a local session with no transcript yet, see docs/session-restore.md) counts as indexed for the planner, and `runRestore` starts a new session in its project for it; see `test/clear-pending-persist.test.js`.
-
-- **`restoreOnStartup: 'lazy'` (Restore on click) resumes nothing.** It ticks the same planner as `auto` (incremental, not `askOnce`), but `tickRestorePlanner` puts each candidate in `dormantWorkingSet` at its saved index instead of calling `runRestore`, and the sidebar marks those rows `.dormant` and keeps them visible. `persistWorkingSet` splices dormant entries back at their saved place, like skipped live-elsewhere ones, so a session never clicked survives further restarts. A session the user opens does not end the planner in this mode (`sessionOpenedOutsideRestore` is ignored): nothing is resumed behind the user's back, so there is no reason to stop marking the rest of a cold index. `openSession` drops the entry from `dormantWorkingSet` only after `openTerminal` succeeds, next to `skippedWorkingSetEntries.delete`: a resume refused by `guardResume` or a failed open leaves it dormant, and `persistWorkingSet` keeps a dormant or skipped entry whose open entry is `closed`, so neither drops it from the saved set. **Don't restore** in the session context menu (`dismissDormantSession`) is the way out of the set without spawning `claude`; the delete button calls it too. Entries the planner has not reached yet are kept by `pendingRestoreEntries`, so a persist during a cold index (a click, a close) does not drop them. `revealDormantSessions` (sidebar.js) un-collapses the project, worktree and slug groups holding a `.dormant` row, twice: on the tree `renderProjects` builds, before morphdom, so a group created after the marking is open, and on the live sidebar after marking, because the age-based collapse already applied on the first render and morphdom keeps an existing header's collapsed state. `navigateSession` (grid-view.js) includes dormant rows outside the grid and opens the one it lands on, except on a key auto-repeat (`e.repeat`), which cycles the open sessions only, so holding the key never resumes one dormant session after another; a failed open there is logged. `openSession` returns the open already in flight for a session (`openingSessions`, see `.ai/contexts/session-state.md`), so a double press or a double click starts one `openTerminal`; a click on a session whose reattach-only open is in flight is not joined to it but runs after it, so it resumes the session when no PTY was left. `openSessionNow`'s early return on an open member of the row waits first when that member's open is in flight (in `openingSessions`, and not this open), so a second click on the row or the session keys landing on a dormant sibling never clear the row before that open settles: if the member is open then, the row is cleared and the member shown; if not, the call returns and leaves the dormant members, unless the open it waited for was automatic and this one is not (a click during a member's reattach-only open that found no PTY), which then resumes that member. When a click resolves a dormant session to a continuation, `openSession` moves the `dormantWorkingSet` entry to the new id with the other saved-entry maps, so the old id is neither marked nor saved again; when that continuation is already open, the already-open branch of `openSessionNow` drops the moved entry before showing it. In lazy mode the remap also moves a candidate the marking has not reached from `restoreInFlight` to the continuation id (`open.continuedInFlight`), so the marking skips it and a persist meanwhile saves it under the new id; when that open settles (`settleContinuedInFlight`, from `openSession`'s `finally`) the entry leaves `restoreInFlight`, and becomes dormant under the new id unless the continuation is open, so a refused or failed continuation stays marked and saved. The marking also skips a candidate the user opened while it awaited once that open has settled (its entry in `openSessions` is not `closed` and it is not in `openingSessions`); one whose open is still in flight is marked, so a failed open leaves it marked and saved, and the open's own `clearDormantRow` drops it on success. It takes a candidate out of `restoreInFlight` once it marks it, so a persist during a later reattach does not write it twice. Reattach-only opens pass `continuationResolved: true`: they reattach the PTY saved under that id, never a continuation's. The marking's reattaches also pass `activate: false`, and `openSessionNow` honours `activate` (with `activeFrom`) on its early returns too, so they never change the active session: a session the user opens while the marking runs stays shown. The marking counts a candidate as reattached only when that id is then open and not `closed` in `openSessions`; any other outcome, including the `undefined` return when its reattach waited on another member's open (production rows carry `headSessionId`, so `rowOpenId` on a member looks at the head first) and that open failed, falls through to the clear-or-mark branches, so the candidate is cleared when its row is open and marked otherwise. When the awaited open succeeds the candidate's row is open and it is cleared; its own PTY, still running, is not reattached. While the lazy branch awaits `getActiveSessions` and the reattaches, its candidates sit in `restoreInFlight`, so a persist in that window (a dismiss, a delete, an exit) keeps the ones not handled yet. A renderer reload never spawns: `reopenActiveSessionAfterReload` and, for the other candidates, `tickRestorePlanner` open a session whose PTY `getActiveSessions` lists with `reattachOnly`, and `open-terminal` in main answers `{ ok: false, notLive: true }` instead of spawning when that PTY has exited since the snapshot; `openSession` then drops the terminal entry and returns `false`, and the session is marked dormant. A saved member of a merged web-session row (#551) has no `sessionMap` entry of its own: the planner offers it through `mergedMemberIds` (#558), and `indexedSessionById` gives the lazy marking, the reattach and `navigateSession` a session object under the member's own id. `indexedRowOf` maps a member to its whole row through `localMergedMemberRows` (rebuilt by `dedup`), falling back to a scan of `sessionMap` only for a remote row's member: the marking clears, instead of marking, a candidate whose row already has an open member whose open has settled (open and not `closed` in `openSessions`, and not in `openingSessions`), so after a reload a member reattached earlier or later in the saved order leaves no other member of its row dormant; a member whose open is still in flight (a click during the `getActiveSessions` await) does not count, so the candidate is marked, stays marked and saved if that open fails, and is dropped by the open's own `clearDormantRow` if it succeeds. That clear also drops the members of the row an earlier tick marked, which happens when they were indexed into the row after its open member opened; and `navigateSession` opens the whole row when it lands on a dormant member of a row with an open member, so `openSessionNow` shows that member and clears the row rather than resuming a second one. Row marks go through `sessionItemEl`, which finds a member's row: `syncDormantRow` sets `.dormant` from every id of the row, and `clearDormantRow`, run when a session opens or is shown already open (including `openSessionNow`'s early return on another open member), drops every dormant id of that row, since the row is then open. A row click (`openSession`, not automatic, no member open) is retargeted to the row's first dormant id in `rowSessionIds` order, which for a click is the head first (#564), so the newest marked part; **Don't restore**, Delete and the slug-group fold check use `rowSessionIds`. See `test/restore-lazy.test.js`, which loads the shipped functions and `sidebar.js`.
-
-- **Neither the working-set restore nor the reload path resumes a session that is live in another process.** `runRestore` and the post-`loadProjects` re-open of `sessionStorage.activeSessionId` call `openSession(..., { automatic: true })`, which skips the session without a prompt when `guardResume` reports it live elsewhere; the skipped entry is not activated, stays in the persisted working set at its saved position, and is reported by a one-line notice. See `.ai/contexts/cli-session-state.md` ("Live elsewhere").
-
-- **`session_cache.scheduleSlug` holds nullable schedule provenance.** The runner writes the schedule identity on its pre-seeded user record. Schema reconciliation adds this column without a reindex or cache wipe; runs indexed before the marker stay null unless their transcript supplies it on a later read. A prompt prefix or matching CLI slug does not establish provenance. Only a non-empty `scheduleSlug` creates a sidebar group; interactive conversations keep separate rows even when their CLI slugs match. Group Archive continues to stop and archive scheduled runs. See `.ai/contexts/schedule-runner.md` for grouping and historical-run limits.
-- **SDK-launched sessions are hidden from the project list, not from the index.** Programs driving Claude through the Agent SDK (the brain-runner's `claude -p` episodes, a Python review tool spawning one session per file batch, strap's developers) write ordinary top-level transcripts in the project's folder: `isSidechain: false`, no `subagents/` directory, and no record pointing back at the session that started them. They cannot be nested under a parent the way Task subagents are; the only reliable marker is the `entrypoint` field the CLI stamps on every record (`cli` when typed in a terminal, `sdk-cli` / `sdk-py` / `sdk-ts` for the SDK; measured 2026-10-07: ~4 500 SDK transcripts against ~540 interactive ones on one machine). Rows stay in `session_cache`, `session_metrics` and FTS, so the heatmap and token totals still count that activity.
-  - **What `session_cache.entrypoint` holds.** The first `type: 'user'` record's `entrypoint`, or `cli` as soon as any user record says `cli` (an SDK session someone resumed and typed into is theirs again — 5 strap developer transcripts measured). `''` when the first user record carries none: a scheduled run is pre-seeded by `createScheduleSession` without one, then resumed by `claude --resume -p` whose records say `sdk-cli`, and must stay visible. A non-string value counts as none. `NULL` means not read yet. A Codex rollout holds `''`, or `sdk-codex-exec` when its header's `originator` is `codex_exec` (a non-interactive `codex exec` run), so the same filter hides it (#1145; see [cli-harnesses.md](cli-harnesses.md), "Codex adapter").
-  - **The column is added without a cache wipe.** Unlike the other reconciliation columns it does not set `mustReindex`: when it was added, `db.js` ran before `requestSingleInstanceLock` in `main.js`, so a refused second launch would have emptied the running instance's cache, and a scan failing after the wipe would leave the app empty. (`main.js` now acquires the lock through `acquireInstanceLock` before it starts the writer; see [session-index-writer.md](session-index-writer.md).) Existing rows keep `NULL`, which `buildProjectsFromCache` treats as visible, and `backfillEntrypoints()` (started from `get-projects`, once per process, 200 rows per `setImmediate` tick) fills them with `readSessionEntrypoint`.
-  - **`readSessionEntrypoint` avoids reading interactive transcripts.** It reads 256 KB chunks until the first user turn (an SDK prompt is first written as a `queue-operation` line that can exceed 256 KB on its own: 190 of ~4 500 SDK transcripts measured); a non-SDK one is returned as is (so a session pre-seeded without an entrypoint and later typed into stores `''` here but `cli` from `readSessionFile`; both are visible, only `sdk-*` matters), and only an `sdk-*` one is scanned further for a `cli` user turn, in full up to 2 MB, and beyond that only its first and last 256 KB on the live path (`refreshFolder` runs it at every watcher flush, and the turn just typed is at the end; a full read of a 14 MB transcript costs ~250 ms of main thread), but in full from `backfillEntrypoints`, which runs once per row (sizes measured over 4 495 SDK transcripts: p50 44 KB, p99 711 KB, max 13 MB). `refreshFolder` calls it on the header-only branch for a cached `sdk-*` row, because a turn typed in a terminal lands at the end of the file, beyond the header.
-  - **What stays listed.** `hiddenSdkSessionIds` hides `sdk-*` rows while the global `hideSdkSessions` setting (default on) is set, except a session open in a terminal (`activeSessions`, not exited) or in the saved working set (`global.openWorkingSet`), so neither disappears from under the user nor fails to restore, and except a parent whose compaction mirror (`mergedIntoSessionId`) or rolled continuation part is not SDK or is itself open or saved. Visibility is decided at the row's root and applied to every part and its subagents. Subagent rows of a hidden session are dropped too (they would otherwise land in "Orphan subagents"), and a local project left with only hidden rows gets no empty header from the on-disk folder pass. Remote projects retain that header and its launch button even when all SDK rows and their children are hidden (#1109). Explicitly hidden projects still stay hidden. Because `activeSessions` is read when the list is built, opening an SDK session afterwards (a resume from search, a trigger, a remote attach) calls `revealIfSdkSession`, which sends `projects-changed` so the renderer reloads the list with it. The saved-working-set exemption only holds while the entry stays in `openWorkingSet`: `persistWorkingSet` (`public/app.js`) re-adds the entries the restore has not resolved yet (`restorePlanner.pending()`, and `restoreAwaitingConsent` while the restore toast is unanswered), so a persist in the middle of a cold restore does not drop a saved SDK session that is not indexed yet.
-
-Merged sidebar entries include `mergedMemberIds`, the ids rolled into their visible representative (#547), ordered newest-first by `modified`, then by session id for ties; rows with no members carry an empty array. `headSessionId` identifies the newest-modified part, comparing each cached part's own `modified`, not the row's aggregated value. Ties follow `mergedMemberIds` order, with the representative last; an unmerged row uses its own id. The projects IPC payload preserves this order. Running filters, ordering, active highlights, activity indicators, grid cards and keyboard navigation consider the representative and its members. `rowHeadId` reads `headSessionId`, falling back to the representative for older payloads. Clicking the row or choosing Refresh screen prefers the head's non-closed open tab, then the other members newest first, then the representative. When none is open, a local row passes the head's id and the other part ids to the continuation flow. Continuation candidates already belonging to the row (the representative or a merged member) are excluded, so a representative that is the head is resumed without an offer to reopen its own mirror. Before resuming, the live-elsewhere guard checks the head, representative and all merged members in one batch, even when a caller already supplied the head's liveness. Only the chooser's own fresh batch answer for the selected head is reused; each live part must pass the existing manual, automatic, scheduled-run and background-attach rules. The sidebar's stored row identity stays the representative. Fork, Resume with config and View messages pass the head id while preserving the row metadata. A remote transcript-only row click does the same. View messages reads that part only. Name, pin and archived belong to the conversation: `conversationMeta` reads all parts, including compaction mirrors and live background parts. Any pinned part pins the row; only every part archived hides it. The newest user `nameRevision` wins, otherwise the root name is used. Archive, Unarchive, Pin, Unpin and Rename resolve parts main-side and write all of them in one SQLite transaction; Rename updates every indexed search title in that transaction. `set-star` takes the desired boolean instead of toggling each part. `conversationMemberIds` resolves from any part, including an unindexed live background head, using the same cached background graph and mirror membership as display. The same groups now include proven linear continuation parts, through `continuationRollup`, before SDK and archive filtering. Search, subagent ownership and Delete use every rolled part.
-
-Stop still targets one live member per click, representative first, then members newest first. Archive attempts to stop each open or running part on its actual host before hiding the representative; a local "not running" or remote "session not found on that host" reply also permits archiving, while other stop failures or a live background job refuse it. `annotateRemoteAttachable` chooses `remoteAttachSessionId` from parts with a live descriptor on the row's host: the head first, then the representative, then the other members. It evaluates attachability on that descriptor, and the sidebar sends that same id to `open-terminal`; a row with no descriptor remains a transcript-viewer click. Host blocking and adapter support still apply. It also sends `remoteMemberDescriptorSeen`, a map of each merged member id to whether its own live descriptor was seen on that row's host (#556). Archive uses that member's flag when its remote state is unseeded or unknown; the representative keeps its own `remoteDescriptorSeen`. A confirmed alive or dead state takes precedence. Payloads without the member map retain the previous descriptor fallback. Single-row Archive (`.session-archive-btn`) and slug-group Archive (`.slug-group-archive-btn`, `public/sidebar.js`) first call `planSessionArchive`: every local part is checked for background jobs before any dialog or effect; a refusal blocks the whole action. PR1's `planSessionStop` supplies targets and their locations. One danger confirmation covers the whole action when it has targets; Cancel stops and archives nothing. With no targets it archives immediately. Execution stops only planned targets, skips rows whose stop or persistence fails, and offers a ten-second Undo for exactly the successful rows, including after confirmation. Stopped processes stay stopped. The `archive-sessions:` notice id is outside project Undo reconciliation, so project reloads cannot clear it. Re-archiving a row rebuilds any older Undo without that row, preserving Undo for its remaining rows. Attach-only confirmation text describes detach and omits a zero-process stop count. Folder Archive (`archiveProjectFolder`) uses the same pre-dialog planning and `confirmSessionArchivePlan` recheck as row and slug-group Archive. Its options dialog names up to five running local/remote targets and their places, followed by +N more, and is danger only with process-stop targets. New targets require a second dialog. With no sessions or disableable schedules it archives immediately. A refused stop prevents every session and folder archive (processes already stopped stay stopped). Delete refuses while any part, including the representative, is live or has a non-closed tab, before requesting a preview or opening a dialog. It never stops a process. The asynchronous preview and the action both run the full main-process guard over all parts, including background jobs, unknown state and processes outside this window; a refused preview shows a notice before confirmation. Remote deletion remains refused. Delete uses the same main-side `getConversationPartIds` resolver as Archive, Pin and Rename. It resolves the union of every part's transcript and subagent-directory targets through `resolveRowDeletionTargets`, using one member snapshot passed explicitly to the guard and checked against the preview and current membership before removal. If any part is missing, unreadable or refused by containment, the whole delete fails before removal; a single transcript-less placeholder remains dismissable. A successful delete clears every part and its subagents from cache, search and touched-file state, and clears every part from renderer pending/session maps, dormant restore state and open tabs. Preview returns `parts`, and the confirmation counts parts when there is more than one. The merge ownership rules remain unchanged.
-
-`test/conversation-metadata-564.test.js` exercises public builds and shipped IPC handlers with a disposable SQLite store. Its fixture uses native better-sqlite3 when compatible, otherwise Node 22 `node:sqlite` with savepoints, accepting both `NODE_MODULE_VERSION` and `ERR_DLOPEN_FAILED` native-load failures. It never rebuilds shared native modules or starts Electron. The Ubuntu and Windows CI matrix invokes this file on Node 20 and 22: store scenarios run with a compatible native module, skip on Node 20 when its native ABI differs, and use the SQLite fallback on Node 22 when needed. `test/conversation-store-fixture-564.test.js` injects the self-registration failure on Node 22; `test/sidebar-bg-sessions-names-5645b.test.js` reproduces the registry-name regressions without Electron.
+- `resolveWorktreePath` collapses `.worktrees`, `.claude-worktrees`, `.claude/worktrees` and `.work-files/worktrees` to existing repository ancestors, repeatedly for nesting even if intermediate/worktree directories disappeared. Layout, encoded-gate and stored-suffix matching is case-insensitive only on win32. Reuse final metadata on later refresh/reconcile without transcript reads; project callers must dedupe.
+- Sidebar subagent identity is `parentSessionId`; `subagentType` is an optional display label and may be null for a subagent whose metadata is unavailable.
+- The watcher uses `pendingChanges = Map<folder, Set<filename> | true>` and the `500` debounce in main; `true` requires a full walk. Raw top-level transcript events without a live PTY also feed `local-transcript-activity.js`, bypassing debounce with per-session `1000` coalescing for `session-transcript-activity` (see [session-state.md](session-state.md), "The local-transcript adapter").
+- `classifyUserText` recognizes prompt/command/skip. Skip bookkeeping prefixes only at record start (`<bash-input>`, `<bash-stdout>`, `<local-command-caveat>`, `<local-command-stdout>`); quoted tags inside real prompts count. Slash commands need `<command-name>` with `<command-message>` or `<command-args>` in either order.
+- Both readers title from the first real prompt, or a command fallback only if an assistant turn exists. Bookkeeping-only/new prompt-less transcripts return null and stay unindexed. Migration v9 transactionally purges summaries beginning `<command-name>`, `<command-message>` or `<local-command-stdout>` from cache, all three search tables, metrics and affected folder gates; do not make that non-resumable purge partial.
+- External CLI assumption (unverified): `/clear` may create a new bookkeeping-only JSONL, whereas `/model` writes into the current transcript and is a summary candidate only before a real prompt.
+- `buildStatsFromDb.firstSessionDate` is the earliest `getDailyMetrics()` message day in `session_metrics`, not `MIN(created)`; heatmap dates measure activity.
+- Await `writer.ready` before `writer.initializeCache`; the facade injects the read-through `recorder.adapter` into cache algorithms and async commands into worker/backfill producers. Main keeps readonly access. `test/main-ctx-db-wiring.test.js` checks this actual boundary; command ownership, lifecycle and the direct background-continuation metadata writer are in [session-index-writer.md](session-index-writer.md).
+- Search IPC uses `searchViaWorker` (`search-worker-client.js`, `workers/search-query.js`); `buildFtsMatch` in `fts-match.js` caps both worker and `searchByType` input at `FTS_QUERY_MAX_CHARS` (48). Main synchronous fallback exists only while the worker is unready/circuit breaker open. Keep `test/search-worker-protocol.test.js` and `test/db-search-query-bound.test.js` for protocol/restart/backoff and cap coverage.
+- Bridge mirrors merge only with nonempty matching `bridgeSessionId`, never file order/size or `continued-in` alone. Keep each contributing physical part and refresh it independently; copied timestamps are not identity. See "Bridge history divergence" and its "Issue #534 follow-up triage" for union, recovery and remaining costs.
+- External CLI assumption (unverified): manual `/compact` may create a mirror sharing its predecessor's bridge id and continue writing into that mirror. A `continued-in` marker can also point to an independent bridge group.
+- "Open on claude.ai": payload `bridgeSessionId` is null when absent. `bridgeSessionUrl` in `public/bridge-url.js` accepts `cse_<suffix>` or `session_<suffix>` with alphanumeric suffix only, returning `https://claude.ai/code/session_<suffix>`; other shapes hide `.session-bridge-btn`. `window.api.openExternal` still enforces http(s).
+- **Working-set restore: retry until indexing is done**. `createRestorePlanner` (`public/restore-plan.js`) ticks through `tickRestorePlanner` on every `projects-changed` and `updateIndexingBanner` with `payload.done`; recognize primary ids and `mergedMemberIds`, restore incrementally in auto mode, ask once with `askOnce: true`, and wait for unresolved ids until indexing ends or `maxTicks` (50). Report remaining `unavailable` entries in "Not restored".
+- Every warm/cold population emits `indexing-finished`; only cold runs emit `indexing-progress`. Planner startup pulls `get-indexing-state` for missed events; `markRestoreIndexingDone` reloads projects before its final tick so last-folder rows are available. Tests: `test/session-restore-cold-cache.test.js`, `test/restore-unavailable.test.js`.
+- `pendingRestoreEntries` preserves planner pending, `restoreAwaitingConsent` and `restoreInFlight` at saved positions during persistence, including overlapping restores and awaited live checks/opens. Tests: `test/restore-pending-persist.test.js`.
+- A saved `fresh` entry without an indexed row counts as indexed only when `indexingDone`; `runRestore` starts a new session in that project. Keep `test/clear-pending-persist.test.js` and [session-restore.md](../../docs/session-restore.md).
+- **Restore on click** (`restoreOnStartup: 'lazy'`) resumes nothing automatically: use the incremental planner, ignore `sessionOpenedOutsideRestore`, and put candidates into `dormantWorkingSet` at saved indexes. Mark rows `.dormant`; `persistWorkingSet` retains dormant/skipped entries even if their open entry is closed; remove only on successful opening or explicit dismissal.
+- `dismissDormantSession` ("Don't restore", also Delete) removes a saved candidate without spawning. `revealDormantSessions` expands project/worktree/slug containers in the fresh tree before morphdom and again in the live sidebar after marking.
+- `navigateSession` includes dormant rows outside grid mode; key auto-repeat (`e.repeat`) cycles only open sessions and never resumes a series of dormant rows. Log failed opens. `openingSessions` shares same-id concurrent opens; a manual click during automatic reattach waits then resumes if needed instead of joining it.
+- `openSessionNow` waits for another row member's in-flight open before clearing/showing the row. Failure keeps dormant entries, except a manual click after an automatic failure may resume that member. Already-open early returns honor `activate`/`activeFrom`; lazy reattaches use `activate: false`.
+- Continuation resolution remaps dormant, skipped and saved-index state to the new id; an already-open continuation clears the moved dormant entry. Lazy candidates move from `restoreInFlight` to `open.continuedInFlight`; marking skips them, persistence saves the new id, and `settleContinuedInFlight` in `finally` makes failed/refused continuations dormant unless now open.
+- Lazy marking skips settled user opens, but marks in-flight ones so failures remain saved; successful opens call `clearDormantRow`. Remove candidates from `restoreInFlight` when marked to prevent duplicate persistence, while keeping unhandled candidates there throughout `getActiveSessions` and reattaches.
+- Reattach-only uses `continuationResolved: true` for the exact saved id. Judge success by a non-closed entry in `openSessions`, not an undefined return from waiting on a sibling; if another member opened, clear the whole row without reattaching the candidate's own PTY, otherwise keep it dormant.
+- Renderer reload never spawns: `reopenActiveSessionAfterReload` and lazy candidates use `reattachOnly`; main returns `{ok: false, notLive: true}` if the observed PTY exited. Renderer drops the terminal entry, returns false and keeps the saved candidate dormant.
+- `indexedSessionById` supplies merged members under their own ids; `indexedRowOf` uses `localMergedMemberRows` rebuilt by dedup, scanning `sessionMap` only for remote fallback. A row is open only after a non-closed member's open settles; in-flight members do not clear saved siblings.
+- `sessionItemEl` finds a member's row; `syncDormantRow` considers all ids and `clearDormantRow` clears every dormant member, including ones indexed after a sibling opened. Navigation shows an already-open sibling. A manual row click selects its first dormant part in head-first order; dismissal, Delete and slug folds cover `rowSessionIds`. `test/restore-lazy.test.js` loads shipped functions and `sidebar.js`.
+- **Neither the working-set restore nor the reload path resumes a session that is live in another process.** `runRestore` and post-load active-session reopen use `automatic: true`; `guardResume` skips without a prompt or activation, preserves saved position and shows a one-line notice. See [cli-session-state.md](cli-session-state.md), "Live elsewhere".
+- Nullable `session_cache.scheduleSlug` comes only from the runner's pre-seeded provenance marker, never prompt prefixes or matching CLI slug. Schema adoption does not wipe/reindex; older rows remain null until a marker is read. Only nonempty schedule provenance groups rows; group Archive stops/archives runs (see [schedule-runner.md](schedule-runner.md)).
+- **SDK-launched sessions** stay in cache, metrics and FTS for heatmap/totals but may be hidden from projects. Ordinary top-level SDK transcripts have no reliable parent link; do not invent subagent nesting.
+- `session_cache.entrypoint` is the first user record's string (`cli`, `sdk-cli`, `sdk-py`, `sdk-ts`), overridden by any user `cli`; missing/non-string means '', not SDK (including pre-seeded schedules), and NULL means unread. Readers diverge for a pre-seeded session later typed into: `readSessionEntrypoint` stores '' while `readSessionFile` reports `cli`. Codex stores '' or `sdk-codex-exec` for `originator: codex_exec`; see [cli-harnesses.md](cli-harnesses.md), "Codex adapter".
+- Adding `entrypoint` never wipes cache; NULL stays visible. `backfillEntrypoints` starts from `get-projects` once per process, yielding every 200 rows with `setImmediate`.
+- `readSessionEntrypoint` reads `SDK_TAIL_SCAN_BYTES` (256 KiB) chunks until the first user, retaining a possibly oversized partial JSONL record; non-SDK returns immediately. SDK scans are full up to `SDK_FULL_SCAN_MAX_BYTES` (2 MiB) or with full backfill, otherwise bounded head plus filtered tail via `transcript-tail.js`: `SDK_TAIL_READ_BYTES` allows 4 MiB of source to obtain the 256 KiB tail and witness within that read budget. Incomplete evidence returns null and preserves cached identity; header refresh rechecks cached `sdk-*` for a late `cli` turn.
+- `hiddenSdkSessionIds` applies `hideSdkSessions` (default on) to entire roots, merged/rolled parts and subagents. Any non-SDK, open, saved or search-revealed part exempts the row; explicit hidden projects remain hidden. Drop local empty SDK-only headers, retain remote launch headers. `revealIfSdkSession` notifies after search/trigger/attach opens; pending restore persistence preserves the saved exemption.
+- `mergedMemberIds` stays newest-`modified` first with id tie-break, empty for an unmerged row. `headSessionId` instead compares each part's `lastConversationAt` (`messageCountIndex.conversationAt`, falling back to `modified`), id tie-break, with a member winning a representative tie; background hosting can override it. Renderer `rowHeadId` honors the emitted head and falls back to representative.
+- Running filters, sort/highlight/activity, grid and navigation cover representative plus all parts. Row identity remains representative; click/Refresh screen prefers open head, then newest open members, then representative. Otherwise local continuation starts from head, excluding all existing row parts from continuation offers.
+- Before resume, guard the head, representative and all members in one live-elsewhere batch even if caller supplied head liveness; reuse only the chooser's fresh selected-head answer. Every live part follows manual/automatic/scheduled/background rules. Fork, Resume with config, View messages and remote transcript clicks use head id with row metadata; the viewer reads only that physical part.
+- `conversationMeta` reads all mirrors/live background parts: any pinned part pins, only all archived hides, newest user `nameRevision` wins else root name. Main resolves all parts and writes Archive/Unarchive/Pin/Unpin/Rename transactionally; Rename updates indexed search titles and `set-star` receives desired boolean, never per-part toggles.
+- `conversationMemberIds`/`getConversationPartIds` use the display graph from any part, including unindexed background heads. `continuationRollup` merges proven linear parts before SDK/archive filtering; search, subagent ownership and Delete cover every rolled part.
+- Stop targets one live part per click, representative then newest members. Archive plans every local part's background guard before dialogs/effects, stops/detaches on actual hosts, and accepts only success, local not-running or remote not-found; other errors/live jobs refuse hiding.
+- `annotateRemoteAttachable` selects a live descriptor on the row's host, head then representative then members; sidebar sends that exact `remoteAttachSessionId`. Without descriptor use viewer; host blocking/adapter support apply. `remoteMemberDescriptorSeen` supplies per-member unknown-state fallback, representative uses `remoteDescriptorSeen`; confirmed state wins, older payloads retain legacy fallback.
+- Row/slug Archive (`.session-archive-btn`/`.slug-group-archive-btn`) uses `planSessionArchive` and `planSessionStop`, one danger confirmation for targets, none without them; Cancel has no effects. Stop only planned targets, skip failed stop/persistence rows, and give `10000`-ms Undo only for successes; processes stay stopped. `archive-sessions:` survives project Undo reconciliation; re-archive removes only that row from older Undo. Attach-only wording describes detach without a zero-process count.
+- `archiveProjectFolder` shares pre-dialog planning and `confirmSessionArchivePlan` recheck; list up to five target/location names then +N, danger only for process stops, a second dialog for new targets. No sessions/disableable schedules archives immediately; any refused stop blocks all session/folder archives, without restarting already-stopped processes.
+- Delete never stops processes: refuse any live part or non-closed tab before preview/dialog. Both async preview and action run the full main guard, including jobs, unknown state and external processes; refused preview shows a notice, remote deletion stays refused.
+- `resolveRowDeletionTargets` takes one explicit member snapshot, checked against preview/current membership, and unions every transcript/subagent directory. Missing/unreadable/out-of-containment parts fail before removal; a single transcript-less placeholder may be dismissed. Success clears all parts/subagents from cache/search/touched state and renderer pending/session/dormant/open state; preview `parts` drives multi-part confirmation.
+- `test/conversation-metadata-564.test.js` exercises public builds/shipped IPC with disposable SQLite; use `test/fixtures/conversation-store.cjs` and `skip: !openStore.supported && 'reason'`. The fixture accepts `NODE_MODULE_VERSION`/`ERR_DLOPEN_FAILED`, uses compatible native SQLite or Node 22 `node:sqlite` with savepoints, never rebuilds shared modules/starts Electron; Node 20 has no fallback. `test/conversation-store-fixture-564.test.js` injects registration failure; `test/sidebar-bg-sessions-names-5645b.test.js` covers registry names without Electron.
+- Main acquires `acquireInstanceLock` before starting `createSessionIndexWriter`; schema reconciliation must not run in a refused second instance.
 
 ## Local background sidebar rows (#620)
 
-The shared conversation resolver separates current identity from hosting. Cached
-jobs in working/blocked/done/stopped/failed can extend a complete unique local
-continuation to an exact unindexed target. Canonical scope comes from a scoped
-cache row first; a present row without projectPath is ineligible and is omitted
-from the facade. Otherwise a confined absolute PROJECTS_DIR/folder/target.jsonl
-path fixes the target folder without filesystem lookup. Existing folder metadata
-fixes its project; only exact source-folder equality may supply a missing mapping.
-Unknown, foreign, remote or contradictory scope cannot authorize a merge. A
-descriptor must agree with this canonical scope; disagreement discards its
-contribution, preserving independent proof and preventing duplicate foreign rows.
-Indexed, bridge, cached-job and descriptor paths all enforce the same boundary,
-graph completeness, unique root and 32-hop limit. Current proof is recomputed,
-never latched. Cached transcriptPath crosses main and worker snapshots and its
-structural change requests the existing job notification; no extra scan occurs.
-
-Both archive views and operation membership share this proof. Merge metadata
-before filtering; aggregate indexed counts once. Unindexed parts have unknown
-own title/date and zero messages unless a current accepted descriptor supplies
-them. A genuinely descriptor-only row preserves explicit aiTitle:null (#715).
-Pin/Rename/Archive/Delete use all proved parts. Unindexed Delete still passes a
-null cached folder to the existing all-folder on-demand filesystem resolver;
-fresh per-part guards and whole-set/missing-target checks remain mandatory.
-Sidebar Archive/Delete retain the existing stop/detach prelude for every part.
-
-An exact local, non-exited attach chooses its cached target as representative and
-head, even for descriptor-free done/stopped/failed. Without attach or hosting,
-the indexed root is representative and the newest indexed part remains head.
-An unindexed target remains a member with identityJobId/identitySessionId; without
-attach/hosting it does not displace the indexed head. Closing an attach restores
-those choices. Working/blocked may host through the exact attach fallback;
-done requires a matching live bg descriptor; stopped/failed never host. Both
-bgJobId/bgSessionId are absent during identity-only gaps. No synthetic standalone
-finished-job row is invented. Removing the last current identity proof drops an
-unindexed member. An attach by itself cannot retain it. Shared operation parts
-include these identities, with no parallel display-only member class.
-
-A live registry `name` overlays a row's display name only when `nameSource`
-is `user` and the database name is absent or still matches the launch/custom-title
-name (including its `name (N)` form). A Switchboard rename always wins, for
-interactive and background rows alike. Names are selected after display merges:
-a user-named bg head comes first, otherwise the most recently modified user-named
-part supplies the name, with start time and UUID/name breaking ties. Descriptor
-order cannot change the selected name. A matched live background descriptor's
-status reaches the activity projection; the cached CLI list status does not.
-A closed PTY or transcript head turn wins: descriptor `busy` supplies the busy
-slot only for an open or unknown turn, so a frozen bg descriptor (seen in a
-field audit) cannot reopen a closed turn. A closed working turn retains
-its background-work display. Descriptor `waiting` requests attention, including
-for a hosted done job.
-
-A descriptor-only row carries `aiTitle: null`, so the renderer's `dedup`
-merge cannot keep the generated title copied from the original conversation
-during handoff. Its fallback title is the descriptor `name` through `summary`,
-unless `nameSource` is `collision`. A descriptor name without
-`nameSource: user` never becomes the row's `name`.
+- **Local background sidebar rows** separate current identity from hosting. Cached jobs in working/blocked/done/stopped/failed can prove a complete unique local continuation to an exact unindexed target. A scoped cache row is canonical; a present row without `projectPath` is ineligible and omitted from the facade.
+- Otherwise a confined absolute `PROJECTS_DIR/folder/target.jsonl` proves folder without filesystem lookup; folder metadata fixes project, or exact source-folder equality supplies missing mapping. Reject unknown/foreign/remote/contradictory scope; reject only a disagreeing descriptor contribution, retaining independent proof without duplicate foreign rows.
+- Indexed, bridge, cached-job and descriptor paths share scope, graph-completeness, unique-root and 32-hop checks. Recompute current proof, never latch it. Cached `transcriptPath` crosses main/worker snapshots; structural changes use existing job notification, no extra scan.
+- Both archive views and operations use that proof; merge metadata before filtering and count indexed contributions once. Unindexed own title/date remain unknown and messages zero unless an accepted descriptor supplies them. Pin/Rename/Archive/Delete cover every proven part; unindexed Delete passes null folder to all-folder resolution with fresh per-part/whole-set/missing-target guards.
+- Archive retains the stop/detach planning prelude for every part; Delete refuses active parts and never stops/detaches them.
+- An exact local non-exited attach selects the cached target as representative/head even without a descriptor in done/stopped/failed. Without attach/hosting, indexed root represents the row and `newestMember` prefers live indexed parts then `lastConversationAt`; an unindexed identity cannot displace the indexed head. Closing attach restores these choices.
+- Unindexed targets carry `identityJobId`/`identitySessionId`. Working/blocked can host through exact attach fallback; done needs a matching live background descriptor; stopped/failed never host. Identity-only gaps omit `bgJobId`/`bgSessionId`; never invent finished standalone rows. Removing last proof drops an unindexed member, which attach alone cannot retain; operations include the same identities.
+- A descriptor overlays `name` only with `nameSource: user` and absent DB name or a launch/custom-title match (including numeric dedup suffix). A distinct Switchboard rename wins. After merging, prefer a user-named background head, else newest modified named part, then start-time and UUID/name ties; descriptor order cannot decide.
+- Only matched live descriptor status feeds activity, not cached CLI-list status. Closed PTY/transcript head turns veto descriptor busy; busy fills open/unknown turns only, while a closed working turn still shows background work. Waiting requests attention, including hosted done jobs.
+- Descriptor-only rows explicitly carry `aiTitle: null` to clear copied generated titles in renderer dedup; fallback summary uses descriptor name unless collision. Without `nameSource: user`, never promote descriptor name into row `name`.
 
 ### Session names and transcript refreshes
 
-`session_cache.customTitle` retains the parsed title separately from the editable
-`session_meta.name`. The full reader retains the last `custom-title` and records
-an empty string for a known absence. The refresh reader scans at most 256 KB /
-500 lines of the head for display fields, then at most 256 KB of the tail for
-titles, plus one preceding byte to check the line boundary. A complete first
-line is retained; a partial one is dropped. It returns `headTitle` and `tailTitle`
-separately (and `customTitle` as a compatibility fallback). Refreshes choose
-`tailTitle || cached.customTitle || headTitle`: an old head-only title cannot
-replace a known cached title after a long title-free gap.
-Malformed trailing records are ignored. Small files reuse the head buffer,
-scanning all its lines for titles. The hot path never scans the omitted middle,
-so a title appearing only there cannot be discovered without a full scan.
-A CLI `/rename` followed by more than 256 KB of output before the next refresh
-is missed until the CLI writes the title again.
-
-`session_meta_fields.transcriptTitle` stores the transcript title observed when
-Switchboard saves a user rename. Transcript writes cannot replace that name
-while their title still matches this baseline. Titles differing only by a terminal
-numeric deduplication suffix (`X (3)` and `X`, in either direction) also match:
-a CLI `/rename` differing from the baseline only by a ` (n)` suffix cannot
-override a Switchboard rename. A name typed in Switchboard is never affected
-by this suffix rule. A different title, such as `/rename Z`, can replace it.
-In the pure precedence function, a NULL baseline matches no title. Local cache
-upserts first establish a missing baseline from the first transcript title
-observed, preserving the user name. `session-name.js`
-provides the pure precedence function shared by the SQLite writer, Projects
-worker and cache-effects recorder, including full scans, direct writes and
-restart recovery. The recorder reads name provenance and the baseline with
-`getMeta(id, true)` so search-index titles agree with the stored user name.
-Re-keying user metadata carries the baseline with it. Updating only a baseline
-preserves the name field's existing revision, so it cannot outrank a newer user
-rename during a re-key. A baseline-only write for a field without a revision
-stores 0, older than any minted revision. The revision index and MAX(revision)
-allocator accept 0; actual name, star and archive edits still mint positive
-revisions. Rekey comparisons and background sidebar name selection treat a
-missing revision as 0 and prefer any positive revision; rekeying preserves an
-existing revision and copies a field without one as 0, without minting an edit.
-Thus a two-hop legacy rekey cannot displace a newer user rename, whether or not
-the legacy name's baseline was hydrated first. Positive revisions minted for
-legacy baselines under v0.0.96 are not migrated: they cannot be distinguished
-from real user edits.
-Collision-named jobs and descriptors still suppress transcript name promotion.
-
-The version-2 title backfill invalidates old cached titles once on writable
-schema reconciliation for local top-level rows only, preserving remote/subagent
-titles and baselines, session rows and user names. It resets local user title
-baselines to unknown so the repair backfill can hydrate them without treating
-an old first-title correction as a new CLI rename. A local cache upsert
-establishes a missing baseline from the incoming transcript title, including
-full scans that delete the previous cached row before inserting it again.
-While the baseline is NULL (after an upgrade, before the backfill has run, or
-when it skipped a live file), the first transcript title observed becomes the
-baseline and preserves the Switchboard user name. The next distinct `/rename`
-can replace it. The upsert hydration is shared in
-`session-name.js`. Remote/subagent NULL baselines left by earlier
-migrations do not absorb their next `/rename`. Actual metadata edits and
-re-keying field-less legacy metadata receive the next revision; baseline-only
-hydration is the exception above.
-Existing local rows with an unknown title
-are selected through `getCachedMissingCustomTitle`: only session id, folder and
-file mtime for rows with `customTitle IS NULL AND parentSessionId IS NULL`.
-They are backfilled once by `workers/scan-session-titles.js`, using the existing
-bounded head/tail reader off the main thread. It handles unknown titles only
-and chooses `tailTitle || headTitle` (or an empty string if neither exists);
-its input rows have no cached title. The backfill writes the title
-when the row's file mtime still matches and its title remains unknown. It also
-establishes missing user baselines and repairs transcript-owned names when no
-collision job/descriptor suppresses promotion. A concurrent refresh or
-Switchboard rename is preserved. An empty string means a
-known absence of a title; `NULL` means it has not been backfilled yet. Cache
-upserts bind omitted titles as `NULL` and preserve a known title on conflict
-when the incoming title is unknown, including header-only refreshes with no visible title.
-
-The projects request snapshots cached sidebar descriptors and job state/name/session/transcriptPath,
-plus the attach PTY's UUID, job id, cwd and host. These projections participate
-in the request version alongside the DB, active sessions and remote roots.
-`workers/projects-query.js` supplies them to `session-cache.init`, so both
-archive views apply the background overlay within their worker build. Main
-does not scan descriptors or jobs, traverse continuation indexes or resolve
-worktree paths during a reload. The existing version checks detect changes
-to registry names and job liveness while a build is pending.
-The request also carries `liveVersion`, the serialized non-DB projection.
-A read-only reply may ignore DB-only changes during cold population, but a
-live-version change uses the relay's bounded retry path. The existing caller
-deadlines still apply; after the third live conflict an effect-free reply is
-delivered flagged stale instead of rejected (#1125, "Projects query worker").
-
-`get-projects` starts the custom-title backfill without awaiting it, before
-requesting the projects worker. The backfill promise is retained even when
-there are no eligible rows, avoiding a full cache query on every reload.
-Successful batches notify the sidebar and update the DB revision; a failed
-worker can be retried. Eligibility and filename construction occur once on
-main; bounded transcript reads remain in `workers/scan-session-titles.js`.
-
-`test/sidebar-bg-sessions-620.test.js` exercises disposable descriptor and job files,
-continuation indexes, the cache's public sidebar operation and shipped DOM
-rendering before/after indexing. `test/dom-sidebar-bg-badge.test.js` also pins
-merged-member badge lookup.
+- `session_cache.customTitle` is separate from editable `session_meta.name`; full reads retain the last custom-title and use '' for known absence. Header display uses `MAX_BYTES` (256 KiB)/`MAX_LINES` (500); title tail adds at most `MAX_BYTES` plus one preceding alignment byte. Keep complete first tail lines, drop partial ones; small files reuse head and scan all its lines for titles.
+- Reader returns `headTitle`, `tailTitle` and compatible `customTitle`; refresh precedence is `tailTitle || cached.customTitle || headTitle`. Ignore malformed trailing records; omitted-middle titles and renames followed by more than a tail window of output remain undiscovered until rewritten/full scan.
+- `session_meta_fields.transcriptTitle` is the user-rename baseline. Equal titles, including terminal numeric ` (n)` differences both ways, cannot override that user name; a distinct CLI title can. Never apply suffix stripping to the user-typed name itself.
+- Pure precedence treats NULL baseline as matching nothing, but local top-level upserts first hydrate a missing baseline and preserve the user name, including delete-then-insert full scans. Remote/subagent NULL baselines do not absorb the next rename. Reuse `session-name.js` in SQLite, Projects worker and recorder; recorder `getMeta(id, true)` keeps search names consistent.
+- Rekey carries baseline and revision unchanged; baseline-only writes preserve revision, or store 0 if absent. Revision index/MAX allocator accepts 0; real name/star/archive edits mint positive revisions. Missing-revision rekeys copy 0 without minting, so two-hop legacy rekeys cannot beat newer user names. Existing indistinguishable positive legacy-baseline revisions are not migrated.
+- Field-less legacy metadata rekeys use revision 0; only actual metadata edits receive the next positive revision.
+- Collision-named jobs/descriptors suppress transcript-name promotion. Writable schema title-backfill version 2 invalidates local top-level titles/baselines once while preserving remote/subagent titles, rows and user names; first subsequent title hydrates baseline, next distinct rename may replace name.
+- `getCachedMissingCustomTitle` selects only id/folder/mtime for unknown top-level titles. `workers/scan-session-titles.js` reads bounded head/tail off main, choosing `tailTitle || headTitle || ''`; apply only if title remains unknown and file mtime matches. Hydrate missing baselines/repair transcript names unless collision; preserve concurrent refresh/user rename.
+- NULL means unread title, '' known absence. Omitted upsert titles bind NULL and preserve an existing known title on conflict, including header-only reads without title.
+- Projects snapshots include cached descriptors, job state/name/session/`transcriptPath`, attach UUID/job/cwd/host and other active-session/remote-root projections. Serialized `liveVersion` participates in validation; worker `init` applies overlay in both views. Main reloads do not scan registries/jobs, traverse continuation indexes or resolve worktrees.
+- Effect-free read-only results can ignore DB-only population changes; live-version changes use bounded conflict retries and caller deadlines. Main allows one dispatch (generic client default three), then delivers eligible effect-free results stale; paired IPC flags them.
+- `get-projects` starts title backfill without awaiting it before Projects dispatch. Retain the promise even for no eligible rows; failures permit retry. Main selects rows/builds filenames once; worker does bounded reads. Successful batches advance DB revision and notify sidebar.
+- `test/sidebar-bg-sessions-620.test.js` uses disposable descriptor/job files, continuation indexes, public cache builds and shipped DOM rendering before/after indexing. `test/dom-sidebar-bg-badge.test.js` pins merged-member badge lookup.
 
 ## Sidebar group auto-collapse (#1249)
 
-`renderProjects` collapses a project or worktree header on its own when the
-project path is missing, the project matched a search with no session, or the
-group is stale: its first row (after the running/starred sort) is older than
-`sessionMaxAgeDays`. A group holding a running row is never stale
-(`groupIsStale` checks `rowIsRunning`, which covers live PTYs, pending spawns,
-running schedules and live background jobs). A project is also not stale while
-one of its rendered nested worktrees holds a running row, because the worktree
-groups live inside the project's `.project-sessions` and a collapsed parent
-hides them. This matters on a cold start: a background job shown from its
-descriptor alone carries `modified = descriptor.startedAt`, which is days old
-for a long-running job. A group holding a schedule re-enable offer is never
-auto-collapsed.
-
-Automatic state is carried by `data-auto-collapsed` on the header:
-`"1"` for an automatic collapse (`autoCollapseHeader`), `"filter"` for a header
-the age rule left open only because a search or the Starred/Running filter is
-on (`applyAgeCollapse`). A header click removes the marker before toggling, so
-the state becomes the user's. The morphdom hook (`carryGroupCollapse`) takes
-the freshly computed state when the previous header still carries the marker
-matching its state (`"1"` and collapsed, `"filter"` and expanded); otherwise it
-keeps the previous state and drops the marker. So an automatic collapse lifts
-once its reason is gone, a filter opens an automatically collapsed group and
-clearing the filter collapses it again, and a header that was open without a
-marker, or that the user toggled, keeps its state. A programmatic reveal
-(`revealDormantSessions`, jump to a session) removes `collapsed` and leaves
-`"1"`, which no longer matches, so the reveal is kept. Nothing is persisted: a
-restart recomputes every header.
+- Auto-collapse missing-path projects, search hits without sessions, or groups whose first row after running/starred sort exceeds `sessionMaxAgeDays`. `groupIsStale` calls `rowIsRunning` and excludes live PTYs, pending spawns, running schedules and live background jobs; a parent with a rendered running nested worktree stays open. Schedule re-enable offers also prevent auto-collapse.
+- `data-auto-collapsed` is "1" from `autoCollapseHeader` or "filter" from `applyAgeCollapse` for age-rule expansion under search/Starred/Running. Header click removes it before toggling. `carryGroupCollapse` takes fresh state only when the old marker matches old collapsed/expanded state; otherwise preserve user/programmatic state and drop marker.
+- Cleared reasons lift automatic collapse; filters temporarily expand and clearing them restores the age rule. Unmarked/manual states persist through morphdom. Programmatic reveal removes collapsed but leaves "1", making the mismatch preserve reveal. No header state is persisted across restart.
+- A descriptor-only background row uses `modified = descriptor.startedAt`, which can be old while running. Age never overrides running state; nested worktrees inside `.project-sessions` must not be hidden by a stale parent.
 
 ## Bridge history divergence
 
-Issue #524: a shared `bridgeSessionId` is not proof that all messages before a
-previous member's `modified` are copies. An older member can keep receiving
-messages after a newer member stops; the timestamp cutoff then discarded every
-message of the newer member, omitting its row on full scans and deleting an
-already-cached row on incremental scans.
-
-`readSessionFile` returns transient conversation UUIDs, coverage and message
-payload signatures. Complete UUID coverage deduplicates title selection, search
-body, counts and daily metrics against the preceding UUID union without changing
-original timestamps or file mtime. An own assistant reply retains an inherited
-prompt as its display title while excluding that prompt from counts and search.
-The arrays are removed before worker `postMessage` and database upserts.
-
-Ordinary watcher flushes retain the incremental strategy: unchanged files are
-skipped, changed cached files use the bounded display header and the existing
-shared continuation-index budget. Neither refresh nor warm reconciliation queues
-a full scan of unchanged bridge members. `refreshFolder` computes synchronously
-on its caller's thread. The watcher awaits the main-side writer facade and its
-write ACK; Projects reconciliation calls the same core inside its query worker. Counts, FTS bodies and bridge
-labels stay cached until members are fully read anyway, just as other live
-transcripts do. Full scans and new-member merges attach continuations to the
-UUID-sharing predecessor's visible root rather than the earliest unrelated member.
-
-New-member discovery retains the round-one main-thread merge. A new bridged file
-can cause its predecessors to be read in full to compare UUIDs; this is a rare
-compaction/discovery event, but a 200+ MB predecessor can still block the interface
-and increase main-thread memory. Moving this one-off discovery merge to a worker
-is follow-up work, not part of ordinary flushes. Deleting a predecessor similarly
-re-reads surviving members once, restoring UUIDs and metrics removed by the old
-winner, including an independent promoted member. Remote deletion-only subsets
-perform this restoration in their existing worker. Subset enumeration is limited
-to the requested files, but `mergeBridgeGroups` can still read cached siblings
-and unrelated unsettled groups; it is not a bound on total transcript I/O.
-
-Legacy transcripts with no known UUID evidence retain the timestamp fallback
-when it contributes messages. When the fallback is empty, or any UUID evidence is
-available but a predecessor lacks complete coverage, full histories are compared
-using known UUIDs and role/message payload signatures. Distinct known UUIDs
-always remain distinct even when their text is identical. Signatures compare
-payloads only when at least one side lacks a UUID. Copied payloads are
-excluded from a recovered row's title candidates, body, counts and metrics, while
-its distinct messages survive. Equal UUID-less payloads cannot distinguish an
-independent repeated turn from a copy; timestamp fallback on wholly UUID-less
-histories can also omit distinct older turns. This is a disclosed legacy
-limitation, not an exact identity guarantee. An unreadable predecessor does not
-establish overlap; a readable member with its own contribution stays independent.
-
-Signature evidence is read lazily, after the row read. When that bounded re-read
-fails (the file was locked or deleted in between), `messageSignatures` is
-`null`, meaning unknown, not empty (#1189). If a predecessor's evidence is
-unknown, or the member's own evidence is unknown and no own UUID decides, the
-member is not re-derived: it keeps its fresh or cached row and the whole group
-is deferred. `mergeBridgeGroups` returns the group's session IDs in `deferred`
-and clears `fullReadStamp` on every group row it upserts, so the next startup
-selects them again instead of trusting a recovery computed without exclusions.
-The startup worker also records each member as a deferred source
-(`bridge-evidence-unknown`), and `deferStartupSources` then withholds the existing
-rows of the group as for any other deferred bridge source.
-This guarantees recovery, not the absence of a temporary over-count: a deferred
-member that is new to the index is still published from its raw read, copied
-messages included, with a null stamp, until the next merge with readable evidence.
-
-Remote mirrors are never part of local startup selection, and the remote indexer
-only rescans folders its sync reports as changed or that are missing from the
-cache, so a null stamp alone would never bring them back. A non-startup scan
-therefore returns the group's IDs as `bridgeDeferred`. `writeScannedFolder` and
-`writeScannedFolderPartial` add a remote folder key (`<alias>::<folder>`) with
-such a result to `bridge_uuid_reindex_folders` (`repairFoldersAfterScan`). The
-add travels as its own writer effect: `cache-effects.js` turns a write of that
-setting into `completeRepairFolders` for removed keys and `addRepairFolders` for
-added ones, and the writer worker runs `commands.addRepairFolders`. A plain
-`setSetting` would persist nothing, because the setting is never copied
-wholesale from main. A non-startup full scan clears a folder's marker only
-when it read every file (`counters.filesFailed` is 0) and produced no
-`bridgeDeferred`: a member unreadable at its first read is left out before the
-merge, so the absence of a deferral alone does not prove convergence. This rule
-applies to every marked folder, local repairs included. Startup publication
-keeps its own completion rule.
-
-The remote indexer reads that setting (`listRepairFolderKeys`) and gives a
-marked folder of its host a full rescan even when the mirror did not change,
-with an exponential backoff per folder key: the first rescan is due at once,
-the next 5 minutes after it, then 10, 20, … capped at 6 hours
-(`REPAIR_RETRY_BASE_MS`, `REPAIR_RETRY_MAX_MS` in `remote-index.js`). A permanent
-failure therefore costs at most one full-folder rescan every 6 hours, not one per
-cycle. The attempt count is in memory: it resets when the marker is cleared and
-when the app restarts, so the first cycle after a launch retries at once. The
-marker itself is durable, so a restart in between does not lose the rescan.
-Local non-startup scans do not set the marker; local startup already selects
-their null-stamped rows.
-
-Project deletion removes each exclusive folder's key from the list in the same
-`folderMeta` unit that deletes its `cache_meta` row
-(`project-delete-writer.js`, `applyDeletionUnit`). A leftover key would make any
-later `completeRepairFolders` naming it (repair convergence, `main.js` pruning
-of undeclared hosts) bind to the deleted project and fail with
-`PROJECT_EPOCH_STALE`. This applied on main to the #534 migration keys as well.
-A folder shared with another project keeps its key: the deletion keeps its
-metadata, and the writer's ownership rules for such a folder are unchanged.
-Ordinary completion of such a key (`completeRepairFolders`) stays bound to the
-folder owners and is refused (`DELETION_OWNERSHIP` or `PROJECT_EPOCH_STALE`)
-while the deletion fences them. That binding is kept on purpose: a remove-only
-command could still erase a repair that is needed, for example when the scan
-that would clear it had its other effects refused by the same fence.
-
-The undeclared-host prune in `getProjectsSnapshot` (#1308) therefore uses its
-own writer command, `pruneUndeclaredRepairFolders`. It is not a folder producer,
-so deletion ownership does not bind it. Instead, the worker validates each key
-against its own settings: it removes only keys with a non-null alias that is
-not an enabled host in `global.remoteHosts` (`enabledHosts`). A local key, or a
-key of a host that is declared again by the time the command runs, is never
-removed. Main also wraps the call: a failure is logged at warn
-(`[projects] repair cleanup for undeclared hosts deferred`) and never fails the
-project listing. The keys stay in the setting, so the next snapshot retries.
-Each distinct failure code is logged once (`projectsRepairCleanupDeferred` in
-`main.js`); failures without a code count as one, because their messages embed
-request ids and would otherwise each look new. A successful cleanup clears that
-set, so a later failure is logged again (#1311).
-Before this change, origin/main awaited `completeRepairFolders` there, and a
-refusal failed the whole `get-projects` reply.
-
-At database open, `bridge_uuid_index_version = 1` records a one-time transaction
-that removes only bridged top-level cache rows, their metrics and their FTS
-entries, and clears the affected folder gates. Subagents, unrelated rows,
-settings and user names/stars/archive state remain. Errors roll back the entire
-transaction, emit a warning and let the writer's store open; the version stays unset
-and the next database open retries. Successful subsequent opens are no-ops.
-
-The repair transaction also saves exactly the affected folder keys in
-`bridge_uuid_reindex_folders`. Population adopts those local folders and forces
-their full read, sharing the startup/rebuild retry coordinator. A failed repair
-retains its marker and follows population retries after 30 seconds, 2 minutes
-and 10 minutes, then waits for an explicit forced population or restart.
-Successful sealed publication clears the marker. There is no independent
-initialization repair worker or failure-finally release of local repair gates.
-Watcher refresh and reconciliation can discover sessions while a repair remains
-pending, but cannot seal that repair. The watcher can still fully read missing
-rows on main; `get-projects` reconciliation now runs in the Projects query worker.
-
-Repaired remote folder gates remain absent until the remote indexer's existing
-full-folder worker scans the mirror, even if SSH reports no changed files. That
-write clears the remote pending key. Dropping a cached remote folder clears its
-key, and `get-projects` removes pending keys of removed or disabled aliases, even
-without folder metadata. Enabled aliases (including the default enabled state)
-and local repair keys remain pending. Pruning uses the writer's existing
-`completeRepairFolders` command; it neither certifies nor recreates folder rows. Remote pending keys never block local cache/search
-population. Merely listing on-disk projects never stamps
-remote `cache_meta`. Worker full-folder replacement and subset deletions honour
-`keepIfRunning`, preserving active PTY rows, metrics and search until release.
+- Matching `bridgeSessionId` is not proof of copied messages before another member's `modified`. Full reader takes the first bridge-session id wherever it occurs; the new-file branch of `refreshFolder` performs that full read and persists `session_cache.bridgeSessionId`; bounded display headers never discover it and preserve the cached value. No nonempty bridge id means no bridge grouping.
+- Group top-level rows by bridge id and order by `created`, then `sessionId`; keep every contributing row, exclude pure duplicates. Complete UUID coverage subtracts the preceding UUID union even for older messages; predecessor is most shared UUIDs, then latest shared sequence position, then `modified`, resolved to visible root. Attach only when predecessor activity is strictly earlier; equal/later or no overlap stays independent.
+- A fully copied history can tie `created`, leaving the id tie-break an arbitrary visible primary, without changing disjoint totals. `mergedIntoSessionId` rows disappear from sidebar and `getTotalCounts().totalSessions` but contribute activity/messages/tokens to their root; overlapping date ranges still permit plain metrics SUM.
+- Transient UUIDs/coverage/signatures deduplicate title candidates, body, counts and daily metrics without altering original timestamps/mtime. An own assistant reply may display an inherited prompt while excluding it from body/counts. Strip evidence before database upsert or worker messages.
+- Ordinary unchanged bridge groups remain stat-only; changed cached files use display headers and shared continuation/count evidence, without queuing a full unchanged-group scan. Cache labels alone never prove a group valid. New discovery/deletion promotion fully re-derives surviving contributions/search/metrics and ignores gone predecessors.
+- `refreshFolder` computes on its caller: main watcher awaits writer facade/ACK, Projects reconciliation computes in its worker, startup/remote subsets in scan worker. New-member predecessor and deletion-driven sibling full reads can block main and grow memory. Subset enumeration bounds filenames, not total I/O: cached siblings/unsettled unrelated groups can be reread.
+- Wholly UUID-less legacy histories use timestamp fallback if it contributes; empty fallback or mixed/incomplete UUID coverage compares known UUIDs and role/message signatures. Distinct known UUIDs stay distinct even for equal text; signatures equate payloads only when at least one lacks UUID. Exclude copied title/body/count/metrics contributions.
+- UUID-less equal payloads cannot distinguish repetition from copies, and timestamp fallback may omit independent older turns. Unreadable predecessor evidence never proves overlap; readable independent contributions survive.
+- Lazy signature read failure is `messageSignatures: null` (unknown, never empty). Unknown predecessor evidence, or unknown own evidence without deciding UUIDs, preserves fresh/cached rows and defers the whole group; `mergeBridgeGroups.deferred` names all members and clears upserted `fullReadStamp`.
+- Startup marks `bridge-evidence-unknown` sources and `deferStartupSources` withholds existing group rows. New raw rows can publish with copied messages and null stamps, temporarily over-counting until evidence is readable; recovery is not a no-over-count guarantee.
+- Remote mirrors are excluded from local startup. Non-startup scans emit `bridgeDeferred`; full/partial publication adds remote `<alias>::<folder>` to durable `bridge_uuid_reindex_folders`. `cache-effects.js` translates setting differences into `addRepairFolders`/`completeRepairFolders`; never replace it via ordinary main `setSetting`.
+- `repairFoldersAfterScan` keeps remote markers when `bridgeDeferred` is nonempty; any marked non-startup folder clears only on a full result with no reported `counters.filesFailed`. Local non-startup deferral does not add a marker or use the remote deferral gate; local startup uses its own source/completion protocol.
+- Remote `dueRepairFolders` reads `listRepairFolderKeys` and forces full scans of marked folders even without mirror changes/missing rows: first immediate, then `REPAIR_RETRY_BASE_MS` (5 minutes) exponentially, capped at `REPAIR_RETRY_MAX_MS` (6 hours). Attempts reset when marker clears or process restarts; durable marker survives restart. Local non-startup scans rely on startup selecting null stamps.
+- `project-delete-writer.js:applyDeletionUnit` removes exclusive repair keys in the same `folderMeta` unit as folder metadata. Shared folders keep keys/ownership; ordinary `completeRepairFolders` remains owner-bound and may refuse `DELETION_OWNERSHIP`/`PROJECT_EPOCH_STALE`. Never bypass fences to erase a repair whose publication was refused.
+- `getProjectsSnapshot` prunes undeclared/disabled aliases with `pruneUndeclaredRepairFolders`, not owner-bound completion. Writer rechecks its own `global.remoteHosts`/`enabledHosts`: local keys and currently enabled/redeclared hosts survive. No folder is certified/recreated; default-enabled aliases count as enabled.
+- Prune failure never fails listing: warn `[projects] repair cleanup for undeclared hosts deferred`, keep keys for next snapshot. `projectsRepairCleanupDeferred` logs each code once, all uncoded errors as one; success clears suppression.
+- Writable open applies `bridge_uuid_index_version = 1` once transactionally: delete only bridged top-level rows/metrics/FTS, clear affected folder gates, preserve subagents/unrelated rows/settings/user metadata, and record exactly affected repair keys. Failure rolls back, warns and still opens store with version unset for next-open retry.
+- Local `reindexRepairedFolders` joins `populateCacheViaWorker`, forces repaired-folder full reads and shares `[30000, 120000, 600000]` retries, then startup/forced-populate recovery. Only sealed publication clears local startup repair; no independent initializer/failure-finally release. Watcher/reconcile may discover rows without sealing repair; watcher full reads can still run on main.
+- Remote repair gates stay absent until full worker publication, including unchanged mirrors. Dropping remote cache clears its repair key; pending remote keys never block local cache/search population, and merely listing disk projects never stamps remote `cache_meta`. Full replacement/subset deletion honors `keepIfRunning` for rows, metrics and search until release.
+- Missing `bridgeSessionId`/`mergedIntoSessionId` columns trigger version-independent schema reindex: wipe cache/folder gates/`initial_scan_complete`, even at foreign higher DB versions; keep this in schema reconciliation, not a numbered migration coupled to `migrations.length`. Keep `test/db-schema-reconcile.test.js` and `test/db-bridge-session-migration.test.js` for this path.
+- Viewer `read-session-jsonl` and follow/next select one physical part, never a stitched conversation. Parts/search open others separately; FTS indexes each part's own `textContent`, so mirror matches may surface separately from the visible root.
 
 ### Issue #534 follow-up triage
 
-Checked against origin/main bcf32919145c77bd34ee22a4af061c878601fe7c.
-The historical multi-second timings in #534 were not remeasured.
-
-| Item | Status | Current execution path |
-|---|---|---|
-| 1. New-member predecessor reads | STILL APPLIES on the watcher path | Main's watcher awaits `writer.refreshFolder`; the writer facade calls `cache.refreshFolder` on main. Its `mergeBridgeGroups` callback reads predecessors in full. Projects reconciliation performs that same computation in `workers/projects-query.js`. |
-| 2. Deletion-driven sibling reads | STILL APPLIES on the watcher path | `refreshFolder`'s `deletedBridges` loop reads surviving members on its caller's thread. Remote deletion subsets perform their equivalent loop in `workers/scan-projects.js`. |
-| 3. Repeated remote subset derivation | STILL APPLIES | `readFolderFileSubsetFromFilesystem` passes all cached rows to `mergeBridgeGroups`. Fresh members trigger predecessor reads and filtered rereads; an unrelated cached group with unsettled labels can also be rederived. All of this runs in the scan worker, including on later changed-file cycles. |
-| 4. Failed repair followed by synchronous main reconciliation | NO LONGER APPLIES as reported | `reindexRepairedFolders` joins `populateCacheViaWorker`. Failure retains the marker and schedules bounded retries. `getProjectsSnapshot` relays reconciliation to the Projects query worker and suppresses it while indexing is unfinished. Watcher discovery still has the main-thread costs described above. |
-| 5. Disabled host repair entries | STILL APPLIES at the base; fixed here | `getProjectsSnapshot` now filters normalized hosts by `enabled` before subtracting abandoned repair keys through the writer. |
-| 6. Stitched transcript view | STILL APPLIES | `read-session-jsonl` chooses one cached row and one physical transcript path; follow/next use that same path. Parts can be opened separately. |
-
-For items 1 and 2, move full bridge computation off main with a folder-scoped
-queue, fresh row/file witnesses and the existing writer publication fences.
-Preserve deletion promotion, live-row retention, watcher notification results,
-continuation deferral and full-read certificates. A bare asynchronous call or
-posting the existing readonly SQLite adapter to the writer is insufficient.
-
-For item 3, cache source-stamped UUID/signature evidence and derived dependency
-witnesses, invalidate the affected group on source/member changes, and preserve
-the legacy fallback and deletion promotion. Skipping a cached label alone is
-not sound. These changes exceed the small safe production patch allowed here.
-
-Item 6 needs a conversation-level reader with ordered parts, message identity
-deduplication, provenance and a checkpoint spanning all followed files. It is
-outside this patch. No renderer change is made.
-
-Payload signatures are lazy, non-enumerable transient evidence: fully identified
-UUID histories retain no transcript lines and build no signatures. Their getter
-is created outside the reader's scope and re-reads the file only if a mixed-coverage
-comparison needs signatures. Incomplete UUID histories keep the already-read lines
-for that lazy fallback. Evidence is deleted before persistence or worker messages.
+- Remaining costs: watcher discovery/promotion reads full predecessors/siblings on main; remote subsets can repeatedly derive cached groups in their worker; viewer remains one-file. Failed local repairs use population retry and Projects-worker reconciliation; disabled-host repair keys use guarded prune.
+- Moving bridge computation off main requires a folder-scoped queue, fresh row/file witnesses and writer publication fences. Preserve deletion promotion, live rows, notifications, continuation deferral and full-read certificates; a bare async call or posting the readonly adapter is insufficient.
+- Caching UUID/signature evidence requires source stamps, dependency witnesses and group invalidation on source/member changes; retain legacy fallback and deletion promotion. Never skip solely because cached merge labels exist. A stitched reader needs ordered parts, message deduplication, provenance and checkpoints across all followed files.
+- Payload signatures are lazy non-enumerable evidence: complete and incomplete UUID histories retain no transcript-line arrays. A getter created outside the reader scope rereads the original path up to its captured byte bound only when needed; complete-UUID comparisons build no signatures. Delete evidence before persistence/worker messages.
 
 ## Remote SSH hosts (issue #201)
 
