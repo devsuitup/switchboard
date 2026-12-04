@@ -43,7 +43,8 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
 - Cross-thread phase attribution assumes sub-millisecond skew between the threads’ performance origins; this external
   timing assumption is UNVERIFIABLE as a universal OS/runtime guarantee.
 - `beginFullIndex` guards must remain: non-startup producers use the global revision, startup uses an affected-folder
-  witness. `WRITER_STALE` logs `full index begin refused (stale): <message>`; timeout/exit and other failures log `full
+  witness. A received `WRITER_STALE` proves the begin was refused before any mutation and logs `full index begin
+  refused (stale): <message>`; timeout/exit and other failures log `full
   index begin outcome unknown: <message>`. Neither publishes a seal. Retries must preserve effects revision and
   certificate/publication fences.
 - Main passes the admitted facade as `sessionRequests` through `createTriggerContext` to the watcher’s
@@ -181,7 +182,7 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
 - `deleteCachedFolder`, `cleanupWorktree`, `dropRemoteFolder` and recorded folder drops emit one `null` full
   invalidation. `touchCachedModified`, `setCachedFileSize` and unrelated commands do not notify. Cache computations
   (`refreshFolder`, `releaseLiveSession`, `dropFolderRows`, `buildProjectsFromCache`, scanned-folder writes, Projects
-  effects) notify only for recorded effects. See `test/session-index-writer-882.test.js`.
+  effects) notify only for recorded effects. See [bg-agents.md](bg-agents.md) and `test/session-index-writer-882.test.js`.
 - Nullable `session_cache.fileSize INTEGER` reconciliation preserves rows/metadata; refresh fills missing sizes. Cache
   effects and positional SQL carry scan-worker/subagent sizes. Idle legacy rows use one-column `setCachedFileSize`,
   preserving content/display recency. Cache-effects and Projects adapters record and locally apply it before admission;
@@ -189,7 +190,8 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
 
 ## Wire contract and failure
 
-- `transaction` retries codes beginning `SQLITE_BUSY` four times with async `backoff = [20, 50, 100]`. Retry/exhaustion
+- `transaction` makes four attempts in total on codes beginning `SQLITE_BUSY` (three retries, async
+  `backoff = [20, 50, 100]`); the final failed attempt counts as `exhaustions`, not `retries`. Retry/exhaustion
   counts aggregate by submitted command, including across effects chunks. Unref’d `busyTimer` flushes nonempty
   `{busyCounts:{command:{retries,exhaustions}}}` every 60000 ms and resets; close stops/flushes it before
   `closeDb`/checkpoint. Forced termination cannot flush undelivered counts.
@@ -203,7 +205,7 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
 - Requests are `{id,command,args}` (plus optional `workflowId`); replies are `{id,result,settings}` or
   `{id,error:{message,code},settings}`. Bootstrap sends ready/settings/searchFtsRecreated and recovered deletion
   identities. ACK follows the last transaction; changed commands replace the entire settings mirror, including deleted
-  keys. Successful readonly replies omit settings; refusal paths may attach current settings. `_writer_revision`
+  keys. Successful readonly replies omit settings and preserve the mirror; refusal paths may attach current settings. `_writer_revision`
   increments only when a transaction changes data; unchanged registry ticks do not increment it.
 - Client admits 32 in-flight commands. At transaction boundaries, control commands precede journal commands, then
   interactive/background work; at most four interactive service turns precede pending background work. Journal
