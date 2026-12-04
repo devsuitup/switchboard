@@ -1346,7 +1346,7 @@ Launch a new Claude session on a declared SSH host and attach to its created pan
 - Custom arguments (#1202) come only from global Settings, never `project:<cwd>` or forwarded local custom options. The
   validated `claude --session-id <uuid> [flags]` stays space-joined without per-token quotes; nonempty custom text is
   appended as typed for the POSIX shell, inside whole-command SSH/tmux quoting.
-- `buildLaunchCommand` wraps `sh -c` with `shellSingleQuote`: check directory, tmux and claude, mapping
+- `buildLaunchCommand` wraps `sh -c` (a fish or csh login shell would never parse the script) with `shellSingleQuote`: check directory, tmux and claude, mapping
   `NO_DIR_EXIT_CODE` (9), `NO_TMUX_EXIT_CODE` (10), `NO_CLAUDE_EXIT_CODE` (11); launch uses `DEFAULT_LAUNCH_TIMEOUT_MS`
   (20000).
 - Validate before quoting: `CWD_RE` requires absolute ASCII letters/digits/space and `. _ + @ : , = / -`, no `..`
@@ -1398,7 +1398,7 @@ Report host prerequisites without acquiring credentials or running the suggested
   aliases say save first; `running` admits one check per alias and clears on settlement.
 - Enrolment is not wrapped in `sh -c`, preserving the probe prefix pin; no-facts detail names non-POSIX login shells
   (fish/csh) and non-Linux hosts.
-- External assumptions (unverified): CLI auth exit semantics, token refresh/writes/network effects, browserless login
+- Measured locally on CLI 2.1.288 (read-only): `claude auth status` exits 0/1. External assumptions (unverified): CLI auth exit semantics beyond that, token refresh/writes/network effects, browserless login
   and visibility of interactive-profile credentials over non-interactive SSH. Copyable installer/apt commands assume a
   compatible host; fake spawn/stubbed CLI tests do not establish these properties.
 
@@ -1419,7 +1419,7 @@ Write a prompt to the CLI messaging socket; successful transport does not confir
   `{"type":"user","message":{"role":"user","content":...},"msgV":1,"session_id":...}` plus `\n`; UTF-8 bytes of the
   entire line are bounded by `MAX_LINE_BYTES` (1 MiB). Windows named pipes are refused because Switchboard does not read
   their `.key`. Descriptor fetching and the denylist exclude `.key` files.
-- External CLI protocol assumptions (unverified): first line within 30 s, no replies on the connection, POSIX
+- Protocol measured in the issue on CLI 2.1.263; still unverified: first line within 30 s, no replies on the connection, POSIX
   `SO_PEERCRED` rather than an auth line, Windows `.key` authentication, session-id rejection of a reused pid, and a
   server bucket of 30 tokens refilling at 0.5/s. Local construction/tests do not prove server acceptance or delivery.
 - `defaultRunRemoteCommand` carries prompt text only on stdin: `input` selects a pipe, drops SSH `-n`, writes the line
@@ -1466,6 +1466,8 @@ Attach a local terminal to an existing remote CLI while preserving other clients
 - Sizing rule: `cols = window_width`, `rows = window_height + statusLines`. `parseProbeOutput` maps status
   on/off/numeric to 1/0/n, falling back to `DEFAULT_STATUS_LINES` (1); inherited starred status affects size exactly
   like an override.
+- Measured on tmux 3.6 (window-size latest, window never pinned): a client sized to the true height (200x51 on a 200x50
+  usable pane) leaves 200x50 after detach; the bare 200x50 client leaves 200x49.
 - External tmux pitfalls (unverified across versions): bare window height can leave the window a row short after detach;
   `attach -f ignore-size` does not reliably prevent resize; `resize-window` can pin another owner’s window to manual
   sizing. Never substitute either for the status-line/solo rules.
@@ -1481,7 +1483,7 @@ Attach a local terminal to an existing remote CLI while preserving other clients
 - Local spawn and remote attach share `wireSessionPty` (OSC, busy, buffering, exit cleanup) and
   `src/main/terminals/pty-ops.js` helpers `writePty`/`resizePty`/`killPty`, including `terminal-resize` IPC. The #220
   handle sets `host: alias`, `kind: 'remote-attach'`, `handle === session.pty === attachResult.ptyProcess`; it exposes
-  write/resize/kill/onData/onExit/pid/isAlive, consumed unchanged by `getPtyForSession`.
+  write/resize/kill/onData/onExit/pid/isAlive, consumed unchanged by `getPtyForSession` (see `trigger-watcher.md`, "Session handle").
 - Solo vs shared (issue #221 follow-up): `normalizePtySize(initialSize)` supplies local size. Solo requires zero real
   clients after classification and positive-integer local cols/rows; it opens at local size and forwards resize.
   Shared/unknown-count/no-local-size opens at remote corrected size and suppresses resize while shared, logging the
@@ -1489,7 +1491,8 @@ Attach a local terminal to an existing remote CLI while preserving other clients
 - Mode re-evaluation, issue #452: `loadAttachProfileId` persists `PROFILE_ID_BYTES` (24) random base64url bytes in
   userData/remote-attach-profile-id (`<SWITCHBOARD_DATA_DIR>/electron` when set, installed-app userData otherwise).
   Exclusive `wx` creation reuses a valid race winner; corrupt/unreadable/uncreatable files log and use run-only identity
-  without overwriting the file.
+  without overwriting the file. Why: a cut connection stays listed ~3 min (host sshd `ClientAliveInterval 60` x
+  `ClientAliveCountMax 3`), so an attach-time shared decision alone would disable resize for the whole attach.
 - Every attach uses `exec env SWITCHBOARD_ATTACH=<profile>:<instance>:<attach> tmux -S …`: instance identity is
   module-lifetime, attach id per attach. `IDENTITY_COMPONENT_RE` permits `[A-Za-z0-9_-]` of length 1–128; persisted
   `PROFILE_ID_RE` requires 22–128. Invalid identity returns `ok: false` before remote commands; use `env`, not
@@ -1520,7 +1523,7 @@ Attach a local terminal to an existing remote CLI while preserving other clients
   `registerRemoteAttachSession` updates current live `remoteResizeAllowed` and emits `remote-resize-allowed`;
   preload/app call `allowRemoteResize`, scheduling one current fitted size even unchanged.
   Unknown/closed/exited/replaced entries ignore it; no promotion emits no event. Later resize/return refresh/nudge
-  become available.
+  become available (coalescing and hidden entries: `terminal-refresh.md`).
 - solo attach parity, issue #253: only solo applies session-scoped `status off`, `mouse on`, `window-size latest`, never
   `-g`/`-w`. Probe records `pre.status`, `pre.mouse`, `pre.windowSize`; missing/inherited starred options are null and
   restore via `set -u`, actual overrides via `set -t`. Shared mode leaves these three untouched unless promoted.
@@ -1529,6 +1532,8 @@ Attach a local terminal to an existing remote CLI while preserving other clients
   throw from `kill()`.
 - Title forwarding, issue #290 (attached activity since #273): both solo and shared set session-wide `set-titles on` and
   `set-titles-string '#T'`. This changes other attached clients’ outer terminal titles; it is not a shared-mode no-op.
+  Forwarded in shared mode on purpose: an attached row with no forwarded title is permanently mute (no busy signal);
+  the title change is restored on detach when no other client remains (below).
   Unwrapped pane title preserves the first code point used by `classifyTitleActivity`.
 - Always shell-quote `'#T'`: SSH passes its command to the remote login shell, where an unquoted leading # comments out
   the remaining attach command.
@@ -1597,9 +1602,9 @@ Attach a local terminal to an existing remote CLI while preserving other clients
   are refused.
 - Send and ordinary stop reuse the cmdline helper inside `alive=$(…)` and require 1. Keep parenthesized `(0)`/`(1)` case
   patterns for bash 3.2 command-substitution syntax.
-- External CLI assumption (unverified): remote/Linux `procStart` units may differ from Windows FILETIME and
-  `/proc/<pid>/stat` field 22 ticks. Attach compares no start time; a Claude process reusing both pid and target remains
-  undetected.
+- Attach compares no start time (strict Stop does: `session-state.md`, "Strict remote Stop"). Whether the remote CLI's
+  `procStart` uses `/proc/<pid>/stat` field 22 units, rather than the Windows FILETIME scale in `cli-session-state.md`,
+  is unverified. A Claude process reusing both pid and target is not detected by attach.
 - ConnectTimeout on the probe/restore ssh (F10): exported `buildRemoteCommandArgs` uses BatchMode=yes, ConnectTimeout=5
   and -n without input; `DEFAULT_PROBE_TIMEOUT_MS` (15000) supplies the kill timer. A crash bypassing detach leaves
   applied tmux options behind; connection bounds cannot restore an unscheduled call.
