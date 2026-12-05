@@ -1203,270 +1203,194 @@ Purpose: gate PTY text on readiness and report observed submission evidence sepa
 
 ### The written byte sequence and the composer's input (issue #980)
 
-Field signature (2026-10-29 onwards, workstation, 100 % CPU): the resume step
-after `/compact` written, recovery Enter sent, `submitted: "assumed"`,
-`turn_observed: false`, the text left in the composer with a line break.
+Failure this prevents: the long resume step written after `/compact` stayed in the composer with a line break
+(`submitted: "assumed"`, `turn_observed: false`) because text and Enter reached the CLI in one read.
 
-**Mechanism, read from the bundle of CLI 2.1.302 (`claude.exe`, read only, never
-run).** The input tokenizer (`oe` behind `J0e`, created with `x10Mouse: true`)
-splits a control character below 32 out of a run of text as its own token
-only when the buffer it is fed is shorter than 64 characters
-(`r&&c<32&&(a.length<64||c===BS)`). In a longer read, `text\r` stays one text
-token; the key parser gives it `name: ""` and `sequence: "text\r"`, and the
-text input's default branch inserts it (`w.insert(k)`), carriage return
-included. Only a lone `\r` gets `name: "return"`, which submits (`nr(c)`).
-An escape sequence always ends a text run, so in `ESC[200~ text ESC[201~ \r`
-the CR after the paste end is a token of its own: the paste is dispatched
-(`dispatchPasteEvent`), React work is flushed between the two events of the
-batch (`Ot.flushSyncWork()`), then the `return` key submits. Short commands
-(`/compact`) never reached 64 characters, which is why only the long resume
-step failed.
+**Mechanism (external; read from the bundle of CLI 2.1.302, never run; UNVERIFIABLE against other CLI versions).**
+The input tokenizer splits a control character below 32 out of a text run as its own token only when the buffer it
+is fed is shorter than 64 characters (`r&&c<32&&(a.length<64||c===BS)`). In a longer read `text\r` is one text token
+(`name: ""`, `sequence: "text\r"`) that the text input inserts, carriage return included; only a lone `\r`
+(`name: "return"`) submits. An escape sequence always ends a text run, so in `ESC[200~ text ESC[201~ \r` the CR is a
+token of its own: the paste is dispatched, React work is flushed, then the `return` key submits. `/compact\r` alone is
+shorter than the 64-character read-buffer threshold.
 
-**Transport, measured on this machine (2026-11-26)** with a node child under
-node-pty ConPTY, bundled `conpty.dll` and inbox alike, the child blocking its
-event loop for 1.5 s before reading: our two writes (70 characters, 50 ms,
-`\r`) arrived as one 71-character read; with no block they arrived as two.
-The bracketed-paste markers passed through ConPTY unchanged, and under the
-same block arrived as one read ending `ESC[201~\r`. Combined with the
-tokenizer rule this reproduces the field symptom without the CLI; the CLI
-itself was not run.
+Transport: under node-pty ConPTY (bundled `conpty.dll` and inbox alike), two writes made while the reader's event
+loop is blocked arrive as one read, so text and `\r` can merge; the bracketed-paste markers pass through ConPTY
+unchanged. The CLI itself was not run against this.
 
-**The rule.** `submitToPty` writes the text as `ESC[200~ text ESC[201~` when
-the PTY's tracked input attach (`getInputAttachedAt`, see "Readiness of a
-freshly started CLI") is a number, that is when the CLI has bracketed paste
-on and would read the markers. The Enter stays a separate bare `\r`, 50 ms
-later; the recovery Enter stays a bare `\r`. Plain text as before when the
-attach is not tracked (`undefined`: fixtures, remote) or not attached
-(`null`), and for a command whose first non-blank character is `/`: the CLI
-submits a slash command through its completion menu, which a paste may not
-open (not measured). Leading blanks do not make it prose: at submit the CLI
-tests `h.trim().startsWith("/")` and `trimStart().startsWith("/")` (bundle),
-and the watcher trims too (`isCompactCommand`).
-Commands never contain ESC (refused at parse), so a marker cannot end the
-paste early.
+**The rule.** `submitToPty` writes the text as `PASTE_START + text + PASTE_END` (`ESC[200~` / `ESC[201~`) when
+`pastesText` is true: the PTY's tracked input attach (`getInputAttachedAt`, see "Readiness of a freshly started
+CLI") is a finite number, meaning the CLI has bracketed paste on and reads the markers. The Enter stays a separate
+bare `\r` after `SWITCHBOARD_SUBMIT_ENTER_DELAY_MS` (`DEFAULT_SUBMIT_ENTER_DELAY_MS`, 50 ms by default); the recovery Enter stays a bare `\r`. Plain text as before
+when the attach is not tracked (`undefined`: fixtures, remote) or not attached (`null`), when the command contains
+ESC, and for a command whose first non-blank character is `/`: the CLI submits a slash command through its
+completion menu, which a paste may not open (not measured). Leading blanks do not make a command prose: the CLI
+tests `h.trim().startsWith("/")` and `trimStart().startsWith("/")` (bundle), and the watcher trims too
+(`isCompactCommand`, `pastesText`). Commands never contain ESC (`FORBIDDEN_COMMAND_RE` refuses `\r \n \0 \x1b` at
+parse), so a marker cannot end the paste early.
 
-**What the paste changes in the composer.** A paste longer than 800
-characters (`VY`) or of more than two lines is shown as `[Pasted text #N …]`.
-Submission expands it, and the transcript records the expanded text: of 92
-placeholder prompts in `~/.claude/history.jsonl`, none left a placeholder in a
-transcript, and the one checked has a 1429-character `user` entry against a
-26-character display. The strict own-entry match (#1284) therefore still
-sees the text. Not checked: the text of the `queue-operation` `enqueue` for a
-paste queued while busy.
+**What the paste changes in the composer.** A paste longer than 800 characters (`VY`, bundle) or of more than two
+lines is shown as `[Pasted text #N …]`. Submission expands it and the transcript records the expanded text, so the
+strict own-entry match (#1284) still sees it. Not checked: the text of the `queue-operation` `enqueue` for a paste
+queued while busy.
 
-**Readiness before every chain step.** Compaction does not release raw mode:
-in the bundle, `handleSetRawMode(false)` reaches zero only on unmount, exit,
-suspend or a terminal handoff (external editor, `!` shell), so no
-`?2004l`/`?2004h` pair marks the end of a compaction, and requiring an attach
-newer than the compact's Enter would always wait out the bound. Chain steps
-(every step, not only the one after `/compact`) instead require the input to
-be attached now: `waitForCliIdleAfter(…, { input: true })` runs the same probe
-as the startup path with no lower bound on the stamp. Not attached: wait,
-bounded by `SWITCHBOARD_STARTUP_INPUT_WAIT_MS` from the start of the wait and
-by the step deadline. Past the bound the descriptor rule decides
-(`input: "unobserved"`, warning logged, text written plain since nothing is
-attached). At the deadline first: not written, `reason` "the CLI input was not
-attached (bracketed paste off) at the deadline; nothing was written". An
-untracked PTY does not wait. The hold applies to every exit of the wait, not
-only the idle-descriptor one (review r1 of #1291): a descriptor absent at the
-first read no longer releases the legacy write while a tracked input is
-detached, and the transcript fallback (descriptor `busy` or `shell` with a
-closed turn) does not count as ready either. At the deadline the input
-reason takes precedence over `busy`, since it is what holds the write.
+**Readiness before every chain step.** Compaction does not release raw mode in the bundle
+(`handleSetRawMode(false)` reaches zero only on unmount, exit, suspend or a terminal handoff), so no
+`?2004l`/`?2004h` pair marks the end of a compaction and requiring an attach newer than the compact's Enter would
+always wait out the bound. Every chain step (not only the one after `/compact`) therefore requires the input to be
+attached now: `waitForCliIdleAfter(…, { input: true })` runs the same probe (`createInputAttachProbe`) as the
+startup path with no lower bound on the stamp.
+- Not attached: wait, bounded by `SWITCHBOARD_STARTUP_INPUT_WAIT_MS` (`DEFAULT_STARTUP_INPUT_WAIT_MS`, 15000 ms) from
+  the start of the wait and by the step deadline. Past the bound the descriptor rule decides (`input: "unobserved"`,
+  warning logged, text written plain since nothing is attached).
+- At the deadline first: not written, `reason` `REASON_CLI_INPUT_DETACHED` ("the CLI input was not attached
+  (bracketed paste off) at the deadline; nothing was written"). The input reason takes precedence over `busy`, since
+  it is what holds the write.
+- An untracked PTY (`undefined`) does not wait.
+- The hold applies to every exit of the wait, not only the idle-descriptor one (#1291): a descriptor absent at the first read
+  does not release the legacy write while a tracked input is detached (`!inputHeld` in the unavailable branch), and
+  the transcript fallback (descriptor `busy` or `shell` with a closed turn) does not count as ready either.
 
-**Not covered.** A recovery Enter written while the CLI still has not read the
-first one lands in the same read as `\r\r`, one text token: two line breaks,
-no submit, as before. The early-input capture before the first attach turns
-any CR into a newline (#1261); the startup readiness still guards it. Not
-measured against a real CLI: the paste path end to end, and the slash
-command exclusion.
+**Not covered.** A recovery Enter written while the CLI has still not read the first one lands in the same read as
+`\r\r`: one text token, two line breaks, no submit. The early-input capture before the first attach turns any CR into
+a newline (#1261); the startup readiness still guards it. Not measured against a real CLI: the paste path end to end
+and the slash-command exclusion.
 
-Tests: `test/trigger-chain-input-attach-980.test.js` (the byte sequence with
-and without tracking, the slash exclusion, a detached input after `/compact`,
-the deadline reason, the bound fallback).
+Tests: `test/trigger-chain-input-attach-980.test.js` (the byte sequence with and without tracking, the slash
+exclusion, a detached input after `/compact`, the deadline reason, the bound fallback).
 
 ### Why `composerEmptyAfterWrite` cannot be made to prove submission, even by feeding it our own writes
 
-A proposal, considered and rejected 2026-09-04: since `submitToPty` writes
-straight to the PTY, invisible to `src/main/terminals/composer-state.js`'s model (see above),
-route the module's own writes through `noteUserInput` too, the way
-`handleTerminalInput` does for the renderer's keystrokes — then, the
-reasoning goes, `composerEmptyAfterWrite` would finally mean something: empty
-after our own Enter proves the CLI consumed it.
+`submitToPty` writes straight to the PTY handle without feeding `src/main/terminals/composer-state.js`. The model
+receives `noteUserInput` calls from renderer input (`terminal-input.js`) and the programmatic `/bg` handoff
+(`bg-handoff.js`). Feeding trigger writes into it would not prove that the CLI consumed Enter:
+- Outside bracketed paste, `noteUserInput` treats `\r`, `\n`, `\x15` and `\x03` as `clearAll`; bytes inside an open
+  paste are inserted. See `test/composer-state.test.js` ("Enter clears the counter") and its bracketed-paste cases.
+  There is no PTY-output feedback proving submission. Feeding a complete command and its submitting Enter in normal,
+  non-paste state would report an empty composer by construction.
+- It stamps `lastInputAt`, and `waitForComposerFree` requires `pending === 0` AND `(now - lastInputAt) >= quietMs`
+  (`getQuietMs`, `DEFAULT_QUIET_MS` 3000 ms). Every trigger would then block the next trigger on that session for a
+  full `quietMs` — the "a non-human signal holds the quiet clock open" shape already fixed for terminal reports
+  (mouse: PR #160; cursor-position: PR #170).
 
-It would not. `noteUserInput` treats **any** `\r` or `\n` byte as an
-unconditional `clearAll` (`src/main/terminals/composer-state.js`, the `c === '\r' || c === '\n'`
-branch) — proven by execution, not read off the source: `node -e` against
-`createComposerState`/`noteUserInput` directly, and the pre-existing test
-`test/composer-state.test.js:26` ("Enter clears the counter"), both show
-`pending` drop to 0 on `\r` alone, with no signal anywhere in the model for
-whether a real terminal application actually acted on it. The model has no
-feedback channel from the PTY's output back into itself; it encodes an
-assumption about what pressing Enter in a composer normally does, not an
-observation of what this specific CLI, this specific time, actually did.
-Feeding `submitToPty`'s own `command + '\r'` into it would make
-`composerEmptyAfterWrite` read `true` after **every** write, unconditionally
-and by construction — exactly as vacuous a signal as it is today, just
-vacuous for a different reason (today: our writes are invisible to the model;
-under the proposal: the model would see them, but its own `\r` handling
-already assumes success regardless of outcome).
-
-It would also reintroduce a fixed defect from the other end. `noteUserInput`
-stamps `lastInputAt`, and `waitForComposerFree` requires `pending === 0 AND
-(now - lastInputAt) >= quietMs` (3000ms default, `DEFAULT_QUIET_MS` in `trigger-watcher.js`) —
-so routing our own writes through the same clock would make every trigger
-self-block the *next* trigger on that session for a full `quietMs` after
-itself, the identical "a non-human signal holds the quiet clock open" shape
-already fixed twice for terminal reports (mouse: PR #160; cursor-position:
-PR #170). **Conclusion: not pursued.** `composerEmptyAfterWrite` stays a
-human-unsubmitted-input check, useful for what `waitForComposerFree`
-actually needs (never write over a person's half-typed sentence), and not
-repurposed into a self-submission proof it structurally cannot provide. This
-is a written limit, not a gap awaiting a fix.
+So `composerEmptyAfterWrite` stays a human-unsubmitted-input check (never write over a person's half-typed sentence);
+it is not a self-submission proof. This is a written limit, not a gap awaiting a fix. Its only consumer in
+`submitWithVerify` is the no-descriptor `composerConfirmed` gate (below); edge mode does not use it.
 
 ### An unmeasured hypothesis: does a failed step poison the next chain's own wait?
 
-Raised 2026-09-04, explicitly as unmeasured: the transport never writes into a
-composer holding unsubmitted input (politeness), but that check is the same
-blind `composerEmptyAfterWrite`/`waitForComposerFree` model above — blind to
-the module's OWN prior writes. If an earlier chain's last step left text
-sitting unsubmitted in the real composer (as the 35-minute observation above
-shows happens), a later chain's step 0 write lands on top of that residue,
-producing something Claude Code may not parse as the intended slash command --
-processed as an ordinary message instead, which can genuinely run long. Under
-this hypothesis, the multi-second-to-two-minute waits recorded on step 0
-across the five incidents (32s, 44s, 66s, 102s, 120s) would not be measuring
-`/compact`'s own duration at all, but an artifact of a *previous*, unwitnessed
-failure. **The result schema cannot currently tell these two apart**: both
-produce `{command:"/compact", submit_retries:0, waited_ms:N}` for a large `N`,
-whether `N` is genuine compaction time or the CLI answering a
-residue-contaminated prompt. Distinguishing them needs the target's own
-transcript (`compact_boundary` / `isCompactSummary`, see "Why no discriminator"
-below) — a caller's job today, as already documented, not something
-`trigger-watcher.js` observes. No fix attempted here: the previous section
-already establishes that making the module's own writes visible to the
-composer model is not clean. Flagged as an open question for whoever picks
-this up next, not resolved.
+Open question, not measured: the politeness check (`waitForComposerFree`) is the same composer model, blind to the
+module's OWN prior writes. If an earlier step left text unsubmitted in the real composer, a later chain's step 0
+would land on top of that residue and the CLI may not parse it as the intended slash command, processing it as an
+ordinary message that can run long. For `/compact`, a qualifying boundary yields `compaction_observed: true` and
+`confirm_source: "compact_boundary"`; reaching the evidence deadline without one yields `step not confirmed` (see
+"Compaction evidence"). This distinguishes observed compaction from missing evidence, but does not attribute the whole
+`waited_ms` to compaction: that field also includes readiness/politeness and, for non-final chain steps, busy-fall
+waiting. The boundary does not establish exclusive causality.
+For other commands no result field distinguishes genuine run time from an answer to a residue-contaminated prompt.
+No fix: making the module's own writes visible to the composer model is not clean (previous section).
 
-Neither of the two 2026-09-04 gates closes the other's gap — each is proven by
-a test that goes red when the *other* fix is reverted but its own is intact.
-Neither closes the general causality gap below: an external actor's busy,
-landing anywhere in the verify window, still reads identically to our own.
+In the no-descriptor path `composerConfirmed` needs, on the first attempt, `preBusy === false`, `midBusy === false`
+and `composerEmptyAfterWrite` (`submitWithVerify`). The not-already-busy gate and the mid-write busy gate each close
+a gap the other leaves, and each is pinned by a test that goes red when the *other* fix is reverted. Neither closes
+the general causality gap below: an external actor's busy, landing anywhere in the verify window, still reads
+identically to our own.
 
-A retry is never eligible for `confirmed` either: needing one already means
-the first Enter did not visibly register, so the strongest claim left is
-whatever the retry's own busy observation supports (`activity` or `assumed`).
+**Retry and `confirmed` (#1426).** A retry is not categorically barred from `confirmed`. After the bare-Enter retry
+`submitWithVerify` returns `composerConfirmed: edgeMode && second.sawBusy`, so in edge mode a retry that observes the
+reaction (the `cliReactionTiedToEnter` probe, or the transcript probe, both keyed to the first Enter's `enterAt`)
+reports `submitted: "confirmed"`; the probe cannot say whether the first or the retried Enter caused it. Outside edge
+mode (no usable descriptor) the retry never sets `composerConfirmed`, so its strongest claim is `activity` (busy
+seen) or `assumed`: the busy-level fallback needs `preBusy`, `midBusy` and an empty read-back from the first attempt.
 
 ### What `confirmed` still does not claim
 
-The following transport-only limits apply to commands other than `/compact`.
-For `/compact`, `confirmed` additionally requires the effect described in
-"Compaction evidence" below. A generic busy level or descriptor update can
-never confirm compaction.
+These transport-only limits apply to commands other than `/compact`. For `/compact`, `confirmed` additionally
+requires the effect described in "Compaction evidence"; a generic busy level or descriptor update can never confirm
+compaction.
 
 **It does not claim the turn it observed is the one our write started.**
-Stated exactly, `confirmed` means: the session was idle the instant before we
-wrote, a turn was observed within the verify window after that write, and it
-was the first attempt. That is all three checks — no more. `pollForBusyObserved`
-is a level probe over the whole window (`SWITCHBOARD_SUBMIT_VERIFY_MS`,
-2 s default), not an edge wired to our own write: any `busy` transition
-inside that window satisfies it, whatever caused it. Reproduced directly — a
-session at rest, a write that never touches `busy`, and an unrelated timer
-flipping `busy` at t=120 ms independently of that write — still reads
-`confirmed`. Calling the not-already-busy gate above "the exact shape of the
-field incident" describes what it closes for the *same-session* case
-(serialization above closes the rest of that case at the source, since a
-second same-session trigger can no longer even attempt a write while one is
-in flight) — it does not mean the causality gap itself is closed. An actor
-outside this transport's own admission queue — a human at the keyboard, a
-process this watcher does not serialize against — produces the identical
-`confirmed` for a turn our write did not start, and no PTY byte stream can
-tell the difference. Narrowed, not eliminated.
+- Edge mode uses `cliReactionTiedToEnter`: a `busy`/`waiting`/`idle` descriptor timestamp at or after Enter plus a
+  strictly matching own prompt stamped at or after Enter (see "Readiness and edge proof from the CLI descriptor").
+  Without a transcript or `prompts` array, `busy`/`waiting` may confirm alone. There are also transcript fallback
+  paths: chains and versioned stop notes enable `transcriptReaction`, which accepts an own entry while raw status reads
+  `busy`/`shell`, without requiring a new descriptor timestamp; pending chain confirmation can accept an own entry
+  followed by a closed, quiet turn. Thus `confirmed` does not universally imply a fresh descriptor edge; see
+  "Transcript fallback while the descriptor stays busy". Stronger than a level, still a transport proof.
+- No-descriptor path: `confirmed` means the session was idle the instant before we wrote, no busy appeared between
+  text and Enter, the composer read back empty, and a turn was observed within the verify window
+  (`SWITCHBOARD_SUBMIT_VERIFY_MS`, `BUSY_OBSERVE_TIMEOUT_MS` 2000 ms) on the first attempt — no more.
+  `pollForBusyObserved` is a level probe over the whole window, not an edge wired to our write: any `busy`
+  transition inside it satisfies it, whatever caused it (a session at rest, a write that never touches `busy` and an
+  unrelated timer flipping `busy` at t=120 ms still reads `confirmed`). The not-already-busy gate closes the
+  same-session case, and serialization ("Session serialization") closes the rest of it at the source, but an actor
+  outside this transport's admission queue (a human at the keyboard, a process the watcher does not serialize
+  against) produces the identical `confirmed` for a turn our write did not start, and no PTY byte stream can tell the
+  difference. Narrowed, not eliminated.
 
-Composer-emptiness plus a not-already-busy write plus an observed turn is the
-strongest signal this module can produce without reading the CLI's own effect
-— it is **not** proof that the CLI ran the text as a *command* rather than an
-ordinary message beginning with the same characters (see "Compaction evidence"
-below for `/compact`). A caller that must not act twice on the same
-intent still has to read the effect itself; `confirmed` only says the
-transport-level handoff went through cleanly.
+Either way it is **not** proof that the CLI ran the text as a *command* rather than an ordinary message beginning
+with the same characters (see "Compaction evidence" for `/compact`). A caller that must not act twice on the same
+intent still has to read the effect itself; `confirmed` only says the transport-level handoff went through cleanly.
 
 ### Compaction evidence
 
-Issue #488 changes `/compact` from transport verification to effect verification.
-`submitWithVerify` snapshots the transcript's manual boundaries before the text
-write, sends text and a discrete Enter, then polls for a new main-thread
-`system` / `compact_boundary` record with `compactMetadata.trigger: "manual"`.
-Its timestamp must be at or after that Enter and its `(uuid, timestamp)` pair
-must be absent from the snapshot. Old boundaries, automatic compaction and
-sidechain records are excluded. The pre-write snapshot also creates a cursor
-at EOF, tied to the transcript path, device and inode. Device and inode are
-read as BigInt from both `statSync` and `fstatSync`: NTFS identifiers can
-exceed the exact integer range of a JavaScript Number, and a real
-rename-and-replace can give two distinct inodes that round to the same Number.
-Sizes stay numeric for buffer offsets and timestamps stay in milliseconds. The
-rounded-inode tests in `test/trigger-transcript-fallback.test.js` cover a
-replacement before the stat and between the stat and the opened-file check. Each evidence poll reads
-up to 256 KiB from that offset and advances it, even when the file's mtime and
-size have stopped changing. Retained records after the boundary can exceed
-the normal 256 KiB tail without hiding the evidence. The turn classification
-still uses that tail; the total read budget is at most 512 KiB per evidence
-poll. Partial records are buffered up to 256 KiB and completed on a later poll;
-an oversized unfinished record is discarded through its next newline, then
-scanning resumes. A pre-existing incomplete line is similarly skipped.
-The cursor has no unbounded whole-file scan or fallback to old tail evidence.
-Rotation, observed truncation below the cursor, or a read failure fail closed;
-an unreadable pre-write snapshot cannot later confirm compaction. An in-place
-rewrite that regrows beyond the offset between polls cannot reliably be detected.
-The reader returns only boundary metadata alongside its turn classification; conversation
-text is not copied into results. The context selects the current session's
-transcript, including `realSessionId`, and clears its cache after the trigger.
+Issue #488 turns `/compact` from transport verification into effect verification. `submitWithVerify` snapshots the
+transcript's manual boundaries before the text write, sends text and a discrete Enter, then `waitForCompaction`
+polls for a new main-thread `system` / `compact_boundary` record with `compactMetadata.trigger: "manual"`
+(`isManualCompactBoundary`). Its timestamp must be at or after that Enter and its `(uuid, timestamp)` pair must be
+absent from the snapshot. Old boundaries, automatic compaction and sidechain records are excluded. A quoted
+`/compact`, a summary alone or an unrelated closed turn is insufficient, and CLI descriptor statuses
+(`busy`/`idle`/`waiting`/`shell`) have no compaction-specific transition, so they cannot substitute for the boundary.
+The boundary is flushed only when compaction completes, in the same `.jsonl`. The specific cause of the VPS
+compaction failures is not established.
 
-Local structural inspection on 2026-10-08 found 77 manual boundaries and 77
-`isCompactSummary` records in 12 local transcripts. Earlier measurements found
-the effect flushed only at compaction completion (96–271 seconds), in the
-same `.jsonl`. CLI descriptor statuses (`busy`, `idle`, `waiting`, `shell`)
-have no compaction-specific transition, so they cannot substitute for the
-boundary. A quoted `/compact`, a summary alone or an unrelated closed turn is
-also insufficient. The VPS incident transcripts were unavailable; no specific
-cause of their failure has been established.
+**The cursor** (`transcript-turn.js`, `readCompactChunk`). The pre-write snapshot also creates a cursor at EOF, tied
+to the transcript path, device and inode. Device and inode are read as BigInt from both `statSync` and `fstatSync`
+(`transcript-tail.js` `readRange`): NTFS identifiers can exceed the exact integer range of a JavaScript Number, and a
+rename-and-replace can give two distinct inodes that round to the same Number. Sizes stay numeric for buffer offsets
+and timestamps stay in milliseconds. The rounded-inode tests in `test/trigger-transcript-fallback.test.js` cover a
+replacement before the stat and between the stat and the opened-file check.
+- Each evidence poll reads at most `COMPACT_CHUNK_BYTES` (256 KiB) from the cursor and advances it, even when the
+  file's mtime and size have stopped changing; records retained after the boundary can exceed the normal tail
+  without hiding the evidence. The turn classification still uses the `DEFAULT_TAIL_BYTES` (256 KiB) tail, so the
+  total read budget is at most 512 KiB (256 + 256) per evidence poll. A large backlog takes several 100 ms polls
+  (`IDLE_POLL_INTERVAL`) within the same deadline.
+- Partial records are buffered up to 256 KiB and completed on a later poll; an oversized unfinished record is
+  discarded through its next newline, then scanning resumes. A pre-existing incomplete line is likewise skipped
+  (`skipLine`). There is no unbounded whole-file scan and no fallback to old tail evidence.
+- Fail closed for each poll: `readCompactChunk` invalidates the cursor when it detects a changed path, device or
+  inode, or a size below the cursor offset. Stat, tail-read and range-read failures return no evidence for that poll
+  and need not invalidate the cursor; a later poll may succeed. An unreadable pre-write snapshot cannot later confirm
+  compaction.
+  An in-place rewrite that regrows beyond the offset between polls cannot reliably be detected.
+- The reader returns only boundary metadata alongside its turn classification; conversation text is not copied into
+  results. The context (`trigger-context.js` `getTranscriptTurn`) selects the current session's transcript,
+  including `realSessionId`, and `forgetTranscriptTurn` clears its cache after the trigger.
 
-Compaction uses the existing command/step deadline, capped by the chain's
-global deadline; there is no new timeout or shorter own-entry bound. Each
-100 ms poll advances through at most one cursor chunk; a large backlog can
-require several polls within that same deadline. Reading a qualifying boundary
-ends the evidence wait immediately. A non-final
-compact still uses the existing busy-fall/readiness gates before the next step.
-The boundary satisfies the turn observation, so this wait starts with its
-rise already observed, without requiring another busy rise. Busy must still
-fall and remain idle for the settle window, and descriptor, dialog and composer
-readiness gates continue to apply before the next write.
-No recovery Enter is sent for `/compact`: while awaiting its effect, an Enter
-could answer a dialog or interfere with a running compaction. Other commands
-keep their existing verification window and Enter recovery.
+**Timing and recovery.** Compaction uses the existing command/step deadline, capped by the chain's global deadline;
+there is no new timeout or shorter own-entry bound. Reading a qualifying boundary ends the evidence wait
+immediately. The boundary satisfies the turn observation, so a following `waitForBusyFall` starts with its rise
+already observed. A non-final compact still waits for turn completion through the settled busy-flag or descriptor-idle
+path, or through a qualifying closed, quiet transcript while the descriptor remains `busy`/`shell`. The transcript
+path can complete while the busy flag remains true; see "Transcript fallback while the descriptor stays busy".
+Readiness, input-attach, dialog and composer gates still apply before the next write. No recovery Enter is sent for `/compact`: while awaiting its
+effect an Enter could answer a dialog or interfere with a running compaction. Other commands keep their verification
+window and Enter recovery.
 
-If the deadline arrives without evidence, `ok: false`, `error: "step not
-confirmed"` and a compaction-specific `reason` are returned. `submitted` is
-`activity` when generic activity was seen, otherwise `assumed`; it is never
-`confirmed` or `no` for a fully written compact lacking evidence.
-`submit_confirmed: false` is explicit even without a CLI descriptor. A chain
-stops at that compact, including when it is the last step, and does not send
-its resume step. `steps_completed` excludes the failed compact;
-`steps_written` includes it. This preserves consumers' distinction between
-unwritten and written-but-uncertain commands; absence of evidence is not a
-safe retry signal.
+**No evidence by the deadline.** `ok: false`, `error: "step not confirmed"` (`ERROR_UNCONFIRMED`) and a
+compaction-specific `reason`. `submitted` is `activity` when generic activity was seen, otherwise `assumed`; never
+`confirmed` or `no` for a fully written compact lacking evidence. `submit_confirmed: false` is explicit even without
+a CLI descriptor. A chain stops at that compact, including when it is the last step, and does not send its resume
+step; `steps_completed` excludes the failed compact and `steps_written` includes it. This keeps consumers'
+distinction between unwritten and written-but-uncertain commands: absence of evidence is not a safe retry signal.
 
-On an observed compact, `submitted: "confirmed"`, `submit_confirmed: true`,
-`compaction_observed: true` and `confirm_source: "compact_boundary"` are
-returned even if a busy transition was too short to sample, with
-`turn_observed: true`. Ordinary pending confirmations also refresh this field
-after their late descriptor/transcript proof so the aggregate counter agrees.
-The boundary proves a manual compaction occurred after submission, not exclusive causality
-against a human simultaneously requesting compaction. An inaccessible or
-truncated transcript can cause an unconfirmed result despite successful
-compaction. Attached remote sessions have no local transcript proof and fail
-closed. Socket delivery remains assumed, with `compaction_observed: false`;
-socket chains are already refused.
+**Observed.** `submitted: "confirmed"`, `submit_confirmed: true`, `compaction_observed: true` and
+`confirm_source: "compact_boundary"`, even if a busy transition was too short to sample, with `turn_observed: true`.
+Ordinary pending confirmations also refresh this field after their late descriptor/transcript proof so the aggregate
+counter agrees. Limits: the boundary proves a manual compaction occurred after submission, not exclusive causality
+against a human simultaneously requesting compaction; an inaccessible or truncated transcript can leave an
+unconfirmed result despite a successful compaction; attached remote sessions have no local transcript proof and fail
+closed; socket delivery stays `assumed` with `compaction_observed: false` and a `reason` (socket chains are refused).
 
 The additive result fields are:
 
@@ -1478,26 +1402,23 @@ The additive result fields are:
 | `steps_written` | Chain result | Fully written entries in `steps[]` |
 | `steps_with_turn_observed` | Chain result | Written entries with `turn_observed: true`, including observed compaction |
 
-Non-compact commands omit `compaction_observed`. Unwritten chain entries omit
-`written` and `turn_observed`; absence is not a positive observation. Partial
-PTY write failures retain their existing ambiguous error contract. The
-generic busy and descriptor paths remain transport-only proofs.
+Non-compact commands omit `compaction_observed`. Unwritten chain entries omit `turn_observed`. They may omit
+`written`, but pinned-delivery refusals can include `written: false` together with `text_written` and
+`enter_written`; absence or `false` is not a positive observation. Partial PTY write failures retain their existing ambiguous error contract. The generic
+busy and descriptor paths remain transport-only proofs.
 
 ### Compatibility
 
-`confirmed` is emitted again, on the stricter footing above, and remains
-strictly above `activity` in `SUBMITTED_RANK`. A reader that debounces on
-`submitted === 'confirmed'` alone for a non-compact command is trusting the transport-level handoff, not
-the CLI's interpretation of the text — see "What `confirmed` still does not
-claim". Readers testing `submitted === 'no'` or `submitted !== 'no'` are
-unaffected by any of this. The wire format is shared with other
-implementations of this contract, so the same reasoning applies to any
-transport that writes a `result.json` with this field.
+`confirmed` is emitted on the stricter footing above and stays strictly above `activity` in `SUBMITTED_RANK`
+(`no` 0, `assumed` 1, `activity` 2, `confirmed` 3). A reader that debounces on `submitted === 'confirmed'` alone for
+a non-compact command is trusting the transport-level handoff, not the CLI's interpretation of the text — see "What
+`confirmed` still does not claim". Readers testing `submitted === 'no'` or `submitted !== 'no'` are unaffected. The
+wire format is shared with other implementations of this contract, so the same reasoning applies to any transport
+that writes a `result.json` with this field.
 
-**`not sent` vs `chain timeout`.** `error` is compared by strict equality, so the
-detail goes in `reason` and never into `error` — `not sent: input pending` is not
-`not sent`.  `reason` is the only field that carries detail; nothing downstream
-may parse `error` for a substring.
+**`not sent` vs `chain timeout`.** `error` is compared by strict equality, so the detail goes in `reason` and never
+into `error` — `not sent: input pending` is not `not sent`. `reason` is the only field that carries detail; nothing
+downstream may parse `error` for a substring.
 
 | `error` | Promise to the reader | Consequence in the harness |
 |---|---|---|
@@ -1505,30 +1426,25 @@ may parse `error` for a substring.
 | `chain timeout` | at least one step was written, the effect was not observed | the guard **keeps blocking** the next compaction |
 | free text (`session not found`, `pty write failed: …`, validation refusals) | no reserved meaning | read `submitted` |
 
-The invariant, in one line: **no result says `not sent` if a byte reached the
-target, and no result says `chain timeout` if none did.**  Concretely, the four
-paths that return without touching the PTY all renounce: `submitted: "no"`, the
-detail in `reason`, and — on the chain path, which is the only one that carries
-the field — `partial: false`.
+The invariant, in one line: **no result says `not sent` if a byte reached the target, and no result says
+`chain timeout` if none did.** Concretely, the paths that return without touching the PTY all renounce:
+`submitted: "no"`, the detail in `reason`, and — on the chain path, the only one that carries the field —
+`partial: false`.
 
-- `wait:"idle"` expiring on a `command`, and on a `chain`'s initial wait
-  (`error: "not sent"`).  This is the path that fires most often: a session
-  reports itself busy for as long as a delegated agent runs, so `idle` is
-  regularly unsatisfiable; the old `chain timeout` there froze compaction on a
-  payload that never left.
-- the session exiting during either of those waits (`error` stays the free-text
-  `session exited during wait`, since the reserved values do not cover it).
+- `wait:"idle"` expiring on a `command`, and on a `chain`'s initial wait (`error: "not sent"`). This fires most
+  often: a session reports itself busy for as long as a delegated agent runs, so `idle` is regularly unsatisfiable;
+  `chain timeout` there would freeze compaction on a payload that never left.
+- the session exiting during either of those waits (`error` stays the free-text `session exited during wait`, since
+  the reserved values do not cover it).
 
-Symmetrically, a chain that wrote step 0 and then stalled — on a turn that never
-ends, or on a later step held back by politeness — reports `chain timeout` with
-`partial: true`, never `not sent`.  Both directions are covered by the
+Symmetrically, a chain that wrote step 0 and then stalled — on a turn that never ends, or on a later step held back
+by politeness — reports `chain timeout` with `partial: true`, never `not sent`. Both directions are covered by the
 `renouncing:` tests in `test/trigger-watcher.test.js`.
 
-**An unknown `wait` is refused, loudly.** Only `idle` and `none` are accepted.
-An **absent** field still defaults to `none` (existing triggers rely on it), but
-any other value — empty string, `null`, a typo — is refused before any write
-with `error: "not sent"` and a `reason` naming the value received.  The previous
-behaviour, silently falling back to `none`, chose the more dangerous of the two.
+**An unknown `wait` is refused, loudly.** Only `idle` and `none` (`ACCEPTED_WAITS`) are accepted. An **absent** field
+still defaults to `none` (existing triggers rely on it), but any other value — empty string, `null`, a typo — is
+refused before any write with `error: "not sent"` and a `reason` naming the value received. Silently falling back to
+`none` would submit immediately into a session that asked to be waited for.
 
 The returned `{ close() }` handle is not held by `main.js` (no graceful-close needed — Electron kills the process, and `persistent: false` is not set so the watcher keeps the event loop alive naturally).
 
