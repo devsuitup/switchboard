@@ -29,17 +29,18 @@ a lifetime lock for an already running session.
 
 `hold(projectPath, alias = null)` synchronously refuses subsequent admissions for
 that identity and returns `{ ready, release() }`. The operation caller
-(`acquire` in `project-delete.js`) awaits `ready` before inspecting/stopping the admitted work, hold through the
-whole operation, and release only after known non-submission or terminal /
-noLateCommit evidence. The IPC reply timeout does not release the hold. A4c3
-also reserves the separate archive workflow gate and awaits both readiness
-promises before revalidation, stopping or fencing. Unknown outcomes remain
-main-owned through navigation, disposal and worker replacement. `ready` drains every previously
-admitted launch; holding does not cancel those launches. A second simultaneous
-hold throws the shared operation error, as does a hold on a key inside a held
-tree. Releasing a hold is idempotent and allows admission again. Releasing and
-reacquiring while launches drain preserves both drain notifications. Empty
-entries are removed; there are no timers.
+(`acquire` in `project-delete.js`) awaits `ready` before inspecting or stopping
+the admitted work, holds through the whole operation, and releases only after
+known non-submission or terminal / noLateCommit evidence. The IPC reply timeout
+does not release the hold. A4c3 also reserves the separate archive workflow gate
+and awaits both readiness promises before revalidation, stopping or fencing.
+The hold is main-owned: navigation, renderer disposal and writer-worker
+replacement do not release it while the outcome is unknown. `ready` drains every
+previously admitted launch; holding does not cancel those launches. A second
+simultaneous hold throws the shared operation error, as does a hold on a key
+inside a held tree. Releasing a hold is idempotent and allows admission again.
+Releasing and reacquiring while launches drain preserves both drain
+notifications. Empty entries are removed; there are no timers.
 
 `holdTree(projectPath, alias = null)` (#1105) holds a whole subtree: while it is
 held, `tryAdmit`/`tryAdmitAll` refuse (`null`) any key equal to or under the
@@ -73,37 +74,42 @@ Admissions:
   `type: 'attach'` skips admission entirely: attaching to an existing job starts
   no new work, consistently with `attachOnly` background restore.
 - Background dispatch reserves its validated cwd through CLI completion and
-  roster reconciliation. Restore reserves the main-owned saved working-set
-  `projectPath` through classification, respawn and descriptor discovery;
-  `attachOnly` is exempt. Parsed job state has no cwd field, so it is not used
-  as a guessed identity; deletion's inventory unions saved working-set
-identities with active tabs instead (see project-delete.md).
-- Agents-view `bg-agent-verb` respawn reserves the matching saved background
-  entry's `projectPath` through the respawn acknowledgement and releases in
-  `finally`. Saved entries match by `attachJobId`, or by restore's job lookup for
-  legacy entries. Jobs outside the saved working set have no saved project key;
-  this slice does not infer one from parsed job state. Stop/delete verbs and
-  check-only preview do not launch work and retain their existing behavior.
+  roster reconciliation.
+- Background restore (`restoreBackgroundJob`) reserves the main-owned saved
+  working-set `projectPath` after the conversation check and retire decision,
+  through respawn and descriptor discovery; `attachOnly` is exempt. Restore uses
+  no cwd from parsed job state: only the saved `projectPath` is the identity.
+  Deletion's inventory unions saved working-set identities with active tabs
+  instead (see project-delete.md).
+- Agents-view `bg-agent-verb` respawn reserves every known project identity of
+  the job through the respawn acknowledgement and releases in `finally`: the
+  matching saved entry's `projectPath` (matched by `attachJobId`, or by restore's
+  job lookup for legacy entries), the cwd from the job's state file
+  (`bgAgents.jobCwd`) and from its roster entry, and the worktree-resolved root
+  of each cwd (`resolveWorktreePath`), admitted atomically with `tryAdmitAll`.
+  With no known project it refuses ("the project of this background session is
+  unknown — not respawned") instead of respawning unreserved. A held project
+  returns `{ ok: false, error: PROJECT_OPERATION_ERROR }`. Stop/delete verbs do
+  not launch work and retain their existing behavior.
 - Remote launch reserves alias plus validated launch cwd through SSH launch,
   attachment and the IPC's registration callback. The shared launch service
   awaits that callback before releasing, so an operation awaiting `ready` sees
   the registered attach PTY rather than an unobserved remote launch.
 
-After #1054, versioned trigger open/new and closed-session resume use the same
+Versioned trigger open/new and closed-session resume (#1054) use the same
 `open-terminal` admission for project membership and resolved spawn cwd. The
-per-session `acquireOpen` lock precedes permit consumption and target validation;
-the project reservation follows target resolution, immediately before its inner
-`try`, and spans asynchronous spawn preparation through PTY registration. Its
-inner `finally` releases admission before the outer `finally` releases the open
-lock. A held project returns `ok:false` with `PROJECT_OPERATION_ERROR` as both
-error and trigger reason. The renderer removes failed placeholders without
-writing the working set, replies with a null generation, and the broker retires
-the consumed permit. The action publishes `outcome: 'refused'`, preserving
-`created:false`/`resumed:false`, and refunds a new-session rate reservation.
-No session or name is saved. A later renderer interruption still follows the
-broker's conservative uncertainty rules. Existing-session trigger reattachment
-and legacy command/chain/key delivery start no process and bypass admission;
-stop remains unimplemented. The trigger token bucket is a separate rate limit.
+per-session `acquireOpen` lock precedes permit consumption and target validation.
+The project reservation follows target resolution and is released by the inner
+`finally` before the outer `finally` releases the open lock. A held project
+returns `ok:false` with `PROJECT_OPERATION_ERROR` as both error and trigger
+reason; the action publishes `outcome: 'refused'` with `created:false` /
+`resumed:false`, saves no session or name, and refunds a new-session rate
+reservation. The renderer removes failed placeholders without writing the
+working set, replies with a null generation, and the broker retires the consumed
+permit. A later renderer interruption still follows the broker's conservative
+uncertainty rules. Existing-session trigger reattachment and legacy
+command/chain/key delivery start no process and bypass admission; stop remains
+unimplemented. The trigger token bucket is a separate rate limit.
 
 Refusals preserve each launch surface's existing result shape. No process is
 stopped here. This lock is in-process and ephemeral; external CLIs, other app
@@ -111,5 +117,6 @@ instances, remote filesystem aliases and filesystem changes remain outside it.
 
 Tests load the real module, schedule/background/remote services, or the actual
 `open-terminal` IPC slice with a filename and real module-relative require.
-`test/project-operation-gate.test.js` covers hold/drain/release and identity;
-the launch suites exercise their public refusal and asynchronous boundaries.
+`test/project-operation-gate.test.js` covers hold/drain/release and identity,
+`test/trigger-project-operation-gate.test.js` the trigger refusal path; the
+other launch suites exercise their public refusal and asynchronous boundaries.
