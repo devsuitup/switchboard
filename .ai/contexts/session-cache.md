@@ -1330,746 +1330,302 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
 
 ## Remote hosts — launching a session (issues #218, #222)
 
-The host row in global Settings offers **New session…** independently of indexed projects (#1109). It re-reads saved settings and requires the current alias to be saved and enabled, then opens `showRemoteLaunchDialog` with an empty project path. The button stays disabled while that read is pending, and repeated clicks cannot open additional dialogs; host toggles preserve that pending lock. Its title follows label and alias edits. This reuses the project launch flow without a synthetic project or new IPC. The main-side launch tier remains authoritative; no confirmed tmux means a refusal in the terminal. An absent transcript directory fails the mirror without changing its files or manifest; the probe after this non-transport error can still confirm tmux and notify the renderer of the newly available tier. Local SDK-only projects remain suppressed; the remote empty-folder pass keeps their launch header without exposing hidden sessions.
+Launch a new Claude session on a declared SSH host and attach to its created pane.
 
-`remote-launch.js` builds the one ssh command and orchestrates launch then attach; the renderer side is `showRemoteLaunchDialog` (dialogs.js) and `launchRemoteSession` (app.js), the IPC is `remote-launch-session`.
+- Settings New session… (#1109) re-reads saved global settings, requires the current alias saved and enabled, and opens
+  `showRemoteLaunchDialog` with an empty project path independently of indexed projects; it reuses project launch
+  without another IPC.
+- The Settings button locks during the read, suppresses concurrent clicks, retains that lock through host toggles and
+  updates its title on alias/label edits.
+- `remote-launch-session` connects `showRemoteLaunchDialog` → `launchRemoteSession` → `remote-launch.js` launch/attach.
+  Main enforces the launch tier; absent confirmed tmux capability produces a terminal refusal.
+- Missing transcript directories fail inventory without replacing mirror files/manifest; a subsequent
+  non-transport-error probe can confirm tmux and notify the renderer.
+- Local SDK-only project headers stay suppressed; remote empty-folder headers retain launch without exposing hidden
+  sessions.
+- Custom arguments (#1202) come only from global Settings, never `project:<cwd>` or forwarded local custom options. The
+  validated `claude --session-id <uuid> [flags]` stays space-joined without per-token quotes; nonempty custom text is
+  appended as typed for the POSIX shell, inside whole-command SSH/tmux quoting.
+- `buildLaunchCommand` wraps `sh -c` (a fish or csh login shell would never parse the script) with `shellSingleQuote`: check directory, tmux and claude, mapping
+  `NO_DIR_EXIT_CODE` (9), `NO_TMUX_EXIT_CODE` (10), `NO_CLAUDE_EXIT_CODE` (11); launch uses `DEFAULT_LAUNCH_TIMEOUT_MS`
+  (20000).
+- Validate before quoting: `CWD_RE` requires absolute ASCII letters/digits/space and `. _ + @ : , = / -`, no `..`
+  segment, at most `MAX_CWD_BYTES` (4096); `UUID_RE` checks the id and `PERMISSION_MODES` allowlists modes.
+  `tmuxSessionName` derives `switchboard-<uuid8>`. Quotes, $, backticks, backslash, newline and leading - are excluded.
+- The renderer checks cwd syntax/length and offers permission choices; `crypto.randomUUID` supplies the id.
+  `handleLaunchRequest` and the launch adapter validate cwd, UUID and permission flags independently.
+- `tmux new-session -d -P -F` uses `LIST_FORMAT` (`#{session_name}:#{window_id}.#{pane_id} #{pane_pid}`), `-s
+  switchboard-<uuid8>` and `-c "$cwd"`. Its `{ pid, tmux, sessionId, cwd }` goes straight to
+  `remoteAttachAdapter.attach`; the local UUID passed as `--session-id` also keys the pending row. Successful
+  registration fires `refreshHostNow` without waiting for a descriptor. Attach uses the socket discovery and pid-reuse
+  guards below.
+- Stop of this pane-shaped target uses `buildStopCommand` → `kill-pane`, never `kill-session`; tmux may end the session
+  when its last pane closes.
+- Attach failure after launch leaves the remote tmux session running and names its target in the error; a later
+  successful refresh can expose its descriptor. An immediately exiting CLI can close the pane before attach succeeds.
+- External compatibility assumption (unverified): the host supports tmux `new-session -P -F` and keeps Claude alive long
+  enough to attach. Fake-runner and stubbed-shell tests do not establish real-host or older-tmux compatibility.
 
-Custom arguments (#1202) come only from global Settings, never from a local
-`project:<cwd>` override or forwarded local custom options. The validated base
-`claude --session-id <uuid> [flags]` keeps its original space-joined form (no
-per-token quotes); only nonempty custom text adds a space and the text as typed
-for the remote POSIX shell. The existing SSH/tmux quoting wraps the whole command.
-
-- **The command is `sh -c '<script>'`** (`shellSingleQuote`, as `remote-send.js`), so a fish or csh login shell never parses it. The script checks `[ -d "$cwd" ]`, `command -v tmux`, `command -v claude` with exit codes 9, 10, 11 (each mapped to its own message), then `exec tmux new-session -d -P -F '#{session_name}:#{window_id}.#{pane_id} #{pane_pid}' -s switchboard-<uuid8> -c "$cwd" 'claude --session-id <uuid> [flags]'`. The exact string is pinned in `test/remote-launch.test.js`.
-- **Validation, not escaping, is the guard.** The cwd must match `CWD_RE` (absolute; letters, digits, space, `. _ + @ : , = / -`; no `..` segment; at most 4096 bytes). That set has no quote, `$`, backtick, backslash, newline or leading `-`, so the single-quoting is a second layer, not the only one. The uuid is matched by regex, the tmux name derives from it, the permission mode is checked against an allow-list. The same checks run in the renderer (UX), in `handleLaunchRequest` and in the adapter.
-- **Why attach straight to the created pane.** `-P -F` prints the pane's `session:@window.%pane` and `pane_pid`. `handleLaunchRequest` hands `{ pid, tmux, sessionId, cwd }` to the existing `remoteAttachAdapter.attach`, which discovers the socket from `/proc/<pid>/environ` and runs the same pid-reuse guard (the pane's command line contains `claude`). No wait for the descriptor to show up in the next refresh; `refreshHostNow` is fired afterwards so the row's real descriptor replaces the pending one.
-- **The id is generated locally** (`crypto.randomUUID` in the renderer, validated again in main) and passed as `--session-id`, so the pending sidebar row and the later descriptor share one id.
-- **Stop is unchanged.** The pane target we created has a pane component, so `buildStopCommand` emits `kill-pane` (pinned for this exact target shape in `remote-launch.test.js`); never `kill-session`. Killing the only pane of the only window ends the tmux session as a side effect of tmux itself.
-- **A failed attach after a successful launch** leaves the tmux session running on the host; the error names it, and it appears in the sidebar at the next refresh.
-- Not verified here: a real host (the tests use a fake runner, plus a real `sh` with stubbed `tmux`/`claude`), tmux older than the `-P -F` form, and a `claude` that exits at once (the pane then closes and attach fails with the probe error).
+Tests: `test/remote-launch.test.js` pins command text, validation, pane-only Stop and launch/attach failures with a fake
+  runner and real sh plus stubbed tmux/claude; `test/dom-remote-launch.test.js` checks path choices, permission options,
+  pending rows, IPC and terminal errors. `test/dom-settings-nav.test.js` checks saved/enabled gating, duplicate clicks,
+  toggle locking and label/alias titles; `test/remote-sdk-header-1109.test.js` checks remote launch headers.
 
 ## Remote hosts — enrolment (issue #222)
 
-`remote-enrol.js` builds the checklist and guards the request; the command and its parser are in `remote-transport.js` (`ENROL_COMMAND`, `parseEnrol`, `checkHost`); the IPC is `remote-host-enrol-check`, the UI is `public/remote-enrol-panel.js` driven from the host rows of `settings-panel.js`.
+Report host prerequisites without acquiring credentials or running the suggested setup commands.
 
-- **It reports state, it acquires nothing.** The sensitive-path denylist refuses `.claude/.credentials.json` on purpose (#208), so no check opens, copies, hashes or tests that file, and none reads `ANTHROPIC_*`, a keychain or a token. Pinned by a negative match on `ENROL_COMMAND` in `test/remote-transport-enrol.test.js`.
-- **The logged-in signal is the CLI's own exit status.** `claude auth status` (verified locally, CLI 2.1.288, read-only) exits 0 when logged in and 1 when not, and prints JSON or text that includes the email and organisation. The command runs it with stdout and stderr thrown away (`>/dev/null 2>&1 </dev/null`), so the account details never cross ssh; only `auth=1|0|unknown` comes back. Any other exit status, a host whose `claude auth --help` has no `status` line (an older CLI, where `auth` would be read as a prompt), a missing `claude` or a missing `~/.claude` give `auth=unknown`, never "logged out". With no `~/.claude` the command is not run at all, because on a fresh account the CLI creates its config files on first use and the check must not change the host.
-- **`ENROL_COMMAND` extends `PROBE_COMMAND` by concatenation**; the probe's own string and parser stay pinned and unchanged, as does `LIST_COMMAND`. Fixed string, no interpolation: the alias is the ssh operand, validated by `isValidAlias` and required to be in the saved `remoteHosts` before any ssh runs.
-- **Strict parse.** `parseEnrol` takes the lines `tmux`, `inotifywait`, `claude`, `claude_version` (only when `claude=1`), `claude_dir`, `auth` in that order and nothing else, or returns null. The version is the one free-text field: it is kept only when it matches `CLAUDE_VERSION_RE`, else shown as unreadable. Output cap 2 KiB, timeout 30 s (`enrolTimeoutMs`), the same `run()` and ssh options.
-- **Outcomes of `checkHost`**: ssh exit 255, a spawn failure or a timeout is `reachable: false`; any other failure is `reachable: true` with no facts (a Windows host lands here), and every other item is then `unknown`, not `missing`. Detail text from stderr is one line, control characters stripped, 200 characters.
-- **The hand-off commands** are constants in `remote-enrol.js`: the install one-liner and `sudo apt install tmux` are assumptions about the host, offered as text to copy and never run by Switchboard. Each carries `where` (`host` or `workstation`) so the UI says where to run it. tmux is `optional`: its absence is observe-only, not an error.
-- **The UI builds its DOM with `textContent` only**; the copy button goes through `window.api.writeClipboard` (main process, as the Wayland fix). The check applies to hosts in the saved settings; an unsaved row answers "save the settings first". One check per alias at a time (`running` set in `remote-enrol.js`).
-- **A non-POSIX login shell** (fish, csh) fails the command like a Windows host does, so the "no facts" detail names both causes. The command is not wrapped in `sh -c`: the `PROBE_COMMAND` prefix pin must hold.
-- Not verified: whether `claude auth status` refreshes or rewrites an expired token, or makes network calls, on the host (Switchboard only sees the exit status, but the command is not known to be free of side effects on the host); a real host (tests use a fake spawn and a real `sh` with a stubbed `claude`), `claude auth login` on a machine with no browser, and whether `claude auth status` in a non-interactive ssh sees a login provided only by an environment variable set in an interactive profile (it would read "not logged in").
+- `remote-host-enrol-check` uses `remote-enrol.js` for request guards/checklist, `remote-transport.js` for
+  `ENROL_COMMAND`/`parseEnrol`/`checkHost`, and `public/remote-enrol-panel.js` from Settings host rows.
+- The check never opens, copies, hashes or tests `.claude/.credentials.json` (#208), reads `ANTHROPIC_*`, a keychain or
+  a token; the sensitive-path denylist and negative `ENROL_COMMAND` test protect that boundary.
+- `claude auth status` discards stdout/stderr and closes stdin (`>/dev/null 2>&1 </dev/null`); only `auth=1|0|unknown`
+  crosses SSH. Exit 0 maps to logged in, 1 to logged out, others to unknown; missing CLI/directory or no status line in
+  `claude auth --help` leaves unknown.
+- Without `~/.claude`, auth help/status are skipped; `claude --version` still runs when the binary exists. Do not equate
+  this guard with never invoking the CLI or proving it side-effect-free.
+- `ENROL_COMMAND` concatenates the verbatim `PROBE_COMMAND`; preserve probe/parser and `LIST_COMMAND` pins. It is fixed
+  text, with the validated `isValidAlias` alias as an SSH operand, admitted only from saved `remoteHosts`.
+- `parseEnrol` accepts nonempty lines in order: tmux, inotifywait, claude, claude_version only if claude=1, claude_dir,
+  auth; extra/wrong fields return null. `CLAUDE_VERSION_RE` alone admits version text; otherwise version is unreadable.
+- Enrolment uses the shared SSH runner/options, `MAX_ENROL_BYTES` (2048) and `enrolTimeoutMs` defaulting to
+  `DEFAULT_ENROL_TIMEOUT_MS` (30000). `oneLine` strips controls and caps stderr detail at `MAX_ENROL_DETAIL` (200).
+- Timeout, SSH exit 255 or spawn failure means unreachable; other failures/invalid or capped output mean reachable with
+  no facts. Unknown checklist items must not become missing.
+- `INSTALL_CLAUDE_COMMAND`, `INSTALL_TMUX_COMMAND` (`sudo apt install tmux`) and login commands are copy-only text,
+  never executed by Switchboard; `where` says host/workstation. tmux is optional: absence permits observation.
+- Checklist content uses `textContent`, never host markup; Copy uses main-process `window.api.writeClipboard`. Unsaved
+  aliases say save first; `running` admits one check per alias and clears on settlement.
+- Enrolment is not wrapped in `sh -c`, preserving the probe prefix pin; no-facts detail names non-POSIX login shells
+  (fish/csh) and non-Linux hosts.
+- Measured locally on CLI 2.1.288 (read-only): `claude auth status` exits 0/1. External assumptions (unverified): CLI auth exit semantics beyond that, token refresh/writes/network effects, browserless login
+  and visibility of interactive-profile credentials over non-interactive SSH. Copyable installer/apt commands assume a
+  compatible host; fake spawn/stubbed CLI tests do not establish these properties.
+
+Tests: `test/remote-enrol.test.js`, `test/remote-transport-enrol.test.js`, `test/dom-remote-enrol-panel.test.js`,
+  `test/main-remote-enrol-wiring.test.js`: exact command/prefix and credential exclusion, shell stubs, outcomes,
+  text-only rendering, clipboard and pending-check lock.
 
 ## Remote hosts — sending a prompt (issue #219)
 
-The trigger entry point also uses the one `remoteSendAdapter` instance when
-`remoteTriggers` is enabled. Its global default is in `SETTING_DEFAULTS`; the
-context getter checks it without requiring a restart. Send and triggers share
-the 30-second dedupe and a bucket per alias/session id: 30 tokens, refill 0.5/s,
-reserved before running the command, refunded on definite failures, retained
-on ambiguous writes. Failure codes distinguish pre-write refusals from
-`timeout`/`exit` with `maybeWritten: true`; success remains exactly `{ ok: true }`.
-`findSessionAliases(id, isEnabled)` returns all enabled matching hosts without
-changing the older singular lookup. See `trigger-watcher.md`, "Remote socket
-targets", for trigger guards and the two-pull rule.
+Write a prompt to the CLI messaging socket; successful transport does not confirm CLI processing.
 
-`remote-send.js` writes one prompt to a live, unattached remote session through
-the CLI's own messaging socket. Send only: nothing is read back, the state comes
-from the descriptor the refresh cycle already pulls.
+- `remote-send.js` sends one prompt to a live unattached session; it reads no reply and obtains state from refreshed
+  descriptors. Send and enabled `remoteTriggers` share one `remoteSendAdapter`; `SETTING_DEFAULTS.remoteTriggers` and
+  the context getter apply changes without restart.
+- `findSessionAliases(id, isEnabled)` returns all enabled matching hosts, preserving the singular lookup. Trigger guards
+  and the two-pull rule are in `trigger-watcher.md`, "Remote socket targets".
+- `buildPromptLine` emits one NDJSON line
+  `{"type":"user","message":{"role":"user","content":...},"msgV":1,"session_id":...}` plus `\n`; UTF-8 bytes of the
+  entire line are bounded by `MAX_LINE_BYTES` (1 MiB). Windows named pipes are refused because Switchboard does not read
+  their `.key`. Descriptor fetching and the denylist exclude `.key` files.
+- Protocol measured in the issue on CLI 2.1.263; still unverified: first line within 30 s, no replies on the connection, POSIX
+  `SO_PEERCRED` rather than an auth line, Windows `.key` authentication, session-id rejection of a reused pid, and a
+  server bucket of 30 tokens refilling at 0.5/s. Local construction/tests do not prove server acceptance or delivery.
+- `defaultRunRemoteCommand` carries prompt text only on stdin: `input` selects a pipe, drops SSH `-n`, writes the line
+  then closes stdin. The command contains fixed text, validated integer pid and single-quoted socket; `sh -c` plus
+  `shellSingleQuote` isolates POSIX control flow from the login shell. Preserve the shared spawn site
+  (`test/remote-ssh-spawn-sites.test.js`).
+- The tmux discovery probe also uses quoted `sh -c`; the ordinary `remote-stop.js` command remains raw POSIX shell text
+  and can fail under fish/csh.
+- `messagingSocketPath` stays main-side in the descriptor; `handleSendRequest` resolves renderer IPC carrying only
+  `{alias, sessionId, text}`. `validateSocketPath` uses `SOCKET_PATH_RE` (`^/[A-Za-z0-9._/-]+\.sock$`), forbids `..` and
+  caps `MAX_SOCKET_PATH_BYTES` (107), stricter than tmux `isSafeSocketPath`; `buildSendCommand` throws on invalid input.
+- `buildDeliverSegment` probes `ncat --help` for `--send-only`, else `nc -h` for OpenBSD N/U usage; never run
+  unsupported BusyBox/traditional flags. Exit 7 means not-Claude, 8 missing socket, 127 no compatible nc/ncat; other
+  exits carry stderr. `DEFAULT_SEND_TIMEOUT_MS` (15000) timeout is unconfirmed failure, never success.
+- Reserve dedupe (`DEDUPE_WINDOW_MS`, 30000; alias/session/text, injectable clock) and a per-alias/session token
+  (`RATE_CAPACITY`, 30; `RATE_REFILL_PER_MS`, 0.5/1000) before SSH. Runner/no-answer and exits 7/8/127 refund tokens;
+  timeout retains dedupe and token; other nonzero exits clear dedupe but retain the token and return `maybeWritten:
+  true`. No automatic retry; success is exactly `{ ok: true }`.
+- `session-send-btn` is CSS-visible on `.is-alive:not(.has-running-pty)` remote rows and opens `showSendPromptDialog`;
+  main also refuses an attached session.
+- Remote trigger-file targets are supported when `remoteTriggers` is enabled. This send channel supplies no replies,
+  idle notification or attention state and does not support Windows hosts.
 
-- **Protocol** (measured in the issue, CLI 2.1.263): NDJSON over a unix socket,
-  one line `{"type":"user","message":{"role":"user","content":...},"msgV":1,"session_id":...}`
-  terminated by `
-`, capped at 1 MiB, first line within 30 s. The connection is
-  one-way; the server never answers on it. No auth line on POSIX (the peer is
-  identified by `SO_PEERCRED`); on Windows the token lives in a `.key` file that
-  the descriptor fetch and the denylist exclude on purpose, so a `\.\pipe\`
-  path is refused, not worked around.
-- **`session_id` is in the line** so a descriptor that outlived its process, whose
-  pid was reused, never has its prompt accepted by another session.
-- **The text is stdin only.** `defaultRunRemoteCommand` takes an `input` option:
-  stdin becomes a pipe, `-n` (which points ssh's stdin at the null device) is
-  dropped, the line is written and stdin closed. Same spawn site as every other
-  remote ssh, so `remote-ssh-spawn-sites.test.js` is unchanged. The remote
-  command holds fixed text, the integer pid and the single-quoted path.
-  The script is passed as `sh -c '<script>'` (one single-quoted word), so the
-  login shell of the host never parses it; `$(...)` and `if ...; then` fail under
-  fish. The tmux probe and stop commands in `remote-attach.js` / `remote-stop.js`
-  are still raw strings and share that problem; not changed here.
-- **The path is main-side only.** `messagingSocketPath` stays in the descriptor
-  `parseSessions` keeps; the renderer sends `{alias, sessionId, text}` and
-  `handleSendRequest` looks the descriptor up. `validateSocketPath` is stricter
-  than `isSafeSocketPath` (which also guards tmux sockets): `^/[A-Za-z0-9._/-]+\.sock$`,
-  no `..`, at most 107 bytes (`sockaddr_un`). `buildSendCommand` throws on a path
-  it would refuse.
-- **nc variants**: the command probes `ncat --help` for `--send-only` and
-  `nc -h` for an OpenBSD usage line carrying `N` and `U`; a BusyBox or
-  netcat-traditional `nc` is never run with flags it would reject, the command
-  exits 127 instead. **Exit codes** of the remote command: 7 the pid is no longer a `claude`
-  process, 8 the socket is gone, 127 no `ncat`/`nc`. Anything else is a failure
-  carrying ssh's stderr. A timeout (nc did not exit after the line was written)
-  is a failure saying nothing confirms the write, never a success.
-- **30 s dedupe** is client-side and per host, session and text, on an injectable
-  clock. The key is reserved before the ssh spawns, so two concurrent sends of the
-  same text go once; a definite failure releases it, a timeout keeps it (the line
-  may already be on the socket). The server also has a
-  30-token bucket refilling at 0.5/s; nothing here retries.
-- **Entry point**: the `session-send-btn` on remote rows (CSS-gated like Stop:
-  shown for `.is-alive` and not `.has-running-pty`), and `showSendPromptDialog`
-  in `public/dialogs.js`. An attached session is refused main-side as well.
-- Not done, on purpose: replies and idle notification (they need an inbox of our
-  own and a published key), Windows hosts, trigger files targeting remote ids,
-  and the attention state.
-- Tests: `remote-send.test.js` (the line, the path, the command run through a real
-  `sh` with a fake `nc`, exit codes, byte cap, dedupe, IPC contract),
-  `remote-run-input.test.js`, `dom-sidebar-remote-send.test.js`,
-  `dom-send-prompt-dialog.test.js`.
+Tests: `test/remote-send.test.js` covers NDJSON/path/byte cap, real sh with fake nc, exit codes, dedupe/rate and IPC;
+  `test/remote-run-input.test.js`, `test/dom-sidebar-remote-send.test.js`, `test/dom-send-prompt-dialog.test.js` cover
+  stdin and rendered controls.
 
 ## Remote hosts — tmux attach (issue #221)
 
-Screen refresh (#446) uses a fitted-size nudge only for solo attachments.
-Shared attachments skip automatic return refresh and explicitly repaint the
-local buffer without resizing their ssh PTY. All geometry resizes retain
-the solo-client rule below; see
-[terminal-refresh](terminal-refresh.md) for restoration and measurement limits.
+Attach a local terminal to an existing remote CLI while preserving other clients’ screen geometry.
 
-`open-terminal` no longer refuses every remote session outright. When
-`isRemoteFolder(cachedFolder)` is true, it now looks up that session's own
-descriptor via `remoteIndexer.getRemoteSessions(alias)` and asks
-`remote-attach.js`'s adapter whether it can attach. Only if the descriptor
-carries no usable multiplexer field does it still return `REMOTE_READ_ONLY`.
-Launching a new remote session (#222) and injection over the messaging socket
-(#219) are untouched — this is attach-to-an-already-running-CLI only.
+- Screen refresh (#446) nudges fitted size only for solo attaches. Shared attaches skip automatic return refresh and
+  explicitly repaint only the local buffer, without SSH PTY resize; geometry resizes retain the solo rule. See
+  [terminal-refresh](terminal-refresh.md).
+- `annotateRemoteAttachable` combines host gates with descriptor support; sidebar clicks use `remoteAttachSessionId` or
+  the viewer. `open-terminal` resolves the cached remote alias (descriptor-only fallback when uncached), then reads
+  `remoteIndexer.getRemoteSessions(alias)` and attaches the exact descriptor. Missing descriptor returns
+  `REMOTE_READ_ONLY`; unsupported descriptors and failed probes return adapter errors.
+- `createTmuxAttachAdapter().supports()` and `.attach()` require `parseTmuxField(descriptor.tmux)` and `isValidPid`;
+  missing/invalid evidence refuses before SSH, independently of host detection. Main delegates these descriptor checks
+  to the adapter; launch (#222) and socket injection (#219) remain separate flows.
+- tmux descriptor parsing belongs to `remote-attach.js`, reused by launch, stop and host profiling; main routes through
+  adapter methods rather than inspecting `descriptor.tmux` itself.
+- Sizing rule: `cols = window_width`, `rows = window_height + statusLines`. `parseProbeOutput` maps status
+  on/off/numeric to 1/0/n, falling back to `DEFAULT_STATUS_LINES` (1); inherited starred status affects size exactly
+  like an override.
+- Measured on tmux 3.6 (window-size latest, window never pinned): a client sized to the true height (200x51 on a 200x50
+  usable pane) leaves 200x50 after detach; the bare 200x50 client leaves 200x49.
+- External tmux pitfalls (unverified across versions): bare window height can leave the window a row short after detach;
+  `attach -f ignore-size` does not reliably prevent resize; `resize-window` can pin another owner’s window to manual
+  sizing. Never substitute either for the status-line/solo rules.
+- Discovery and interactive attach are separate SSH calls, neither folded into mirror inventory. `buildProbeCommand`
+  returns socket, window size, five `show-options -A` values, client count and cmdline evidence separated by
+  `PROBE_SEP`; `parseDiscoveryProbeOutput` resolves size before `buildAttachCommand` spawns interactive `ssh -tt`.
+- `descriptor.tmux` is a `session:window.pane` target, never a socket name; never derive `-L` from it. `TMUX_FIELD_RE`
+  (`^([A-Za-z0-9._-]{1,64}):(@?\d{1,10}(?:\.%?\d{1,10})?)$`) rejects shell metacharacters before command construction;
+  descriptor fields beyond pid/sessionId are otherwise untyped.
+- Detach (#236) stops polling and kills the local SSH client, never sends `Ctrl-B d`/`DETACH_KEYS` or assumes a tmux
+  prefix; the remote session remains running. `stop-session` → `killPty` → `session.pty.kill()` reaches this wrapper;
+  restoration follows the kill, subject to #290.
+- Local spawn and remote attach share `wireSessionPty` (OSC, busy, buffering, exit cleanup) and
+  `src/main/terminals/pty-ops.js` helpers `writePty`/`resizePty`/`killPty`, including `terminal-resize` IPC. The #220
+  handle sets `host: alias`, `kind: 'remote-attach'`, `handle === session.pty === attachResult.ptyProcess`; it exposes
+  write/resize/kill/onData/onExit/pid/isAlive, consumed unchanged by `getPtyForSession` (see `trigger-watcher.md`, "Session handle").
+- Solo vs shared (issue #221 follow-up): `normalizePtySize(initialSize)` supplies local size. Solo requires zero real
+  clients after classification and positive-integer local cols/rows; it opens at local size and forwards resize.
+  Shared/unknown-count/no-local-size opens at remote corrected size and suppresses resize while shared, logging the
+  reason.
+- Mode re-evaluation, issue #452: `loadAttachProfileId` persists `PROFILE_ID_BYTES` (24) random base64url bytes in
+  userData/remote-attach-profile-id (`<SWITCHBOARD_DATA_DIR>/electron` when set, installed-app userData otherwise).
+  Exclusive `wx` creation reuses a valid race winner; corrupt/unreadable/uncreatable files log and use run-only identity
+  without overwriting the file. Why: a cut connection stays listed ~3 min (host sshd `ClientAliveInterval 60` x
+  `ClientAliveCountMax 3`), so an attach-time shared decision alone would disable resize for the whole attach.
+- Every attach uses `exec env SWITCHBOARD_ATTACH=<profile>:<instance>:<attach> tmux -S …`: instance identity is
+  module-lifetime, attach id per attach. `IDENTITY_COMPONENT_RE` permits `[A-Za-z0-9_-]` of length 1–128; persisted
+  `PROFILE_ID_RE` requires 22–128. Invalid identity returns `ok: false` before remote commands; use `env`, not
+  shell-specific assignments or shell-pid assumptions.
+- Nonzero/unknown discovery count triggers bounded client_pid/client_tty and `/proc/<client_pid>/environ` tag discovery
+  in quoted `sh -c`. Bounds: `MAX_CLIENTS + 1` records (201), `MAX_CLIENT_ENV_BYTES + 1` bytes per environment (64 KiB +
+  overflow byte), `SHARED_MODE_PROBE_TIMEOUT_MS` (5000), `MAX_CLIENT_LIST_BYTES` (128 KiB).
+- More than `MAX_CLIENTS` (200), incomplete records, invalid pids or failed commands cannot establish solitude.
+  Unreadable/oversized environments supply no trusted tag; failed `list-clients` exits before producing a usable empty
+  list.
+- Classification detaches only this profile’s other instance, by validated `CLIENT_TTY_RE` (`/dev/pts/N`), with valid
+  local size. Untagged/malformed/unreadable tags, other profiles and same-instance other attaches are real clients and
+  never detached; invalid tty or unsuccessful detach keeps shared mode. No idle/client_activity threshold or
+  session-option marker authorizes ownership.
+- Ownership assumption (external, unverified): the userData-keyed single-instance lock makes another instance of this
+  profile obsolete. Different installed/dev/test-pr data directories may coexist; hostname or inactivity never proves
+  ownership.
+- Shared mode polls after each completed evaluation at `SHARED_MODE_POLL_INTERVAL_MS` (3000), only once valid local size
+  is known. Recursive unref’d timeouts prevent overlap; detach/exit cancel them. Exposed `ptyProcess.reevaluateMode()`
+  shares the in-flight request; polls never detach clients. This exposes no new UI control.
+- Promotion requires exactly one listed client with this exact profile/instance/attach id. Apply session-scoped status
+  off, mouse on, window-size latest; enroll base restoration before application, send latest valid local size once after
+  success, then forward resizes. Solo never silently downgrades; failed polls/options retry conservatively and
+  potentially partial application remains owed restoration.
+- Mode re-evaluation uses polling, never session-wide hooks that could conflict with host hooks or survive a lost
+  connection. Tests use production adapter with fake SSH/PTY ports and injected clocks.
+- Promotion sizing notification, issue #452 after #453: `onResizeAllowed` fires once on live promotion.
+  `registerRemoteAttachSession` updates current live `remoteResizeAllowed` and emits `remote-resize-allowed`;
+  preload/app call `allowRemoteResize`, scheduling one current fitted size even unchanged.
+  Unknown/closed/exited/replaced entries ignore it; no promotion emits no event. Later resize/return refresh/nudge
+  become available (coalescing and hidden entries: `terminal-refresh.md`).
+- solo attach parity, issue #253: only solo applies session-scoped `status off`, `mouse on`, `window-size latest`, never
+  `-g`/`-w`. Probe records `pre.status`, `pre.mouse`, `pre.windowSize`; missing/inherited starred options are null and
+  restore via `set -u`, actual overrides via `set -t`. Shared mode leaves these three untouched unless promoted.
+- Base restoration uses `restoreBase`, set for initial solo or before an attempted promotion, even one that fails
+  partway. Detach awaits a pending option application before its count probe/kill/restore; failures only log and never
+  throw from `kill()`.
+- Title forwarding, issue #290 (attached activity since #273): both solo and shared set session-wide `set-titles on` and
+  `set-titles-string '#T'`. This changes other attached clients’ outer terminal titles; it is not a shared-mode no-op.
+  Forwarded in shared mode on purpose: an attached row with no forwarded title is permanently mute (no busy signal);
+  the title change is restored on detach when no other client remains (below).
+  Unwrapped pane title preserves the first code point used by `classifyTitleActivity`.
+- Always shell-quote `'#T'`: SSH passes its command to the remote login shell, where an unquoted leading # comments out
+  the remaining attach command.
+- Title probe fields use the same inherited-is-null rule: `pre.setTitles`/`pre.setTitlesString`; discovery passes
+  `parts.slice(1, 7)`, client count at `parts[7]`, cmdline at `parts[8]`. This probe format is produced/consumed within
+  one call, never persisted CLI data.
+- `parseTitleStringToken` reads the whole option segment and unescapes tmux’s printed representation: strip one matching
+  outer quote pair (length ≥2), then `\n`→LF, `\t`→TAB, `\<other>`→that character. Restore the real string with
+  `shellSingleQuote`, escaping embedded single quotes, never the printed token.
+- External tmux assumption (unverified across versions): command-line option argv is stored literally, not reparsed like
+  config/prompt syntax. `SET_TITLES_STRING_CASES` retains 23 printed/input pairs, including empty and already-quoted
+  values; test parser round-trip and exact restoration plus independent shell-quote structure, not only the production
+  encoder.
+- `buildRestoreCommand(socket, target, pre, { includeBase, includeTitles })` has independent flags defaulting true:
+  full, titles-only, base-only, or both false → null, never an empty tmux command. Every live detach considers
+  restoration; shared normally restores only titles.
+- Before `raw.kill()`, `restoreOnDetach` runs `buildClientCountProbeCommand`/`parseClientCount` on the
+  already-discovered socket/target. Count ≤1 permits title restore; ≥2 skips titles and logs debug (info fallback).
+  Failure/unparseable count falls back to restoring titles. The probe-before-kill ordering includes our client while it
+  remains connected.
+- `kill()` starts asynchronous fire-and-forget detach: wait for any option application, count-probe, raw kill, then
+  restore. The count probe has `DETACH_CLIENT_COUNT_TIMEOUT_MS` (5000); pending promotion can additionally consume
+  `DEFAULT_PROBE_TIMEOUT_MS` (15000), and the post-kill restore uses that default too. These are command budgets, not a
+  five-second total-detach guarantee.
+- Title restoration has no cross-instance baseline ledger or lock: concurrent detaches can race and a later solo probe
+  can inherit leftover on/'#T' as its baseline. This residual concerns title options; base-option restoration retains
+  its separate eligibility rule. Keep count-0/1/2, probe-failure and pre-kill ordering tests (`killedCount()` 0 during
+  probe, 1 after settlement).
+- Socket discovery and the pane-pid guard (issues #221, #1111): discover on the host in the same size-probe SSH call,
+  return the socket as first `PROBE_SEP` field and reuse it, quoted, for later queries/attach/restore; never guess from
+  the target or re-derive it.
+- External OpenSSH assumption (unverified): Windows clients lack `ControlMaster`, so an extra SSH call can require a
+  full connection; preserve single-call socket/size discovery.
+- Process environment has priority: NUL-separated `/proc/<pid>/environ` yields `TMUX=<socket>,<server-pid>,<index>`,
+  taking the part before the first comma. Nonempty socket bypasses uid/pane fallback checks; query failure never retries
+  the default. `isSafeSocketPath` requires nonempty ≤4096 characters with no quotes, backslash or whitespace.
+- Missing/unreadable environ, no TMUX or empty socket tries exactly `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/default`; remote
+  `id -u` must succeed with nonempty digits. Keep a visible custom base and trailing slash; unset/empty means `/tmp`,
+  never `TMPDIR`. No second candidate/custom-to-/tmp fallback; a server-only base invisible to SSH is unreachable. Every
+  tmux query uses `-S`, not the SSH shell’s TMUX. Host /proc permissions (for example ptrace restrictions) may make
+  environ unreadable.
+- Before fallback tmux queries/stdout, reject `PROBE_SEP`, LF and every byte outside explicit ASCII letters/digits plus
+  `/._:@%+=,-`, in an `LC_ALL=C` subshell. Reject non-ASCII/invalid UTF-8; keep allowed punctuation literal. This
+  protects socket identity through per-chunk text decoding; the environ socket has no equivalent ASCII allowlist.
+- Fallback requires `[ -S ]`/`[ -O ]` socket, user-owned parent and no parent group/other write bits. `find <dir>/.
+  -prune` with `-perm -020`/`-perm -002` must succeed and print nothing; missing/failing find refuses. Prefix relative
+  dirs with `./` so leading - is not an option; do not rely on tmux -S to validate directory ownership or replace POSIX
+  find forms with `-maxdepth`/`-perm /022`.
+- Fallback pane query must succeed and its shell-captured `#{pane_pid}` equal the descriptor pid exactly. `-t
+  '=<session>:<rest>'` demands exact session match, preserving window/pane; empty, zero, padded, leading-zero, embedded
+  multiline, different pid or nonzero status refuses.
+- Pane pid is not a process-tree walk: a shell/wrapper parent, child or another pane is never accepted instead of the
+  descriptor pid. Verification is point-in-time, not process-start identity or atomic discovery/interactive attach.
+- Fallback refusal exits `NO_TMUX_ENV_EXIT_CODE` (3), emits no stdout and stderr `NO_TMUX_ENV <cause>`: uid, bytes,
+  owner or pane. `describeNoTmuxEnv` names unreadable uid, forbidden bytes, missing/not-owned socket or unverifiable
+  target/pid (also unknown/absent cause). No PTY or later command follows; parser still rejects socket paths over 4096
+  characters.
+- `parseSessions` requires a positive integer pid; adapter `isValidPid` additionally requires pid < 2 ** 31. Recheck at
+  command construction/routing: even a parser-accepted descriptor can fail adapter support; malformed/manual descriptors
+  must never reach shell commands.
+- Pid-reuse guard (F6, #255): failed refreshes retain descriptors without a backoff-window expiry. Main annotates host
+  blocking separately and sidebar may route to the viewer; an admitted attach still checks current process evidence.
+- `buildProcCmdlineCheck` reports 1 for case-insensitive claude in `/proc/<pid>/cmdline`, 0 for readable non-Claude,
+  empty for unreadable/grep error. `cmdlineHasClaude` accepts only 1/0 with one optional LF, else null; only false
+  refuses attach before spawn, naming the reused pid. No `descriptor.procStart` gate; renamed binaries without claude
+  are refused.
+- Send and ordinary stop reuse the cmdline helper inside `alive=$(…)` and require 1. Keep parenthesized `(0)`/`(1)` case
+  patterns for bash 3.2 command-substitution syntax.
+- Attach compares no start time (strict Stop does: `session-state.md`, "Strict remote Stop"). Whether the remote CLI's
+  `procStart` uses `/proc/<pid>/stat` field 22 units, rather than the Windows FILETIME scale in `cli-session-state.md`,
+  is unverified. A Claude process reusing both pid and target is not detected by attach.
+- ConnectTimeout on the probe/restore ssh (F10): exported `buildRemoteCommandArgs` uses BatchMode=yes, ConnectTimeout=5
+  and -n without input; `DEFAULT_PROBE_TIMEOUT_MS` (15000) supplies the kill timer. A crash bypassing detach leaves
+  applied tmux options behind; connection bounds cannot restore an unscheduled call.
+- Probe-before-kill guarantees local call ordering, not that SSH stays connected throughout the probe: an independent
+  remote exit/disconnect can remove our client before the count is observed.
 
-- **The adapter is indexed on the descriptor's own field, never on host
-  detection.** `remote-attach.js`'s `createTmuxAttachAdapter().supports(descriptor)`
-  and `.attach(alias, descriptor)` both key off `descriptor.tmux` — a host
-  whose CLI never writes that field (no multiplexer, or a different one) is
-  refused before any ssh call, not probed. **The word "tmux" is confined to
-  this one file by construction** — `main.js` never inspects `descriptor.tmux`
-  itself, it only calls `supports()`/`attach()`. A second adapter for a
-  different multiplexer would slot in beside this one without `main.js`
-  changing at all.
-
-- **Sizing rule, measured on tmux 3.6 against a window never pinned to a
-  size (`window-size latest`):** `cols = window_width`, `rows = window_height
-  + status_lines`, where `status_lines` is 1 when the `status` option is
-  `on`, 0 when `off`, and the rendered count otherwise (tmux allows a
-  multi-line status bar). Attaching at the bare height instead measurably
-  leaves the window one row short **after the client detaches**, not just
-  while attached — a client that sized itself to the true height (200x51 on
-  a 200x50 usable pane) left the window at 200x50 once it left; the naive
-  200x50 client left it at 200x49. `parseProbeOutput()` in `remote-attach.js`
-  applies the correction; `test/remote-attach.test.js` proves it by mutation
-  (dropping `+ statusLines` reddens 3 of 11 tests).
-  - `attach -f ignore-size` was tried and rejected: measured to resize the
-    window anyway.
-  - `resize-window` was tried and rejected: it sets `window-size manual` on
-    the window, silently, on a session this app does not own.
-
-- **The probe and the attach are two separate ssh calls, deliberately not
-  combined with the mirror's own inventory ssh.** The probe
-  (`buildProbeCommand`) is one `sh -c` script. It takes the socket from the
-  process's `TMUX` variable when `/proc/<pid>/environ` yields one; otherwise
-  it verifies the remote default socket (see "Socket discovery and the pane-pid
-  guard" below). It then runs `tmux -S "$sock" display-message -p -t <target>
-  '#{window_width}x#{window_height}'` and, each after a `PROBE_SEP`
-  control-byte separator, `show-options -A -t <target>` for `status` and the
-  other options it restores, the client count and a `/proc/<pid>/cmdline`
-  check — one non-interactive ssh round trip, fallback verification included,
-  parsed by `parseDiscoveryProbeOutput`. The attach itself
-  (`buildAttachCommand`) is `tmux -S <socket> attach -t <target>`, run over a
-  **second**, interactive `ssh -tt <alias> …` that becomes the actual PTY —
-  it cannot be the same call as the probe because the probe must complete and
-  return a size before the interactive PTY is even spawned.
-
-- **The descriptor's `tmux` field is a target, never a socket name.** The CLI
-  writes e.g. `"main:@0.%0"` — a `session:window.pane` target string that
-  supplies every `-t`. The socket comes from the discovery described in
-  "Socket discovery and the pane-pid guard" below; the adapter never passes
-  `-L` and never derives a socket from the session name.
-
-- **`TMUX_FIELD_RE` is the injection guard, not shell quoting.** Same posture
-  as `remote-hosts.js`'s `isSafeRelPath`: the descriptor field is matched
-  against `^([A-Za-z0-9._-]{1,64}):(@?\d{1,10}(?:\.%?\d{1,10})?)$` before it
-  ever reaches a command string, so a field forged to include a semicolon or
-  backtick is refused outright (`parseTmuxField` returns `null`) rather than
-  escaped. Descriptor content besides `pid`/`sessionId` is otherwise
-  untyped — see "Session descriptors ride the same ssh call…" above.
-
-- **Detach ends the local ssh client — it sends no tmux prefix keystroke.**
-  `ptyProcess.kill()` on the returned wrapper (`detach()` in
-  `remote-attach.js`) stops the size polling, then `restoreOnDetach()` kills the
-  local `ssh -tt` client: the remote tmux client loses its pty and tmux drops
-  it, leaving the session running. A `Ctrl-B d` keystroke (the original
-  `DETACH_KEYS` design, removed in #236) assumed this host's prefix and landed
-  as literal text in the session on any host that remapped it. After the kill,
-  the window options the attach changed are restored by a separate ssh call
-  (titles only when no other client is still attached, issue #290). No new IPC
-  or `main.js` call site was added for this — `stop-session` already calls
-  `killPty(session, sessionId)` → `session.pty.kill()` through the existing
-  `src/main/terminals/pty-ops.js` seam, so the clean detach is just what that seam now reaches.
-
-- **`main.js`'s onData/onExit wiring (OSC parsing, busy detection, output
-  buffering, `activeSessions` cleanup) is shared between local spawn and
-  remote attach.** Extracted into `wireSessionPty(session, sessionId,
-  ptyProcess)`, called once from the local-spawn tail and once from the new
-  remote-attach branch — the same code path, not a parallel copy that can
-  drift. A remote session's `ptyProcess` (from `remote-attach.js`) exposes
-  the same `write/resize/kill/onData/onExit/pid` shape node-pty does, so
-  `src/main/terminals/pty-ops.js` (`writePty`/`resizePty`/`killPty`) and this wiring need no
-  remote-awareness of their own — the existing `terminal-resize` IPC reaches
-  a remote session's PTY through the exact same `resizePty(session, cols,
-  rows, sessionId)` call as a local one.
-
-- **Solo vs shared (issue #221 follow-up): resize follows the local window
-  only when no other tmux client is already attached.** The probe
-  (`buildProbeCommand`) now appends a third `PROBE_SEP`-delimited segment,
-  `tmux -S "$sock" list-clients -t <target> | wc -l` — still the one
-  non-interactive ssh round trip, no second connection. `attach(alias,
-  descriptor, localSize)` takes the caller's locally-measured `{cols, rows}`
-  (`main.js`'s `open-terminal` handler passes the same `normalizePtySize
-  (initialSize)` result a local spawn uses) and treats the session as
-  **solo** when there are no real clients after classification *and* a valid
-  `localSize` was supplied. Solo: the PTY opens at `localSize`, and the
-  returned `ptyProcess.resize(cols, rows)` forwards to the underlying ssh
-  PTY — a live terminal like any local one. Not solo (one or more other
-  clients attached, or the client count could not be parsed — fail closed
-  the same as "attached"): the PTY opens at the sizing-rule's remote
-  `cols/rows` as before, and `resize()` stays a no-op while shared, logging which of the
-  two reasons applied. Rewrapping a screen someone else is actively looking
-  at is the failure this refuses; an unparseable count is treated the same
-  as "someone's there" rather than guessed.
-
-- **Mode re-evaluation and stale clients, issue #452.** On v0.0.88, the
-  maintainer measured three restart-time attaches at 316x94 with one other
-  client each (2026-10-03, 22:06:38–22:06:41). Each socket later had only the
-  current instance's client, but the attach-time shared decision kept resize
-  disabled permanently. The host's measured sshd settings are
-  ClientAliveInterval 60 and ClientAliveCountMax 3: an abruptly cut connection
-  can remain listed for approximately three minutes.
-  - Every solo and shared attach uses exec env
-    SWITCHBOARD_ATTACH=<profile>:<instance>:<attach> tmux -S ... with the
-    existing option segments. The profile id is 24 random bytes encoded as
-    base64url, persisted in app.getPath('userData')/remote-attach-profile-id.
-    With SWITCHBOARD_DATA_DIR, this is <data-dir>/electron/remote-attach-profile-id;
-    otherwise it is under Electron's installed-app userData directory. The
-    file is created exclusively with wx on first use; an existing valid file
-    is read without rewriting it, including when another creator wins the race.
-    A corrupt or unreadable file, or failed creation, is logged and produces a
-    random in-memory identity for this run only. The untrusted file is never
-    overwritten. The instance id is generated once when the main process loads
-    the adapter module, and the attach id is generated for each attach. All
-    tag components must match [A-Za-z0-9_-] and have 1–128 characters; persisted
-    profile ids have 22–128 characters. Invalid identities return ok:false from
-    attach before any remote command. Using the env executable avoids
-    login-shell-specific variable assignments and shell-pid assumptions.
-  - When the discovery count is nonzero or unknown, one additional bounded
-    command lists client_pid and client_tty and reads each client's tag from
-    /proc/<client_pid>/environ. A quoted sh -c isolates its POSIX control flow
-    from the login shell. The command emits at most 201 records, reads at most
-    64 KiB plus one overflow byte per environment, and has a 5 s timeout and
-    128 KiB output cap. More than 200 clients, incomplete records, invalid pids,
-    failed commands and unreadable environments fail closed. Oversized
-    environments supply no trusted tag.
-  - **Classification:**
-
-    | Client evidence | Action |
-    | --- | --- |
-    | No tag, malformed tag or unreadable environment | Real client; shared |
-    | Tag from another profile, including a live dev/test-pr instance on this machine | Real client; shared; never detach |
-    | This profile and another instance, with validated /dev/pts/N tty | Detach that client by tty; solo immediately if no real clients remain and a valid local size is known |
-    | This profile and this instance, another attach id | Real client; shared; never detach |
-    | Invalid tty or unsuccessful detach | Remain shared |
-
-    The single-instance lock is keyed on userData, not the machine. It proves
-    that another instance of this profile is dead; idle time is not the proof.
-    Installed, dev and test-pr instances can run beside each other with distinct
-    data directories. Hostnames neither establish ownership nor distinguish
-    computers. Untagged clients, other profiles and unreadable environments
-    are never detached. No client_activity threshold
-    is used. The three-second attach-time retry and session-option markers
-    are removed; no marker cleanup is needed.
-  - A shared attach polls list-clients every SHARED_MODE_POLL_INTERVAL_MS
-    (3 s after the preceding evaluation finishes), using the same bounded
-    environment discovery. It promotes only when the single listed client has
-    this exact profile, instance and attach id. The poll never detaches clients.
-    Recursive timeouts avoid overlapping requests; timers are unref'd and
-    cancelled on detach/exit, and start only once a valid local size is known.
-    ptyProcess.reevaluateMode() shares the in-flight operation and remains
-    exposed for a future control, without adding a control here.
-  - Promotion applies session-scoped status off, mouse on and window-size
-    latest, enrolls the existing full restore once, and sends the latest valid
-    local size once. Subsequent resizes are forwarded. A confirmed solo attach
-    never silently downgrades. Titles keep the #290 rule. Failed polls and
-    option applications retry conservatively. Detach remembers a potentially
-    partial option application and waits for it before restoring.
-  - Polling avoids session-wide hooks that could conflict with host hooks or
-    survive connection loss. A failed list-clients exits before producing a
-    usable empty list. Tests exercise the production adapter with fake SSH/PTY
-    ports and injected clocks; a real host and the SSH/tmux chain have not been
-    exercised here.
-
-- **Promotion sizing notification, issue #452 after #453.** The attach handle's
-  onResizeAllowed subscriber runs once after a live shared-to-solo promotion,
-  retaining the promotion log. registerRemoteAttachSession updates the current
-  session's remoteResizeAllowed flag and sends remote-resize-allowed(sessionId)
-  through preload.onRemoteResizeAllowed; exited or replaced sessions are
-  ignored. The renderer enables solo sizing and schedules its existing
-  debounced fit to send one current fitted size, even if unchanged. Later
-  resizes, return refresh and the solo PTY nudge are enabled. Unknown or closed
-  entries ignore the notification. No promotion means no event, and solo never
-  silently downgrades. See .ai/contexts/terminal-refresh.md for coalescing and
-  hidden-entry behavior.
-
-- **Solo attach parity, issue #253.** A solo attach now makes the remote
-  tmux session look and behave like a local terminal instead of a plain
-  multiplexer view: `buildAttachCommand(socket, target, { solo, pre })`
-  prefixes the attach with three session-scoped (never `-g`, never `-w`)
-  `tmux ... \; ...` sets — `status off`, `mouse on`, `window-size latest` —
-  when `solo` is true, and emits the unchanged pre-#253 command when it
-  isn't (shared attach never touches another client's view — qualified by
-  issue #290 below: title forwarding is the one exception). The probe
-  (`buildProbeCommand`) now also reads `mouse` and `window-size` alongside
-  `status`, and `parseProbeOutput` returns their raw pre-attach values as
-  `pre: { status, mouse, windowSize }` (`null` when an option is absent
-  from the probe output) in addition to the existing `cols`/`rows`.
-  `tmux show-options -A` marks an option inherited from a higher scope
-  with a trailing `*` on the option name (e.g. `status* on`, measured on
-  tmux 3.6) — `pre.<opt>` is `null` for both "absent" and "inherited
-  (starred)", since both mean no session override exists and restore
-  must `set -u`; it is non-null only for an actual session-scoped
-  override (unstarred), restored via `set -t`. The star never affects
-  the sizing rule — a starred `status* off`/`on`/`<n>` sizes
-  `statusLines` exactly like its unstarred form. On
-  detach, when the attach was solo, the adapter fires a best-effort,
-  fire-and-forget `buildRestoreCommand(socket, target, pre)` ssh call that
-  sets each option back to its probed value (`set -t <target> <name>
-  <value>`) or, when the probed value was `null`, unsets the session
-  override (`set -u -t <target> <name>`) so the host's own global option
-  applies again. The restore call's failure is only logged — it never
-  throws out of `detach()` and never blocks the local ssh client from being
-  killed. No shared-attach restore is ever sent for these three options,
-  because a shared attach never applied them in the first place — issue
-  #290 below adds a restore that shared detach DOES send, but only for the
-  two title options a shared attach does touch.
-
-- **Title forwarding, issue #290.** An attached remote row went mute
-  overnight (v0.0.79 field trace, `.work-files/switchboard/trace-2026-09-13-
-  nuit.md`): two VPS sessions attached 9+ hours, transcripts still being
-  written, zero busy signal on either row. Cause: since #273, an attached
-  row is driven only by the OSC title sequences the CLI writes to its own
-  terminal — and inside tmux those sequences update the *pane* title, which
-  tmux forwards to the outer terminal (what an ssh client actually sees)
-  only when the session option `set-titles` is on, formatted by
-  `set-titles-string`. Measured on the target host: tmux 3.6, `set-titles`
-  off, `set-titles-string` at its built-in default,
-  `` #S:#I:#W - "#T" #{session_alerts} `` — which additionally wraps the pane
-  title in surrounding text, defeating `classifyTitleActivity`'s reliance on
-  the *first code point* of the title even if forwarding were on. Fix:
-  `buildAttachCommand` now always prefixes the attach with `set -t <target>
-  set-titles on \; set -t <target> set-titles-string '#T'` — `#T` alone,
-  no wrapper — **in both solo and shared mode**, unlike `status`/`mouse`/
-  `window-size`.
-  - **This is a deliberate, session-wide side effect on another human's
-    terminal — not a no-op for a shared attach.** `set-titles` and
-    `set-titles-string` are *session* options: turning them on changes what
-    every client currently attached to that session sees as its own outer
-    terminal's title (each ssh/tmux client renders the forwarded pane title
-    into its own window/tab title — session-wide because the option lives on
-    the session, client-local only in *where* each client happens to render
-    it), unlike a purely local rendering choice. This is unlike `status`/
-    `mouse`/`window-size`, which change the shared *screen or input* another
-    human is looking at or typing into — the harm case #253 refuses. A title
-    change is comparatively minor (a tab/window title, not the pane content
-    or input behavior) and is reverted on detach (below), so the decision
-    made here is: **forward titles in shared mode anyway** — a permanently
-    mute attached row is the worse defect (the #290 field trace may well have
-    been a shared attach), and the side effect is both small and temporary.
-    State this plainly rather than claiming no visible effect.
-  - **`#T` must be quoted.** The attach command executes over `ssh -tt
-    <alias> <command>` with the whole `buildAttachCommand(...)` return value
-    passed as a single argv element — ssh joins it back into one string and
-    hands it to the remote's login shell (`$SHELL -c command`), it is never
-    exec'd directly. In POSIX shell, an unquoted `#` at the start of a word
-    starts a comment that swallows the rest of the line — `set-titles-string
-    #T` would silently delete `\; attach -t <target>` and every attach would
-    hang with no pty ever spawned. Wrapping it as `'#T'` keeps the `#`
-    inside a quoted context, where the comment rule never applies, and tmux
-    still receives the literal two-character format string `#T` (single
-    quotes are removed by the shell before tmux ever sees the argument).
-  - **The probe reads back both options the same way as `status`/`mouse`/
-    `window-size`.** `buildProbeCommand` appends two more `show-options -A`
-    segments (`set-titles`, `set-titles-string`) ahead of the existing
-    `list-clients`/cmdline-check tail, and `parseProbeOutput` adds
-    `pre.setTitles`/`pre.setTitlesString` to its return value, following the
-    same starred/inherited-is-null rule as the other three options.
-    `parseDiscoveryProbeOutput`'s slice widened from `parts.slice(1, 5)` to
-    `parts.slice(1, 7)` to carry the two extra fields through to
-    `parseProbeOutput`; `clientCount`/`cmdlineHasClaude` shifted two
-    positions later (now `parts[7]`/`parts[8]`) — this is regenerated and
-    consumed by the same call, never persisted, so there is no wire-format
-    compatibility concern across a version boundary the way there would be
-    for a value the CLI itself writes to disk.
-  - **`set-titles-string` is a string option, not a bare word like the
-    other three — a dedicated parser and a dedicated restore quoting path
-    exist because of it.** `tmux show-options -A` prints a string-valued
-    option in tmux's own escaped form whenever it contains characters that
-    need it — quoting with `'` or `"` and backslash-escaping — which `bare
-    \S+` parsing (used for `status`/`mouse`/`window-size`) cannot capture at
-    all once the value contains a space. `parseTitleStringToken` matches to
-    the end of the segment, then **unescapes it into the real value** (the
-    quote marks and backslashes are tmux's printing artifact, not part of
-    the option's actual content); starred (inherited) still reads as `null`,
-    same rule as the other three.
-    - **Corrected 2026-09-14 — the first version of this fix was wrong,
-      caught by live measurement on tmux 3.6 (a throwaway server).** It kept
-      the raw printed token untouched and restored it as `set -t <target>
-      set-titles-string '<raw token with tmux's own quoting still in it>'`,
-      reasoning that tmux's own command-line parser would undo tmux's own
-      quoting the way it does for a `.tmux.conf` line. Measured instead:
-      `tmux set -t t set-titles-string '"#S:#I:#W - \"#T\" #{session_alerts}"'`
-      stores the value **literally**, quote marks, backslashes and all —
-      `show-options` then prints it back double-escaped
-      (`` "\"#S:#I:#W - \\"#T\\" #{session_alerts}\"" ``). **An argv value
-      tmux receives on its own command line is never re-parsed through
-      tmux's config-file/command-prompt quoting** — only the text `tmux
-      show-options` *prints* goes through that quoting, to make it
-      re-typeable at the `:` prompt or in a `.tmux.conf` line, not to be
-      re-quoted proof against a shell-passed argv. The fix is to do the
-      unescaping ourselves: `parseTitleStringToken` reverses tmux's printed
-      form back to the real value, and `buildRestoreCommand` sends that real
-      value back with **shell single-quoting only** (`'<value>'`, any
-      embedded `'` escaped as `'\''`), which tmux then stores literally —
-      confirmed on the host (`set -t t set-titles-string '#T'` then
-      `show-options` prints `"#T"`; `set -u` brings back the inherited
-      default).
-    - **The unescaping rule, reverse-engineered from a 23-case table
-      measured live on tmux 3.6, 2026-09-14** (`SET_TITLES_STRING_CASES` in
-      `test/remote-attach.test.js`, one input value per row, mapped to
-      exactly what `show-options` printed for it — 20 rows from the first
-      measurement pass, 3 more added later: empty string, and a value that
-      is itself entirely wrapped in `'...'` or `"..."`): if the token starts
-      and ends with the same quote character (`'` or `"`, length ≥ 2), strip
-      that outer pair; then scan left to right unescaping `\n`→LF, `\t`→TAB,
-      and `\<any other char>`→that char (drop the backslash). This one rule
-      reproduces every measured case without needing to model *why* tmux
-      picked a given wrapper quote or which characters it decided to escape
-      (space/`;`/`$`-before-a-name-char/quotes/non-ASCII trigger quoting;
-      `~`/bare backslash/bare LF/TAB do not; the wrapper quote is whichever
-      of `'`/`"` avoids escaping an embedded quote of that kind, defaulting
-      to `"` when both or neither are present) — the strip-then-unescape
-      algorithm is symmetric to whichever choice tmux made, which is also
-      why the 3 later rows needed no rule change: a value that already
-      looks quoted on the outside is still just one more case of "matching
-      outer pair, strip it." Proven in `test/remote-attach.test.js`,
-      table-driven over the 23 measured pairs: `parseProbeOutput` on tmux's
-      printed form recovers the original input; `buildRestoreCommand`'s
-      `set-titles-string` segment is exactly `set -t <target>
-      set-titles-string ` + `shellSingleQuote(input)`; and, independent of
-      the production encoder, the segment is structurally checked to start
-      and end with `'` and to carry no bare (unescaped) `'` once every
-      `'\''` escape is removed.
-  - **Restore now runs on every detach, shared included — solo restores all
-    five options, shared restores only the two title options, subject to the
-    live-client-count gate below.** Earlier this fix gated the whole restore
-    on `solo`, matching `status`/`mouse`/`window-size` — but since the `set`
-    for titles now also fires in shared mode, that left a **baseline
-    ratchet**: after one shared attach the session stayed at `set-titles on`
-    / `set-titles-string '#T'` forever, and every later probe would read
-    that back as the pre-existing baseline to restore *to*, permanently
-    losing whatever the session had before its first shared attach.
-    `buildRestoreCommand(socket, target, pre, { includeBase, includeTitles })`
-    takes two independent flags (each defaults `true`) instead of one
-    `titlesOnly` switch — three of the four combinations are real:
-    both true (today's solo full restore), titles-only (today's shared
-    restore), and base-only (new, see below); all-false returns `null`
-    (nothing to send) rather than an empty `tmux -S '<socket>' ` command.
-    `detach()` always calls it, computing `includeBase: solo` (unchanged --
-    still exactly the pre-#290 solo rule) and `includeTitles` from the
-    live-client-count probe immediately below.
-  - **Multi-client race, follow-up fix.** Two Switchboard clients attached to
-    the same remote tmux session (two machines, or two windows) raced each
-    other's title restore: client A detaching restored `set-titles`/
-    `set-titles-string` to A's own probed pre-attach baseline, turning
-    forwarding off (or back to A's idea of "before") **while client B was
-    still attached and relying on it** — B's row would go mute mid-session
-    with no detach of its own. Symmetrically, if B detached afterwards, B's
-    own restore (based on B's probed baseline, captured while A's forwarding
-    was already on) could re-apply `on`/`'#T'` *after* A had genuinely
-    restored the pristine original, leaving the session's title-forwarding
-    state permanently wrong relative to what it was before either client
-    ever attached. Fix, bounded to the title options only: `detach()` runs
-    one more small, non-interactive probe — `buildClientCountProbeCommand
-    (socket, target)` (`tmux -S '<socket>' list-clients -t <target>
-    2>/dev/null | wc -l`, the same `list-clients` query and
-    `parseClientCount()` the attach-time probe already uses, just against
-    the socket/target this call already has rather than rediscovering
-    them) — and sets `includeTitles: count <= 1`.
-    - **Ordering, corrected 2026-09-14 — the probe must run BEFORE
-      `raw.kill()`, not after.** The first cut killed the local ssh client
-      first and only then ran the client-count probe, reasoning that "our
-      own about-to-close client may still show up in the count" as a
-      possibility to tolerate with `<=` instead of `<`. That reasoning was
-      backwards: on a fast network the local ssh process is very likely
-      already gone (or its tmux client already dropped) by the time the
-      probe's own ssh round trip lands, so with exactly one real peer still
-      attached the probe would read back `1`, `1 <= 1` would restore, and
-      forwarding would be switched off under that peer — **the exact
-      failure this fix exists to prevent, masked in easy conditions and
-      live in exactly the conditions (slower networks, slower tmux) where
-      it would matter most.** `restoreOnDetach()` now runs the client-count
-      probe **first**, while our own client is unconditionally still
-      attached, and only calls `raw.kill()` afterward (still guarded by its
-      own try/catch, same as before). With that ordering, "our own client
-      counts as one of the attached clients" is not a possibility to
-      tolerate — it is guaranteed, every time, by construction: `count <=
-      1` now means "nobody but us," not "maybe just us, maybe we already
-      left." `count >= 2` means at least one other real client was attached
-      at the moment we checked; the title restore is skipped and logged at
-      debug (`log.debug`, falling back to `log.info` if the injected `log`
-      carries no `debug()`), never at warn — this is an expected, routine
-      outcome, not a failure.
-    - **Accepted trade-off: detach now waits for this probe, bounded by
-      `DETACH_CLIENT_COUNT_TIMEOUT_MS` (5 s, shorter than the 15 s attach
-      probe because the user is watching the tab close), before the local
-      ssh client is killed.** `ptyProcess.kill()` no longer ends the local client
-      synchronously; it starts `restoreOnDetach()`, which is awaited by
-      nothing (still fire-and-forget from the caller's perspective) but now
-      performs the probe, then the kill, then the restore call, in that
-      order. The alternative — kill first, then require the live count to
-      read exactly `0` (proof our own client is provably gone) before
-      trusting a "last one out" restore — was rejected: it does not avoid a
-      wait, it relocates and lengthens it (now needing the *post-kill*
-      count to visibly drop, which depends on tmux noticing the disconnect
-      *after* the ssh teardown completes, on top of the same probe round
-      trip), and it adds a genuinely new failure mode (poll until `0`, or
-      guess a single retry, either more code or a coin flip) for no
-      correctness gain over probing first. Probing first costs one ssh
-      round trip of added latency before the local terminal visibly closes
-      — the same order of magnitude as the attach-time probe already
-      accepted, and worst-case bounded by a 5 s kill timer; a probe that
-      times out falls back to restoring.
-    - **`status`/`mouse`/`window-size` are untouched by this fix** —
-      `includeBase` stays exactly `solo`, per the instruction that started
-      this fix: those three already had their own correct-by-construction
-      rule (a shared attach never sets them, so a shared detach has nothing
-      to put back), and reopening that rule was out of scope. **If the
-      client-count probe itself fails or returns something
-      `parseClientCount` can't parse, `includeTitles` falls back to
-      `true`** — restoring is the pre-existing (safe-by-comparison)
-      behavior, and a probe failure is not treated as evidence that someone
-      else is still attached.
-    - **What this coordinates, and what it deliberately does not.** This
-      makes "the last client out restores the title options" hold in the
-      common case (a probe running right before the restore catches almost
-      every real multi-client overlap). It does **not** make the two
-      options fully consistent across an overlapping multi-client episode
-      in every case — **no cross-instance state exists**: two Switchboard
-      processes (or two hand-run `ssh`/`tmux attach` sessions) never
-      coordinate with each other directly, only through what the live
-      `list-clients` count happens to read at the moment of each one's own
-      detach, which is inherently racy between concurrent detaches. The
-      accepted residual gap: a **solo** attach that happens *after* a
-      multi-client episode probes whatever `set-titles`/`set-titles-string`
-      were left at (typically `on`/`'#T'`, since some client's shared
-      attach turned them on and no detach happened to be the qualifying
-      "last one out") as *its own* pre-attach baseline, and will faithfully
-      restore back to that value on its own later detach — carrying forward
-      a value that was arguably never the session's true original. This
-      residual is bounded to the two title options (never `status`/`mouse`/
-      `window-size`) and is accepted rather than solved here: solving it
-      fully would need either a shared external ledger of "what was here
-      before anyone touched it" or a lock across attach attempts, both out
-      of scope for a fix whose brief was "bounded and simple." Proven in
-      `test/remote-attach.test.js`: detach-time count 0 or 1 still restores
-      the titles (solo case, all five options); count 2 restores only
-      `status`/`mouse`/`window-size` (solo) and skips the title segment,
-      logging why; the same count-2 case on a **shared** attach sends no
-      restore call at all (`buildRestoreCommand` returns `null` — nothing
-      was ever eligible); a failing client-count probe falls back to
-      restoring the titles. Every one of those cases also asserts the
-      ordering directly — a fake `runRemoteCommand` snapshots the local
-      pty's `killedCount()` at the moment the client-count probe runs and
-      the test checks it is still `0` there, then `1` once the whole detach
-      has settled.
-
-- **This is the first thing to populate the session-handle seam from issue
-  #220** (see `.ai/contexts/trigger-watcher.md`, "Session handle"): a
-  remote-attach entry sets `host: alias`, `kind: 'remote-attach'`, and
-  `handle: attachResult.ptyProcess` — the same wrapper object also stored as
-  `session.pty`. That works without a second object because the wrapper
-  already exposes `write`/`isAlive` alongside the pty-duck-type methods
-  (`resize`/`kill`/`onData`/`onExit`/`pid`) `src/main/terminals/pty-ops.js` and `wireSessionPty`
-  need; `getPtyForSession` takes it as `session.handle` given, unmodified,
-  exactly the branch #220 left unexercised. Proven in
-  `test/remote-attach.test.js` ("pilots the fake remote pty through write()
-  and kill()") with a bare fake pty, no real node-pty involved.
-
-- **Socket discovery and the pane-pid guard (issues #221, #1111).** The
-  socket is discovered on the remote host, inside the **same** non-interactive
-  ssh call as the size probe (the OpenSSH client on Windows has no
-  `ControlMaster`, so a second call is a second full connection). The
-  discovered socket rides back as the first `PROBE_SEP` field
-  (`parseDiscoveryProbeOutput`), and every later query, the interactive
-  `attach -S <socket>`, and the restore on detach reuse that value, quoted,
-  never re-derived. The descriptor's `tmux` field (`session:window.pane`) is a
-  target, never a socket name: real sockets such as `/tmp/tmux-0/orchestration`
-  do not match the session name, and deriving `-L <session>` from it failed with
-  `error connecting to /tmp/tmux-0/main` (#221). The socket is therefore read
-  from the process, or verified on the server, never guessed from the target.
-  - **The process environment has priority.** `buildProbeCommand(pid, target)`
-    reads `/proc/<pid>/environ` (`tr '\0' '\n'`, since the file is
-    NUL-separated), extracts `TMUX=<socket>,<server-pid>,<index>` and takes the
-    part before the first comma. A nonempty socket is used as is: `id -u` and
-    the pane query are skipped, and a failed query on it never switches to the
-    default socket. Its path keeps only the `isSafeSocketPath` restrictions
-    (nonempty, at most 4096 characters, no quote, backslash or whitespace),
-    applied by `parseDiscoveryProbeOutput`.
-  - **A missing socket tries exactly one default candidate.** An unreadable or
-    missing environ (hosts with `kernel.yama.ptrace_scope` set deny a same-uid
-    read of another process tree), an environ without `TMUX`, and an empty
-    `TMUX` socket component all lead to
-    `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/default`, computed on the remote: `<uid>`
-    is the remote `id -u` (a failed, empty or non-digit result refuses), and a
-    nonempty `TMUX_TMPDIR` visible to the ssh exec is the base — an unset or
-    empty one means `/tmp`, never `TMPDIR`. A trailing slash on the base is
-    kept. No other candidate is tried: a failing custom base is not retried on
-    `/tmp`, and a base the server was started with but the ssh exec cannot see
-    is out of reach. Every tmux query names its socket with `-S`; the ssh
-    shell's own `TMUX` never selects the server.
-  - **The candidate is accepted only after three checks.** First, before any tmux
-    query or any stdout, a candidate containing `PROBE_SEP` or LF is refused,
-    and so is any byte outside `ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
-    `abcdefghijklmnopqrstuvwxyz`, `0123456789` and `/._:@%+=,-`, tested in a
-    subshell with `LC_ALL=C` against those explicit lists. Non-ASCII and
-    invalid UTF-8 bases are refused; allowed punctuation stays literal. Because
-    the accepted bytes are ASCII, the socket keeps its identity through
-    `defaultRunRemoteCommand`'s per-chunk text decoding, which is unchanged.
-    The environment path has no such restriction. Second, still before any tmux
-    query, the candidate must be a socket owned by the remote user
-    (`[ -S ]`, `[ -O ]`), its parent directory must be owned by that user, and
-    that directory must be neither group- nor other-writable (a `find <dir>/.
-    -prune` over `-perm -020` and `-perm -002`, which is POSIX where
-    `-maxdepth` and `-perm /022` are not). `find` must exit 0 and print
-    nothing, so a missing or failing `find` refuses, and a relative directory is
-    passed as `./<dir>` so a base starting with `-` is never read as an option. `tmux -S` skips tmux's own check of
-    the `tmux-<uid>` directory, so on a shared `/tmp` another user could
-    pre-create that directory; the check refuses it before anything is sent to
-    the socket. Third,
-    `tmux -S <candidate> display-message -p -t '=<session>:<rest>'
-    '#{pane_pid}'` must exit 0 and print exactly the descriptor pid. The `=`
-    makes the session name an exact match instead of a prefix, and the window
-    and pane parts keep their descriptor values. The comparison is exact string
-    equality: an empty, zero, padded, leading-zero, multi-line or different
-    pid fails, and so does a nonzero tmux status that printed the right one.
-  - **A pane pid is not a process-tree walk.** When the tmux server launches
-    Claude directly, `#{pane_pid}` is the descriptor pid. When the pane runs a
-    shell that launches Claude, `#{pane_pid}` is the shell's pid and the
-    fallback refuses; parents, children, wrappers and other panes are never
-    accepted. The check is a point-in-time identity: it does not establish the
-    process start time and does not make discovery and the later interactive
-    attach atomic.
-  - **Refusal.** Any failure above exits 3 with nothing on stdout and
-    `NO_TMUX_ENV <cause>` on stderr, the cause being `uid` (`id -u` failed or
-    printed a non-number), `bytes` (separator, LF or a byte outside the
-    allowlist), `owner` (missing, not a socket, not owned, or an unsafe
-    directory) or `pane` (the tmux query failed or named another pid).
-    `attach()` returns `process <pid> carries no readable TMUX environment
-    variable and <reason> — cannot discover its tmux socket`, with `<reason>`
-    `the remote uid could not be read`, `the default tmux socket path holds
-    characters outside the allowed set`, `the default tmux socket is missing or
-    not owned by the remote user`, or, for `pane`, an unknown cause or an
-    absent one, `the default tmux socket could not be verified for target
-    <target> with pane pid <pid>`. It spawns no PTY and runs no later remote
-    command. A socket longer than 4096 characters is refused by the same parser
-    as before.
-  `descriptor.pid` is validated as a positive integer upstream
-  (`parseSessions`, above); `isValidPid`/`isSafeSocketPath` in
-  `remote-attach.js` re-check it because this file builds shell command strings
-  from it. Proven in `test/remote-attach-mode.test.js`, which runs the
-  generated command under a POSIX shell with fake `tmux` and `id` binaries.
-- **`supports()` grew a `pid` requirement in the same change** — a
-  descriptor with a `tmux` field but no usable `pid` can never discover a
-  socket, so routing it to an attach attempt (`main.js`'s
-  `annotateRemoteAttachable`) would only ever produce an error terminal. Every
-  descriptor `parseSessions` accepts already carries a valid `pid`, so this is
-  a no-op on real data; it only changes routing for a hand-built or malformed
-  descriptor.
-
-- **Pid-reuse guard (F6, audit-fable-2026-09-11).** Descriptors survive a
-  failed refresh cycle for up to the backoff window (#255, above) — long
-  enough for the CLI to die and the OS to hand its pid to an unrelated
-  process on the same host. Two checks guard against attaching to that
-  process:
-  - On the default-socket fallback, the pane pid must equal the descriptor pid
-    exactly, unconditionally (see "Socket discovery and the pane-pid guard").
-    Parent processes are never accepted.
-  - `buildProbeCommand` ends with one more `PROBE_SEP`-delimited segment
-    (`buildProcCmdlineCheck`): `1` when `/proc/<pid>/cmdline` contains
-    `claude` (case-insensitive), `0` when it is readable and does not, and
-    nothing when it cannot be read or `grep` fails (any status other than 0
-    or 1). `parseDiscoveryProbeOutput` reads it as
-    `cmdlineHasClaude`: `1` or `0`, each optionally followed by the one
-    newline `echo` prints, give `true` or `false`; anything else, an empty
-    field and a probe without the segment give `null`. An unreadable command
-    line (`/proc` mounted with `hidepid`, a process already gone) or a failed
-    `grep` is unknown, not proof of reuse, so it does not refuse. Only
-    `false` refuses, with `pid <n> now belongs to a process that is not a
-    claude CLI — the session is gone`, before any `spawnPty` call. A CLI
-    started through a renamed binary or a symlink whose command line carries
-    no `claude` is refused the same way, as send and stop already treat it.
-    There is no `descriptor.procStart` gate.
-  - Send and stop embed the same check inside `alive=$( ... )`. Its `case`
-    patterns open with a parenthesis (`(0)`, `(1)`): bash before 4.0 (the
-    `/bin/sh` of macOS) reads the `)` of a bare pattern as the end of the
-    command substitution and fails with a syntax error.
-  Neither check compares a process start time. The one measured `procStart`
-  sample (`.ai/contexts/cli-session-state.md`) is on a Windows `FILETIME`
-  scale, and whether the remote/Linux CLI writes the same units as
-  `/proc/<pid>/stat` field 22 (clock ticks since boot) is unverified.
-  Comparing unverified units would either always refuse or give false identity
-  assurance. A later Claude process that reuses both the pid and the target is
-  therefore not detected.
-
-- **`ConnectTimeout=5` on the probe and restore-on-detach ssh calls (F10,
-  audit-fable-2026-09-11).** `defaultRunRemoteCommand`'s ssh spawn had a kill
-  timer (`DEFAULT_PROBE_TIMEOUT_MS`, 15 s) but no `ConnectTimeout` — a
-  half-open connection (portable asleep, NAT gone stale) took the full 15 s
-  to fail instead of failing fast at the TCP handshake. `buildRemoteCommandArgs
-  (alias, command)` now builds the argv (`-o BatchMode=yes -o
-  ConnectTimeout=5 -n <alias> <command>`), exported so the argv shape is
-  tested directly without spawning ssh. **Known, accepted gap: if the app
-  crashes mid-session, `before-quit`'s `detach()` never runs, so a solo
-  attach's restore-on-detach ssh call (`status off`/`mouse on`/…) never
-  fires** — the remote tmux session is left with the solo-attach options set
-  until something else attaches and detaches cleanly. `ConnectTimeout` bounds
-  how long a *reachable-but-slow* restore takes; it does nothing for a
-  restore that never gets scheduled at all.
+Tests: `test/remote-attach.test.js` pins size/status correction, title parsing/quoting, restore eligibility and
+  probe-before-kill ordering; the fake-PTY "pilots the fake remote pty through write() and kill()" case exercises the
+  #220 handle without node-pty. `test/remote-attach-mode.test.js` covers bounded discovery, ownership,
+  promotion/cancellation, partial option restoration and generated POSIX commands with fake tmux/id;
+  `test/remote-attach-profile.test.js` covers profile persistence.
 
 ### `stop()` cancels, `dispose()` ends -- they are not the same thing
 
-`createSshTransport().dispose()` is **terminal**: it sets a flag every later
-`run()` checks, so once disposed the transport answers
-`ssh inventory failed (exit -1): transport disposed` forever. It exists for
-application shutdown.
-
-The indexer's `stop()` must therefore **not** call it. `stop()` cancels what is
-in flight (`cancelInFlight()`) and clears the timer; `dispose()` on the indexer
-is the shutdown path and is the only caller of the transport's `dispose()`.
-
-Why this is not a detail: `restart()` is `stop()` then `start()`, and
-`restart()` is exactly what the `remote-hosts-apply` IPC calls when a host is
-saved in Settings. With `stop()` disposing, declaring a host at runtime killed
-the transport in the same breath, and the feature could only ever have worked
-for a host already declared at launch -- that is, never on first use. Measured
-in the field on 2026-09-07 (v0.0.68): the mirror directory was created and
-stayed empty, one warn line in `main.log` and no user-visible error.
-
-The tests that hold this: "restart() after adding a host keeps the transport
-usable" and "dispose() is terminal", in `test/remote-index.test.js`.
+- Transport `dispose()` is terminal for shutdown: later `run()` returns exit -1 with transport disposed, yielding `ssh
+  inventory failed (exit -1): transport disposed`. Indexer `stop()` must never dispose it: cancel via
+  `cancelInFlight()`, clear timer and invalidate in-flight generation; only indexer `dispose()` calls transport
+  disposal.
+- `restart()` is `stop()` then `start()`, used by `remote-hosts-apply` when Settings saves hosts. Preserve
+  `test/remote-index.test.js` cases "restart() after adding a host keeps the transport usable" and "dispose() is
+  terminal".
 
 ## Project Archive and Delete
 
@@ -2532,374 +2088,256 @@ Continuation indexes provide bounded, race-checked discovery and conservative cl
 
 ## Exact project metadata effects (#474 A4b3)
 
-The dormant backend in `src/main/projects/project-delete-writer.js` validates
-exact host/path ownership before building effects. It archives all verified
-retained parts/subagents while preserving app names, stars and name provenance,
-or erases both `session_meta` and `session_meta_fields` for the selected IDs.
-Historical metadata requires independent persisted linking evidence and never
-creates cache rows. Retained transcripts can later reindex through the normal
-cache/effects path with their archive/name/star metadata intact.
+Delete only independently owned project data while preserving the selected metadata policy.
 
-Both choices invalidate only selected cache/metrics/session-search rows and
-continuation choices. Selected temporary search staging is cleared so an older
-unfinished publication cannot recreate those IDs; other staged IDs and memory/
-work-file FTS remain. Folder markers are removed only with exclusive ownership,
-never by a broad folder cascade. Request-journal tables are outside this engine.
-Computed effects retain the existing writer-revision guard; fencing new raw
-producers belongs to A4b4. See [project-delete.md](project-delete.md) for the
-settings refusal, separately prepared finalization and evidence boundaries.
+- The active `src/main/projects/project-delete-writer.js` backend validates exact host/path ownership before building
+  effects.
+- Retained verified parts/subagents are archived with app names, stars and name provenance intact; selected discard
+  erases both `session_meta` and `session_meta_fields`.
+- Historical metadata requires independent persisted links and never creates cache rows. Retained transcripts can
+  reindex with metadata intact once the producer fence permits it.
+- Both choices invalidate only selected cache/metrics/session-search rows, continuation choices and temporary search
+  staging (so an older unfinished publication cannot recreate those IDs); other staged IDs and memory/work-file FTS survive.
+- Remove folder markers only for exclusive ownership, never through a broad folder cascade. Request-journal tables
+  remain outside this engine.
+- Computed effects retain the writer-revision guard; raw cache/search/metadata producers also carry project-epoch
+  fences. See [project-delete.md](project-delete.md) for settings refusal, finalization and evidence boundaries.
 
 ## Accepted projection provenance (#719)
 
-Build IDs and facts belong to the worker reply envelope, rather than its
-session rows (#742). `getProjectsProjection()` returns `{ facts, removedInputs }`
-for the latest direct cache build. The worker combines both builds into
-`projection: { buildId, facts, removedInputs }`; `facts` maps opaque `scope|root`
-keys to deciding inputs, shared by defaultProjects and allProjects. Session
-rows carry no `projectionFacts`. Direct cache builds and worker builds return
-equivalent session payloads.
+Carry accepted sidebar membership evidence separately from session rows.
 
-Facts cover every observed top-level conversation, including plain foreground
-rows, so later background transitions, splits and disappearances remain visible.
-Subagent and plain-terminal rows contribute neither facts nor exclusion inputs.
-The producer collects facts after background merging, resolving representatives
-to canonical roots with a case-insensitive cache lookup. The shared
-`indexProjectionFacts` helper indexes each proof's complete member set by opaque
-scope and member ID; main and renderer use it when a representative differs from
-the root. Main's archive/hidden-project assembly derives current exclusions from
-this index without changing the accepted worker envelope. Renderer acceptance
-replaces its index with the accepted envelope, retained for roster-only events;
-obsolete replies cannot replace it. No facts are reattached to session rows.
-
-Activity trace's paired `replyBytes.both` includes the shared projection envelope;
-boolean replies keep their array contract and their byte counts cover that array.
-The diagnostics logger still validates and compacts individual transition records
-as before; transport compaction does not truncate the facts used for comparison.
-
-The worker returns cloneable build provenance and current exclusion inputs for
-archived, hidden-project and sdk-only rows. Main carries it through assembly;
-renderer diagnostics compare complete allProjects membership and default-view
-visibility. An archived row still in allProjects records visibility loss rather
-than removal. Current proof reasons distinguish identity-lost and proof-invalid.
-Logging-only build/roster revisions and task timestamps do not enter liveVersion.
-Post-ACK freshness uses the actual committed writer revision; progress advances
-only the DB baseline and never refreshes away changed live inputs.
+- `getProjectsProjection()` returns `{ facts, removedInputs }` for the latest direct cache build. The worker combines
+  both builds into `projection: { buildId, facts, removedInputs }`; `facts` maps opaque `scope|root` keys to deciding
+  inputs shared by `defaultProjects` and `allProjects`. Session rows carry no `projectionFacts` (#742); direct/worker
+  session payloads are equivalent.
+- Collect facts after background merging for every observed top-level conversation, including foreground rows (so later background transitions,
+  splits and disappearances remain visible), resolving
+  representatives to canonical roots by case-insensitive cache lookup. Subagents/plain terminals contribute neither
+  facts nor exclusion inputs.
+- Use `indexProjectionFacts` for each proof's complete member set by scope/member ID in main and renderer. Main derives
+  exclusions without mutating the worker envelope; accepted renderer replies replace the index, roster-only events reuse
+  it, and obsolete replies cannot replace it. Never reattach facts to rows.
+- `replyBytes.both` includes the shared projection envelope; boolean replies retain their array contract and their byte
+  counts cover that array. Diagnostic records are validated/compacted without truncating comparison facts.
+- Cloneable provenance carries current archived/hidden-project/sdk-only exclusions through main. Renderer diagnostics
+  compare complete `allProjects` membership and default visibility: an archived row still in `allProjects` loses
+  visibility, not membership; proof reasons distinguish `identity-lost` and `proof-invalid`.
+- Logging-only build/roster revisions and task timestamps stay out of `liveVersion`. Post-ACK checks use the committed
+  writer revision; progress advances only the DB baseline, never changed live inputs.
 
 ## Atomic rename retries on Windows (#900)
 
-`src/main/shared/atomic-write.js` exports synchronous
-`renameWithRetry(src, dest, { attempts, delays, sleep, rename })`. It retries
-only `EPERM`, `EACCES` and `EBUSY` on win32; other errors and platforms throw
-immediately. The default five attempts sleep 10/30/100/300 ms (440 ms total)
-using `Atomics.wait` on a `SharedArrayBuffer`. Options allow 1-5 attempts and
-nonnegative finite delays with a total below 500 ms. Injected `sleep` and
-`rename` support deterministic tests. The bound covers requested sleep time;
-filesystem calls and OS scheduling can add wall-clock time.
+Bound synchronous retry of transient Windows rename failures at publication sites.
 
-Six publication sites use it: project-remap JSONL rewrites, remote-mirror
-manifests, remote-transport full scp placement and range append,
-schedule-runner enabled-state writes (including its injected rename), and
-trigger-watcher result publication. Manifest temps are unique sibling files
-using PID and UUID, replacing the shared `.tmp` name. All final-failure
-handling remains with the caller: remap removes its temp and throws; manifest
-removes its unique temp and throws; both transport paths remove `.part`, warn and
-report failure; schedule returns `{ ok: false }` and removes its temp;
-trigger logs, leaves its temp, deletes the trigger and still loses the result.
-The one-shot legacy DB relocation in session-index-store is excluded.
-
-The Windows integration test uses its own spawned PowerShell child holding
-the destination through `FileShare.None`. The first rename starts the child's
-50 ms release delay; retries must replace the file after a real sharing
-failure. Cleanup releases the child, terminates only that child by PID if
-necessary, and uses disposable files. Linux/macOS skip the Windows test;
-platform/error-policy tests cover their immediate-rethrow behaviour with VM
-platform injection. This validates a lock scenario, not its frequency in use.
+- `src/main/shared/atomic-write.js` exports synchronous
+  `renameWithRetry(src, dest, { attempts, delays, sleep, rename })`: retry only `EPERM`, `EACCES`, `EBUSY` on win32;
+  other errors/platforms throw immediately.
+- Default `attempts = 5` and `DEFAULT_DELAYS = [10, 30, 100, 300]` total 440 ms via `Atomics.wait`/`SharedArrayBuffer`.
+  Accept 1–5 attempts and finite nonnegative delays totalling less than 500 ms; injected `sleep`/`rename` support
+  deterministic tests. This bounds requested sleep, not filesystem/scheduling time.
+- Callers include project-remap JSONLs, remote-mirror manifests, remote-transport scp/range/tail placement,
+  schedule-runner enabled-state writes (including injected rename), schedule history/import commands, trigger action
+  markers and request result/conflict publication.
+- Manifest temps are unique PID/UUID siblings. Final failures stay caller-owned: remap/manifest remove temps and throw;
+  scp/range remove `.part`, warn and report failure; schedule enabled-state writes remove temps and return
+  `{ ok: false }`.
+- Trigger result rename failure leaves its temp and retains the input, logging publication failure. Result bytes are
+  journaled before publication; cleanup follows successful publication, so recovery can republish without replaying the
+  action.
+- The one-shot legacy DB relocation in `session-index-store.js` does not use this helper.
+- `test/atomic-write-windows.test.js` holds a disposable destination in its own PowerShell child with `FileShare.None`;
+  the first failed rename requests release after a 5 ms child delay, and retries must replace the file.
+- Cleanup releases/terminates only that child by PID. Linux/macOS skip the lock test; `test/atomic-write.test.js` uses
+  VM platform injection for immediate-rethrow policy. The lock test proves a scenario, not its frequency.
 
 ## Project deletion writer boundary (A4b4)
 
+Fence producer effects and publish exact invalidations only after committed deletion.
+
+- `completeProjectDeletion` invalidates only manifest-owned cache/metrics/session-search/staging/continuation choices.
+  Retained metadata is archived with names/pins; discard erases metadata/provenance. This writer operation leaves
+  physical files and memory/work-file search intact.
+- Hide/offer/archive/registration/restore changes occur only with the last sealed committed receipt; interleaved writes
+  seal a visible partial prefix.
+- Worker-received project-epoch bindings follow raw cache/search/metadata messages through every chunk and staged-search
+  finalization. Fresh reindexing is allowed after sealed partial or explicit re-add after commit; computed effects
+  retain `WRITER_STALE` precedence.
+- ACK or positively reconciled committed status gives exact invalidations to the facade observer, wired to background
+  transcript invalidation in main. Renderer committed deletion clears affected Touched view data and pending saves use
+  the boundary below. See [project-delete.md](project-delete.md) for ownership, recovery and budgets.
+
 ### Project-list reads after deletion (#1103C)
 
-The deletion reservation is temporary; the durable producer fence remains blocked
-after commit until an explicit re-add. The query worker reads those fences in the
-same transaction as rows and settings. Its cache context supplies a canonical,
-host-scoped write predicate: reconciliation skips fenced folders before preparing
-or refreshing them, and the empty-folder fallback does not emit their folder
-metadata. Known, verified folder metadata avoids another transcript read; otherwise
-the normal bounded cwd derivation resolves ownership. While blocked fences exist,
-unresolved folders also skip reconciliation: the writer cannot admit their unowned
-effects. Unrelated resolved folders before and after a deletion still reconcile.
-An accepted completed reconciliation advances main's projectsReconciledAt, so the
-next request respects the ordinary five-second interval. Explicit re-add enables
-fresh producers again.
+Keep cached lists readable across deletion while refusing stale producer effects.
 
-On PROJECT_EPOCH_STALE or DELETION_OWNERSHIP from effect publication, the client
-discards that build and requests a fresh read-only snapshot. Progress failures
-mark the build stale until its final reply; further speculative chunks are not
-applied. The fallback skips reconciliation and records no effects, including
-folder markers created during view construction. It preserves the retry budget,
-caller deadline and reconciliation hard deadline. This fallback handles deletion
-concurrent with a build; an already committed snapshot needs only one build.
-Reconcile-bearing pending requests stay queued for their own writable dispatch
-instead of inheriting readOnly. Effect-free replies use the ordinary read rule:
-database-only drift is acceptable before and after apply, but live-input changes
-still require a retry.
-An independent later request starts normally and can bind a reopened epoch.
-No old effect is rebound or replayed, and the writer's per-unit fence is unchanged.
-Unrelated cached projects stay readable; this fallback does not promise to finish
-their interrupted reconciliation. Filesystem watchers and later normal requests
-retain their own indexing paths.
-
-The query worker also excludes deletion-marked hidden identities canonically,
-within their host scope and only while the snapshot's durable fence is blocked.
-An explicit re-add clears that fence even if a differently spelled hide marker
-remains; an obsolete marker must not hide the reopened epoch. Deletion stores a
-canonical path while transcript paths
-may retain Windows case, separators or an 8.3 spelling. Legacy non-deletion hide
-semantics are unchanged. This filter uses the same settings snapshot as the rows.
-
-test/get-projects-after-delete.test.js composes the shipped get-projects handler,
-query worker/cache, client, deletion main/service, writer worker and real SQLite
-fixture through plain Node and unwrapped filename-bearing VMs. It covers repeated
-boolean/paired reads with one build each, reconciliation on both sides of a deleted
-folder, the shipped acceptance timestamp callback, a fresh client, both effect
-publication stages, an interleaved deletion and explicit reopen using the original
-transcript path. Long and short TMP
-spellings are exercised on Windows; no Electron or live UI behavior is claimed.
-
-The internal completeProjectDeletion backend invalidates only manifest-owned
-session rows, metrics, session search/staging and continuation choices. Retained
-conversation metadata is archived with names/pins preserved; selected discard
-erases both metadata and provenance. Memory/work-file search and physical files
-remain. Final hide/offer/archive/registration/restore changes occur only with the
-last sealed committed receipt. Interleaved writes seal a visible partial prefix.
-Raw cache/search/metadata producer messages now carry worker-received project
-epoch bindings through every chunk and the final staged-search publication.
-Fresh reindexing is allowed after sealed partial, or after explicit re-add for a
-committed deletion. Existing computed effects retain WRITER_STALE precedence.
-ACK or positively reconciled committed status supplies exact invalidations to
-the facade observer; main touched state and renderer pending saves remain A4c/d.
-See [project-delete.md](project-delete.md) for ownership, recovery and budget limits.
+- The reservation is temporary; the durable producer fence stays blocked after commit until explicit re-add. The query
+  worker snapshots fences, rows and settings in one transaction.
+- The canonical host-scoped write predicate skips fenced Claude project folders before preparation/refresh and
+  suppresses their empty-folder metadata writes. Reuse verified folder metadata or bounded cwd derivation; while blocked
+  fences exist, unresolved Claude folders also skip reconciliation. Unrelated resolved folders still reconcile.
+- Accepted completed reconciliation advances `projectsReconciledAt`; ordinary admission uses main's inline 5000 ms
+  interval (`projectsReconciledAt`); the worker reconciles with `throttle: false`, so `RECONCILE_THROTTLE_MS = 5000` in
+  `session-cache.js` is a separate guard.
+  Explicit re-add admits fresh producers.
+- `PROJECT_EPOCH_STALE`/`DELETION_OWNERSHIP` discards the build for a fresh read-only snapshot. Progress failure latches
+  staleness until final reply and stops speculative chunks. Fallback performs no reconciliation/effects, including
+  folder markers created during view construction, preserving the retry budget, caller deadline and reconciliation hard
+  deadline; already committed snapshots need one build.
+- Pending reconcile requests keep their own writable dispatch instead of inheriting `readOnly`. Effect-free replies
+  tolerate DB-only drift before/after apply; live-input changes still require retry.
+- Later independent requests can bind reopened epochs. Never rebind/replay old effects or weaken per-unit fences; cached
+  unrelated projects stay readable, but fallback does not finish interrupted reconciliation. Watchers/later requests
+  keep their indexing paths.
+- Deletion-hidden identities are canonical and host-scoped, filtered only while the same snapshot's durable fence is
+  blocked. Re-add clears that fence despite stale hide spelling; preserve Windows case/separator/8.3 equivalence and
+  legacy non-deletion hide semantics.
+- `test/get-projects-after-delete.test.js` composes shipped handler, query/cache/client, deletion main/service and
+  writer with real SQLite and unwrapped filename-bearing VMs: boolean/paired one-build reads, reconcile on both sides,
+  acceptance timestamp, fresh client, both publication stages, interleaved deletion and original-path reopen. Exercise
+  long/short Windows TMP; no Electron/live UI proof.
 
 ## Project deletion renderer boundary (#474 A4d)
 
-The sidebar and Settings share a full-preview token controller. Committed ACKs
-remove exact tabs and pending/dormant restore entries; a renderer tombstone
-filters saved sets and late restore continuations by session ID and path using
-the deletion target's host for path normalization, as writer finalization does.
-Saved restore entries have no host field, including for remote projects. The
-tombstones are grouped by deleted project identity and cleared when that project
-reappears in an accepted `cachedAllProjects` refresh.
-Whole-global working-set, sidebar-width and Settings writes share a serial
-chain, with a deletion generation checked after reads so stale snapshots cannot
-resurrect hidden state. Busy controls are independent of the write block: writes
-are held only during execute/state requests through application of the reply.
-Unknown/partial outcomes and refresh failures release writes while retaining
-their operation controls. Deletion drains prior submissions before planning and
-again before execution. Dropped settings patches merge their latest values;
-working-set retries read the latest tabs and restore slots. Release flushes each
-once through the serial chain. A final flush retains its final flag and logs why
-it was deferred, including when no reply arrives before exit.
-Unknown outcomes reconcile without replay; historical committed receipts refresh
-without closing re-added sessions. Execute/state rely on the backend's bounded
-reply, preserving its operation ID instead of racing it with a renderer timer.
-A state response without a state or NOT_READY releases busy controls and offers
-an explicit check. See [project-delete.md](project-delete.md).
+Share deletion preview/commit handling between sidebar and Settings without resurrecting saved state.
 
-Settings fixtures that evaluate `settings-panel.js` load `saveGlobalSettings`
-and `_persistChain` from `app.js`, and the deletion busy painter, its key helpers
-and state from `sidebar.js`; they provide `cachedAllProjects`. Startup extraction
-fixtures also provide the preload `onProjectDeleteRecovery` registration port.
-These are shipped-source dependencies, not duplicate test implementations.
-The shared global save merges unrelated current keys but removes legacy `chrome`
-when the patch supplies `browserMode`, so merging cannot undo the Settings
-panel's migration. Patches unrelated to Browser leave that migration untouched.
+- Sidebar and Settings share a full-preview token controller. Committed ACKs remove exact tabs and pending/dormant
+  restore entries; tombstones filter saves/late restores by session ID and path using the deletion target's host,
+  matching writer finalization.
+- Saved restore entries have no host field, including remote entries. Tombstones are grouped by deleted project identity
+  and clear only when it reappears in a newer accepted `cachedAllProjects` refresh.
+- Working-set, sidebar-width and Settings saves share `_persistChain` and writer-side `mergeGlobal` of current keys.
+  `saveGlobalSettings` checks `projectDeletionWriteEpoch` before submission; working-set construction checks the write
+  block and filters tombstones. These are patch writes, not renderer read-modify-write snapshots.
+- Busy controls are separate from writes: hold writes during execute/state requests through reply application, releasing
+  on unknown/partial outcomes or refresh failure while retaining operation controls. Drain earlier submissions before
+  planning and again before execution.
+- Deferred settings merge latest patch values; working-set retry reads latest tabs/restore slots. Release submits each
+  once through the serial chain. Final flush retains `final` and logs its deferral, including an unanswered request at
+  exit.
+- Unknown outcomes reconcile without replay. Historical committed receipts refresh without closing re-added sessions.
+- Execute/state ports use backend-bounded replies; `EXECUTION_PENDING` additionally triggers renderer-bounded read-only
+  state follow-up, retaining the operation ID on failed/incomplete reads. In `public/setting-defaults.js`,
+  `PROJECT_DELETE_FOLLOWUP_TIMEOUT_MS` is 325000 = 3 × `PROJECT_DELETE_PREVIEW_TIMEOUT_MS` (20000) + 2 × 10000 + 60000 +
+  60000 + 70000 + 10000 + 3 × 10000 + 15000. Selected worktrees add `PROJECT_DELETE_WORKTREE_INSPECTION_TIMEOUT_MS`
+  (15000) + count × (2 × 15000 + `DIRECTORY_SCAN_MS` (5000) + `PROJECT_DELETE_WORKTREE_REMOVE_TIMEOUT_MS` (120000));
+  none add zero. Preview uses `PROJECT_DELETE_DIALOG_TIMEOUT_MS = PROJECT_DELETE_PREVIEW_TIMEOUT_MS + 1000` (21000).
+- A stateless ordinary reply clears that operation/busy state; `NOT_READY` retains announced operation recovery and
+  globally marks deletion unavailable. In automatic follow-up, missing state/`NOT_READY` retains the accepted operation
+  and offers Check deletion state. See [project-delete.md](project-delete.md).
+- Settings fixtures must load shipped `saveGlobalSettings`/`_persistChain` from `app.js`, the deletion busy painter/key
+  helpers/state from `sidebar.js`, and provide `cachedAllProjects`. Startup extraction fixtures provide preload
+  `onProjectDeleteRecovery`; never duplicate these implementations.
+- Global saves preserve unrelated current keys. Settings explicitly calls
+  `saveGlobalSettings(settings, { remove: ['chrome'] })`; generic `browserMode` patches do not infer deletion of
+  `chrome`. Preserve explicit removals through deferral/replay.
 
 ## Repository grouping for harness worktrees (#1137)
 
-`derive-project-path.js` uses one layout list for `.worktrees`,
-`.claude-worktrees`, `.claude/worktrees` and `.work-files/worktrees`.
-It supplies the cwd collapse pattern, the moved-transcript scan gate and the
-encoded-folder suffixes accepted for stored repository metadata. Collapse
-accepts both separators and one optional trailing separator, requires exactly
-one worktree name after the layout, and examines every matching ancestor,
-retaining the outermost existing one even when an intermediate worktree is gone.
-The worktree itself need not exist. Layout matching is case-insensitive only
-on win32, including the moved-transcript gate and metadata suffix check.
-This remains a path-layout heuristic, not a Git-registration check.
+Group local harness worktrees under their repository while retaining source ownership and launch cwd.
 
-Local folder reconciliation refreshes metadata whose project path still
-collapses to a parent, even if the index mtime has not changed. `refreshFolder`
-then re-derives that metadata from verified transcripts. When the project path
-changes, a targeted refresh expands to the whole folder so unchanged sessions
-move together. Once migrated, matching parent metadata is reused normally.
-Remote folder metadata retains its existing reuse policy.
-
-Only the grouping identity changes. Transcripts and their recorded cwd are
-untouched; `resolveSessionRealCwd` returns the verified worktree cwd for resume,
-fork and Changes, and Touched retains its transcript-based cwd resolution.
-The dedicated delete dialog and renderer worktree labels/icons are separate
-follow-ups. Codex keeps its raw cwd in the cached row; the renderer receives
-the collapsed identity as `projectPath` and the cached path as `cwd`.
-Resume defaults therefore use the repository's sandbox and approval settings.
-The projects builder uses a separate collapsed grouping path. Main uses the
-source row's raw cwd on Codex resume/fork and the verified transcript cwd on
-Claude resume/fork, refusing a deleted cwd instead of launching in the group.
-The refusal calls it a worktree only when the missing cwd has a supported
-worktree layout and differs from the requested project; otherwise it names
-the project directory.
-
-Archive, hide and delete entries retain their original keys. An entry for W
-affects only sessions sourced in W, never the repository R's own sessions or R
-as a whole (D1/D3). The pre-upgrade membership also restricts the runtime (D4):
-entries for `.worktrees`, `.claude-worktrees` and `.claude/worktrees` apply only
-to Codex within R's group; Claude already belonged to R when R existed.
-When R is missing, path resolution leaves Claude grouped at W itself, so an
-exact W hide/delete entry still hides that group, even with session evidence.
-Entries for `.work-files/worktrees`
-apply to both runtimes. Codex uses its raw cwd; Claude uses the source transcript
-folder, carried as `sourceFolder` in the projects payload, or recorded cwd when
-available. Claude's cached `projectPath`/projected `cwd` can already be R and
-does not establish a worktree source. Folder matching accepts the exact encoded
-W and nested supported worktree layouts; it does not accept a sibling whose
-name merely starts with W. Encoding is lossy; arbitrary descendant paths need
-recorded cwd evidence instead of a guessed decode.
-
-Compatibility is computed at match time without writing a migration marker,
-moving keys, or expanding the stored known-ID set (D2). R's archive counts a
-regrouped session as known when its last activity (`modified`, falling back to
-`created`) is at or before `archivedAt`; an undated regrouped session is known
-on every listing. A genuinely newer unknown session still retires the archive.
-Archiving R covers its worktrees, and a new session in a worktree reopens R (D5).
-W archives filter only W sessions inside R. Hidden entries and delete tombstones
-apply even with Show archived; host scopes and remote identity stay intact.
-The common hidden matcher also supplies the exact main/renderer checks, without
-normalizing a stored W entry into R. Legacy separate worktree groups retain
-their existing hidden-repository marker behavior.
-
-The writer retires the original R or W entry and leases both relevant identities.
-Unarchiving either exact entry works. Schedule offers keep their original keys
-and are collected onto the visible repository; re-enable/dismiss operate on each
-original offer under its own lease and schedule root. Skipped retirement filters
-only the corresponding source sessions. `test/archive-worktree-compat.test.js`
-exercises these operations through the writer and production worker fixture.
-Schedule unarchive normalizes registry candidates and the target once with the
-schedule path normalizer, then passes identity normalization to the hidden-parent
-check. The matcher must not case-fold those paths again using the host platform;
-injected Linux/macOS comparisons remain case-sensitive on a Windows test host.
-Restore and working-set persistence prefer indexed project identity to a saved
-pre-upgrade W path. An unindexed continuation keeps the saved path rather than
-inheriting the previous row's identity. Failed background restores retain their
-saved slot and position; persistence also works when the session map is absent.
-Hidden matching reads only runtime, source folder and raw Codex cwd, and does
-not construct session evidence when the hidden list is empty. Descriptor-only
-background sessions supply their raw cwd. Main projection diagnostics classify
-rows removed through W as `hidden-project`. Remote root archives retain the raw
-`host::` key for matching and retirement.
-A null folder metadata path does not widen targeted refresh;
-the existing truthy-path guard is covered by the grouping regression.
-
-`test/harness-worktree-grouping.test.js` exercises the production modules with
-disposable transcripts and the SQLite conversation-store fixture. It seeds
-old exact worktree metadata with current mtimes, checks full/targeted refresh
-and reconciliation through the sidebar payload, and checks byte-for-byte
-transcript preservation. A filename-bearing VM executes only the shipped
-launch cwd-selection block for resume/fork. `open-terminal-attach.test.js`
-also executes the shipped IPC handler with a stub PTY boundary, checking cwd,
-missing-worktree refusals and Codex pending-launch ownership. Neither loads
-Electron nor launches a PTY. Mixed Claude/Codex fixtures cover existing and
-deleted worktrees; nested migration checks zero transcript opens on the next
-refresh and reconcile.
+- One `WORKTREE_DIRS` list supplies collapse, moved-transcript gating and stored-metadata suffixes: `.worktrees`,
+  `.claude-worktrees`, `.claude/worktrees`, `.work-files/worktrees`.
+- Collapse accepts both separators and one optional trailing separator, exactly one worktree name per layout, and
+  retains the outermost existing ancestor even across missing intermediates. The worktree need not exist.
+  Layout/gate/suffix matching is case-insensitive only on win32; this is a layout heuristic, not Git registration.
+- Local reconciliation refreshes paths still collapsing to parents despite unchanged index mtime; `refreshFolder`
+  re-derives from verified transcripts. A changed truthy prior project path widens targeted refresh to the whole folder;
+  migrated metadata is reused. Remote reuse policy is unchanged.
+- Grouping does not rewrite transcripts/recorded cwd. `resolveSessionRealCwd` supplies verified worktree cwd for Claude
+  resume/fork and Changes; Touched keeps transcript-based cwd resolution.
+- Project Delete already offers individually selected linked worktrees. Renderer worktree labels/icons retain the
+  separate `.claude/worktrees` nesting rule; grouping does not generalize that UI rule.
+- Codex caches raw cwd; `groupingPaths` separately collapses local grouping identity. Renderer `projectPath` is the
+  group and `cwd` is raw cached cwd, so resume defaults use repository sandbox/approval settings. Main uses raw Codex or
+  verified Claude cwd for resume/fork.
+- Refuse a deleted launch cwd rather than launch in its group. Call it a worktree only for a supported worktree layout
+  differing from the requested project; otherwise name the project directory.
+- Archive/hide/delete keep original keys. W entries affect only W-sourced sessions, never R's own sessions or R as a
+  whole (D1/D3). Legacy `.worktrees`, `.claude-worktrees`, `.claude/worktrees` entries apply only to Codex inside R;
+  Claude already grouped in existing R (D4).
+- If R is missing, Claude remains grouped at W and exact W hide/delete still matches, even with session evidence.
+  `.work-files/worktrees` entries apply to both runtimes. Codex evidence is raw cwd; Claude uses `sourceFolder` or
+  recorded cwd, never its already-collapsed cached `projectPath`/projected `cwd`.
+- Folder evidence accepts exact encoded W or nested supported layouts, never a sibling merely starting with W. Encoding
+  is lossy: arbitrary descendants require recorded cwd, never a guessed decode.
+- Compatibility is evaluated at match time without migration markers, moved keys or expanded known-ID sets (D2). R
+  considers regrouped sessions known when `modified` (fallback `created`) ≤ `archivedAt`, or undated on every listing.
+  Newer unknown sessions retire the archive; archiving R covers worktrees and new worktree sessions reopen R (D5).
+- W archives filter only W sessions in R. Hides/delete tombstones apply with Show archived, preserving hosts/remote
+  identity. Main/renderer share exact matching without normalizing stored W to R; separate legacy worktree groups keep
+  hidden-repository markers.
+- Writer retirement keeps original R/W keys and leases both identities; either exact entry can unarchive. Offers retain
+  original keys, collect on visible R, and re-enable/dismiss under each original lease/root. Skipped retirement filters
+  only its source sessions. `test/archive-worktree-compat.test.js` exercises writer/production-worker operations.
+- Schedule unarchive normalizes registry candidates/target once, then passes identity normalization to the hidden-parent
+  check. Never case-fold them again using the host platform: injected Linux/macOS comparisons remain case-sensitive on
+  Windows.
+- Restore/persistence prefer indexed project identity over saved W. Unindexed continuations retain the saved path, not
+  the previous row's identity. Failed background restores retain saved slot/position; persistence works without a
+  session map.
+- Hidden evidence reads only runtime/source folder/raw Codex cwd, constructing none for an empty hidden list;
+  descriptor-only background rows supply raw cwd. Main diagnostics classify W removals as `hidden-project`; remote root
+  archives retain raw `host::` matching/retirement keys.
+- A null folder metadata path must not widen targeted refresh: retain the truthy-path guard.
+- `test/harness-worktree-grouping.test.js` uses disposable transcripts/SQLite conversation-store, old exact metadata
+  with current mtimes, full/targeted refresh and reconciliation through sidebar payload, and byte-identical transcripts.
+  Mixed Claude/Codex existing/deleted worktrees and nested migration verify zero later transcript opens.
+  Filename-bearing VMs load shipped resume/fork cwd selection; `test/open-terminal-attach.test.js` loads the IPC handler
+  with stub PTY for cwd/refusal/pending-launch ownership, without Electron or PTY launch.
 
 ## Harness folders (#821)
 
-Scan tests isolate Codex history with `test/fixtures/isolated-codex-home.cjs`
-(#1150). Call it with the `node:test` module for file scope, or a test context
-for fixture scope, before starting a scan. It creates an empty temporary
-`CODEX_HOME`, restores the exact prior environment value (including absence),
-and removes its directory in the registered teardown. Codex-specific fixtures
-can populate the returned `home`; synchronous callback fixtures can call the
-returned `restore` in `finally` instead of registering a test hook. Repeated
-calls per context are supported. A module-level stack defers released outer homes until
-inner homes have been released, so FIFO hooks on one context and nested
-file/test hooks both restore in LIFO order; repeated restore calls are inert.
-The `warm-start-1144` and `continuation-718` fixtures install it for callers.
-The synchronous `warm-start-1152.scan()` also installs isolation with a finally
-teardown, reusing a currently active disposable fixture home so prepared rollouts
-remain visible. The guard checks every scan-bearing function in script fixtures,
-including assignment arrows and object methods, and rejects scan tokens outside
-functions unless the file installs isolation at top level.
-The existing `isolated-home` fixture is schedule-specific and inspects Claude
-projects in the original home, so scan tests do not reuse it.
+Route prefixed CLI folders through their adapter and isolate scan fixtures from developer history.
 
-`test/isolated-codex-home.test.js` guards direct scan entry points, synchronous
-and asynchronous reconciliation, and projects-query/worker callers. Its AST
-check requires file-scope isolation or isolation reached from every scan test
-callback, including calls to local setup functions and shared fixture functions.
-Importing a helper or only constants from a shared fixture does not count.
-This is a bounded call-graph check, not control-flow or alias analysis. Explicit
-exemptions carry reasons for mocks, source checks, pure transformations, and
-child adapters whose guarded parents provide the inherited environment.
-Real node:test hooks cover repeated calls and nested file/test lifetimes in
-`isolated-codex-home.test.js` and `isolated-codex-home-hooks.test.js`.
-When adding a scan caller, use the helper or a shared fixture that installs it;
-do not add a guard exemption for a real scan. The regression witness uses a
-disposable HOME/USERPROFILE with synthetic `.codex/sessions` rollouts and an
-unset CODEX_HOME, never the developer's history. No production default changes.
-
-A folder key with a harness prefix (`codex/2026/08/26`) belongs to a CLI whose
-store is not `~/.claude/projects`; `harnessForFolder` (`src/main/harnesses/index.js`)
-picks the adapter. `refreshFolder` dispatches such a key to
-`refreshHarnessFolder(harness, folder)` before any continuation preparation:
-it resolves the directory with `harness.folderPath` (null for a malformed key,
-treated as vanished → `dropFolderRows(folder, { search: true })`), lists
-transcripts with `harness.listTranscripts`, and re-reads a transcript only when
-its mtime, size or external title (`harness.readSessionTitles()`) differs from
-the cached row. Rows of vanished transcripts are deleted unless
-`keepIfRunning` retains them ("A running session keeps its row" applies as
-is); `setFolderMeta(folder, null, stamp)` records a null project, because the
-folder spans projects. The stamp is `harnessFolderIndexMtimeMs` (directory
-mtime, newest transcript mtime, and the harness's `titleIndexMtimeMs()` when
-it has one), from `getTranscriptsIndexMtimeMs(folderPath, files, extraMtimeMs)`
-in `folder-index-state.js`: it takes the transcripts the caller already listed
-instead of enumerating them again, folds in the extra stamp of an index kept
-outside the transcripts (Codex's `session_index.jsonl`), and returns 0 when
-the folder is gone.
-
-`reconciliationFolders` appends `harnessReconciliationFolders(metaMap)`: every
-listed folder of every enabled prefixed harness, refreshed when its stamp
-beats `cache_meta.indexMtimeMs`, plus every `cache_meta` key under the prefix
-that is no longer listed, refreshed so its rows drop. Enabled, not available:
-a harness whose whole sessions root vanished lists no folders, so every cached
-folder under its prefix is refreshed and `refreshHarnessFolder` drops its rows
-and search entries. The projects query worker runs this too, through the same
-`session-cache.js`.
-
-The cold scan (`workers/scan-projects.js`) walks the harness folders after the
-Claude folders (not for a `folders`-restricted retry nor a remote mirror) and
-posts the same `{type:'folder', result}` message, built by `readHarnessFolder`;
-`writeScannedFolder` needs no change. A first scan of 707 MB / 234 rollouts
-took 11.8 s in the worker on this machine; the per-folder stamp then costs
-24 ms for 13 folders. Watching is `startHarnessWatchers()` in `main.js`: one
-recursive `fs.watch` per prefixed harness root, events mapped to a key by
-`harness.watchFolderKey(parts)`, debounced 500 ms, flushed through
-`writer.refreshFolder(key)`. The writer's `prepareContinuationRefresh` finds no
-linked continuation on these rows and is inert.
-
-Kept as #821 required: the Claude cwd trust (#385) is not applied — a date
-folder cannot encode a cwd — and the transcript's own cwd remains the cached
-session's `projectPath`, for launch and ownership matching.
-`buildProjectsFromCache` computes a separate `groupingPaths` map for local
-non-project-folder harnesses, collapsing that cwd with `resolveWorktreePath`.
-Project keys, folders, missing/hidden state and projection scopes use this
-grouping path; the renderer session uses it as `projectPath` and exposes the
-raw cached cwd separately as `cwd`. Existing Codex rows therefore
-group immediately without a schema migration or transcript reindex. Remote
-paths are not collapsed against the local filesystem. The
-continuation rollup only sees rows whose harness has
-`capabilities.continuations`; subagent rollups key on `parentSessionId`, which
-these rows never have; project remap rewrites files under a Claude folder and
-never touches a rollout, so a remapped project keeps its Codex rows under the
-old cwd; delete refuses the row (see `cli-harnesses.md`). `cacheUpsert` now
-writes `runtime` (`COALESCE(?, 'claude')` on insert, the stored value kept when
-an upsert omits it) and `sessionFile` (kept when omitted); the statement is
-prepared on first use so a readonly open of a pre-#820 schema still works.
+- Scan tests must call `test/fixtures/isolated-codex-home.cjs` (#1150) before scanning, with `node:test` for file scope
+  or the test context for fixture scope. It creates empty temporary `CODEX_HOME`, restores the exact prior value/absence
+  and removes the directory at teardown.
+- Populate returned `home` for Codex cases; synchronous callbacks may use returned `restore` in `finally`. Repeated
+  calls per context work: a module stack defers released outer homes until inner release, preserving LIFO across
+  FIFO/nested hooks; repeat restore is inert.
+- `warm-start-1144` and `continuation-718` fixtures install isolation for callers. Synchronous `warm-start-1152.scan()`
+  installs it with `finally` teardown, reusing an active disposable fixture home so prepared rollouts remain visible.
+- The guard checks every scan-bearing script-fixture function, including assignment arrows/object methods, and rejects
+  scan tokens outside functions unless isolation is installed at top level.
+- Never reuse schedule-specific `isolated-home` for scans: it inspects Claude projects in the original home.
+- `test/isolated-codex-home.test.js` guards direct scans, sync/async reconciliation and projects-query/worker callers.
+  Its bounded AST call graph requires file isolation or isolation reached from each scan callback, including
+  local/shared fixtures; unused imports/constants do not count. It is not control-flow/alias analysis;
+  mock/source/pure/guarded-child exemptions require reasons.
+- Real hooks in `test/isolated-codex-home.test.js` and `test/isolated-codex-home-hooks.test.js` cover repeated/nested
+  lifetimes. New real scan callers must use isolation, never an exemption. Regression witnesses use disposable
+  HOME/USERPROFILE and synthetic `.codex/sessions` with CODEX_HOME unset, never developer history; production defaults
+  stay unchanged.
+- A prefixed key such as `codex/2026/08/26` belongs to an adapter outside the Claude projects store. `harnessForFolder`
+  (`src/main/harnesses/index.js`) selects it; raw `refreshFolder` dispatches to `refreshHarnessFolder(harness, folder)` before Claude continuation
+  handling. Null malformed `harness.folderPath` is vanished and uses `dropFolderRows(folder, { search: true })`.
+- Refresh lists `harness.listTranscripts` and compares mtime, size and external title from
+  `harness.readSessionTitles()`. Unchanged failure/exclusion witnesses skip reads; naming the file in `opts.files` or
+  changed full-read/title evidence retries a witness. Without one, missing rows or changed mtime/size/title cause a full
+  read; null parses retain any existing row until startup validation.
+- Vanished transcripts lose rows/search unless `keepIfRunning` retains them ("A running session keeps its row" applies as is). `setFolderMeta(folder, null, stamp)`
+  records no project because a harness folder spans projects.
+- `harnessFolderIndexMtimeMs` calls `getTranscriptsIndexMtimeMs(folderPath, files, extraMtimeMs)` in
+  `folder-index-state.js`: maximum of directory
+  mtime, newest already-listed transcript mtime and optional `titleIndexMtimeMs()` (Codex `session_index.jsonl`),
+  without re-enumeration; missing folder returns 0.
+- `reconciliationFolders` appends `harnessReconciliationFolders(metaMap)` for every enabled prefixed harness: refresh
+  absent metadata, newer stamps than `cache_meta.indexMtimeMs`, and cached keys no longer listed. Enabled, not merely
+  available: a vanished sessions root drops cached rows/search through refresh, also in the Projects worker.
+- `workers/scan-projects.js` processes harness folders after Claude and emits `{type: 'folder', result}` for
+  `writeScannedFolder`. Non-startup scans use `readHarnessFolder` and omit harnesses for explicit `folders` or remote
+  mirrors; startup uses `readStartupCodexFolder` for Codex (other harnesses still use `readHarnessFolder`), including scoped retries despite explicit `folders`.
+- `startHarnessWatchers()` owns one recursive `fs.watch` per enabled existing prefixed root, maps events via
+  `harness.watchFolderKey(parts)`, uses inline 500 ms debounce and flushes through `writer.refreshFolder(key)`.
+  `prepareContinuationRefresh` is inert for these rows; cold-scan deferral remains as described above.
+- For #821, Claude cwd trust (#385) does not apply to date folders; transcript cwd remains cached `projectPath` for
+  launch/ownership.
+- Local non-project-folder harnesses collapse only `groupingPaths` via `resolveWorktreePath`: project
+  keys/folders/missing/hidden/projection scopes and renderer `projectPath` use it; renderer `cwd` stays raw. Existing
+  Codex rows group without schema migration/reindex. Never collapse remote paths against local filesystems.
+- Continuation rollup requires `capabilities.continuations`; subagent grouping requires `parentSessionId`, absent from
+  these rows. Claude project remap never rewrites rollouts, leaving Codex under old cwd. Individual Delete refuses Codex
+  rows; see [cli-harnesses.md](cli-harnesses.md).
+- Lazy `cacheUpsert` inserts `runtime` with `COALESCE(?, 'claude')`, preserves stored runtime/sessionFile when omitted,
+  and prepares on first use so readonly pre-#820 schemas can open.
