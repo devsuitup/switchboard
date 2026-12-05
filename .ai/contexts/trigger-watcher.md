@@ -1369,9 +1369,11 @@ replacement before the stat and between the stat and the opened-file check.
 
 **Timing and recovery.** Compaction uses the existing command/step deadline, capped by the chain's global deadline;
 there is no new timeout or shorter own-entry bound. Reading a qualifying boundary ends the evidence wait
-immediately. The boundary satisfies the turn observation, so a following busy-fall wait starts with its rise already
-observed; busy must still fall and stay idle for the settle window, and the descriptor, dialog and composer
-readiness gates still apply before the next step. No recovery Enter is sent for `/compact`: while awaiting its
+immediately. The boundary satisfies the turn observation, so a following `waitForBusyFall` starts with its rise
+already observed. A non-final compact still waits for turn completion through the settled busy-flag or descriptor-idle
+path, or through a qualifying closed, quiet transcript while the descriptor remains `busy`/`shell`. The transcript
+path can complete while the busy flag remains true; see "Transcript fallback while the descriptor stays busy".
+Readiness, input-attach, dialog and composer gates still apply before the next write. No recovery Enter is sent for `/compact`: while awaiting its
 effect an Enter could answer a dialog or interfere with a running compaction. Other commands keep their verification
 window and Enter recovery.
 
@@ -1400,8 +1402,9 @@ The additive result fields are:
 | `steps_written` | Chain result | Fully written entries in `steps[]` |
 | `steps_with_turn_observed` | Chain result | Written entries with `turn_observed: true`, including observed compaction |
 
-Non-compact commands omit `compaction_observed`. Unwritten chain entries omit `written` and `turn_observed`; absence
-is not a positive observation. Partial PTY write failures retain their existing ambiguous error contract. The generic
+Non-compact commands omit `compaction_observed`. Unwritten chain entries omit `turn_observed`. They may omit
+`written`, but pinned-delivery refusals can include `written: false` together with `text_written` and
+`enter_written`; absence or `false` is not a positive observation. Partial PTY write failures retain their existing ambiguous error contract. The generic
 busy and descriptor paths remain transport-only proofs.
 
 ### Compatibility
