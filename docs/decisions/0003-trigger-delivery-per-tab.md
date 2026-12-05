@@ -56,7 +56,7 @@ not claims that these requirements already hold.
    `trigger-watcher.js:810`). Thus guarding only the first text write leaves two
    later write sites. `/compact` instead waits for compaction evidence before
    reaching recovery logic (`trigger-watcher.js:738`;
-   `.ai/contexts/trigger-watcher.md:1473`). The id queue is released in `finally`
+   `.ai/contexts/trigger-watcher.md`, "Compaction evidence"). The id queue is released in `finally`
    (`trigger-watcher.js:1872`).
 
 The #579 fix requires a continuation record from the source transcript, a target
@@ -445,8 +445,8 @@ new conversation's input box. The trigger performs **no cleanup**; report the
 partial text and reason so the caller cannot assume resending is safe.
 No retry, cleanup keystroke or recovery Enter is exempt from the guard. The
 existing result contract distinguishes `not sent` from written-but-unconfirmed
-delivery (`docs/automation.md:580`; `.ai/contexts/trigger-watcher.md:1548`,
-`.ai/contexts/trigger-watcher.md:1570`).
+delivery (`docs/automation.md:580`; `.ai/contexts/trigger-watcher.md`, "Compaction evidence"
+and "Compatibility").
 
 **2026-10-25 (#787):** Every trigger result now carries `wrote`, false only
 when no byte reached the target and true when bytes may have reached it.
@@ -603,11 +603,10 @@ verified identity change. Today's chain loop submits commands without that gate
 entry to `CHANGELOG.md` then. These current-behavior docs remain unchanged in
 this docs-only revision, before a maintainer choice or runtime implementation.
 
-Decision 4 changes the published old-id contract. At implementation:
-`.ai/contexts/trigger-watcher.md:64` and `.ai/contexts/trigger-watcher.md:70`
-("the old id keeps reaching the same terminal") must say that an old id keeps
-reaching its tab only along `continued-in` (the sentence at
-`.ai/contexts/trigger-watcher.md:62` stays true), and that after a user
+Decision 4 changes the published old-id contract. At implementation,
+`.ai/contexts/trigger-watcher.md`, "Re-keyed sessions", must say that an old id keeps
+reaching its tab only along `continued-in` (its opening rule on proven `continued-in`
+stays true), and that after a user
 `/clear`, `/new`, `/reset` or a fork the trigger is refused with zero bytes,
 including during the interval before the UI re-key. `docs/automation.md`
 documents the same for callers (it has no old-id sentence today, checked at
