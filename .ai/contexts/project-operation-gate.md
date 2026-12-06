@@ -89,8 +89,9 @@ Admissions:
   of each cwd (`resolveWorktreePath`), admitted atomically with `tryAdmitAll`.
   With no known project it refuses ("the project of this background session is
   unknown — not respawned") instead of respawning unreserved. A held project
-  returns `{ ok: false, error: PROJECT_OPERATION_ERROR }`. Stop/delete verbs do
-  not launch work and retain their existing behavior.
+  returns `{ ok: false, error: PROJECT_OPERATION_ERROR }`. Stop/delete verbs and
+  check-only preview (`check-bg-agent-verb`) do not launch work and retain their
+  existing behavior.
 - Remote launch reserves alias plus validated launch cwd through SSH launch,
   attachment and the IPC's registration callback. The shared launch service
   awaits that callback before releasing, so an operation awaiting `ready` sees
