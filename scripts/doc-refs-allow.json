@@ -59,5 +59,11 @@
   { "doc": "docs/settings.md", "ref": "activityTrace", "reason": "live setting read by activity-trace initialEnabled from the stored global settings; it has no SETTING_DEFAULTS entry" },
   { "doc": "docs/testing-a-pr.md", "ref": "public/codemirror-bundle.js", "reason": "generated, gitignored bundle built by npm run bundle:codemirror" },
   { "doc": "docs/testing-a-pr.md", "ref": "public/mermaid-bundle.js", "reason": "generated, gitignored bundle built by npm run bundle:mermaid" },
-  { "doc": "docs/worktrees.md", "ref": ".claude/worktrees/", "reason": "agent worktrees the CLI creates at runtime inside a project, not repository content" }
+  { "doc": "docs/worktrees.md", "ref": ".claude/worktrees/", "reason": "agent worktrees the CLI creates at runtime inside a project, not repository content" },
+  { "doc": "docs/superpowers/plans/2026-12-09-bulk-session-actions.md", "ref": "public/session-selection.js", "reason": "file this implementation plan creates" },
+  { "doc": "docs/superpowers/plans/2026-12-09-bulk-session-actions.md", "ref": ".ai/contexts/session-selection.md", "reason": "file this implementation plan creates" },
+  { "doc": "docs/superpowers/plans/2026-12-09-bulk-session-actions.md", "ref": "test/dom-session-selection.test.js", "reason": "file this implementation plan creates" },
+  { "doc": "docs/superpowers/plans/2026-12-09-bulk-session-actions.md", "ref": "test/dom-sidebar-selection.test.js", "reason": "file this implementation plan creates" },
+  { "doc": "docs/superpowers/plans/2026-12-09-bulk-session-actions.md", "ref": "test/dom-session-bulk-archive.test.js", "reason": "file this implementation plan creates" },
+  { "doc": "docs/superpowers/plans/2026-12-09-bulk-session-actions.md", "ref": "test/dom-session-bulk-delete.test.js", "reason": "file this implementation plan creates" }
 ]
