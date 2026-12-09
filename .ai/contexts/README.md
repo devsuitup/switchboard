@@ -1,7 +1,7 @@
 # Context engineering — Switchboard
 
 Thirty sub-system docs, written for AI agents who need to make a focused
-change without re-reading `main.js` (about 4700 lines as of 2026-11) or the
+change without re-reading `main.js` or the
 main-process modules under `src/main/<context>/`.
 
 ## When to read which
@@ -50,8 +50,8 @@ main-process modules under `src/main/<context>/`.
 
 ## What's NOT in these contexts (intentionally)
 
-- **Terminal management core** — xterm.js + node-pty integration in `public/terminal-manager.js`. Its edges are documented (terminal-refresh, terminal-path-links, terminal-right-click, plain-terminal, panel-terminal; user doc [docs/terminal.md](../../docs/terminal.md)), the core is not: it is largely upstream code with minor extensions. If you're working there, read the file directly.
-- **MCP / IDE emulation** — file diff panel, OSC 8 hyperlinks, etc. Lives in `public/file-panel.js` and `src/main/integrations/mcp/mcp-bridge.js` (only the `mcp-diff-response` handler stays in `main.js`). No context doc; the user doc is [docs/ide-emulation.md](../../docs/ide-emulation.md).
+- **Terminal management core** — xterm.js + node-pty integration in `public/terminal-manager.js`. Its edges are documented (terminal-refresh, terminal-path-links, terminal-right-click, plain-terminal, panel-terminal; user doc [docs/terminal.md](../../docs/terminal.md)), the core is not. If you're working there, read the file directly.
+- **MCP / IDE emulation** — file diff panel, OSC 8 hyperlinks, etc. Lives in `public/file-panel.js`, `src/main/integrations/mcp/mcp-bridge.js` and `public/terminal-manager.js` (OSC 8 activation). Only the `mcp-diff-response` handler stays in `main.js`. No context doc; the user doc is [docs/ide-emulation.md](../../docs/ide-emulation.md).
 - **Remote hosts over SSH** — `src/main/remote/`. No context doc; the user doc is [docs/remote-hosts.md](../../docs/remote-hosts.md).
 - **Settings UI** — per-project + global, lives in `public/settings-panel.js`; the user doc is [docs/settings.md](../../docs/settings.md). Defaults come from `SETTING_DEFAULTS` in `public/setting-defaults.js`.
 - **Sidebar rendering details** — covered piecemeal in subagent-observability + session-cache; the full sidebar is `public/sidebar.js`. If you're doing UI work there, expect to read the file.
@@ -61,4 +61,4 @@ main-process modules under `src/main/<context>/`.
 
 When a feature lands, the corresponding context doc should change in the same PR. **If you can't decide which context owns a change, it probably means a new sub-system is emerging — write a new doc instead of stretching an existing one.**
 
-Pre-existing observations / nits found while writing these docs are captured in [_issues.md](_issues.md). They're not blockers but worth a follow-up when adjacent work happens.
+Follow-ups are listed in [_issues.md](_issues.md). They're not blockers but worth a follow-up when adjacent work happens.
