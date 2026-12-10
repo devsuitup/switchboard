@@ -37,6 +37,7 @@ jobs:
 
   lint:
     needs: changes
+    if: ${{ !cancelled() }}
     # Separate job, not an npm pre-hook: `npm run coverage` (below) has no
     # `precoverage`, so `pretest` never fired for it and lint silently never
     # ran in CI. A dedicated job can't be skipped by a future script rename —
@@ -50,21 +51,22 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           node-version: 20
           cache: npm
 
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: npm ci
 
       - name: Run ESLint
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: npm run lint
 
   deadcode:
     needs: changes
+    if: ${{ !cancelled() }}
     # see docs/development.md ("Dead-code report")
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -75,17 +77,17 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           node-version: 22
           cache: npm
 
       - name: Install dependencies without lifecycle scripts
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: npm ci --ignore-scripts
 
       - name: Check for unused files, exports and dependencies
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         shell: bash
         run: npx --no-install knip --no-progress --reporter markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -149,6 +151,7 @@ jobs:
 
   e2e:
     needs: changes
+    if: ${{ !cancelled() }}
     # see docs/e2e.md
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -159,7 +162,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           node-version: 22
           cache: npm
@@ -167,31 +170,31 @@ jobs:
       # postinstall runs electron-builder install-app-deps, which builds the
       # native modules for Electron's ABI; it swallows a failure, so check.
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: npm ci
 
       - name: Check the native modules load under Electron
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: ELECTRON_RUN_AS_NODE=1 npx electron -e "require('better-sqlite3'); require('node-pty')"
 
       - name: Install xvfb
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb
 
       - name: Build the viewer bundles
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: npm run bundle:codemirror && npm run bundle:mermaid
 
       - name: Run the journeys
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         env:
           CI: "true"
         run: xvfb-run -a -s "-screen 0 1920x1080x24" npm run e2e
 
       - name: Upload traces and screenshots
-        if: needs.changes.outputs.code == 'true' && (failure())
+        if: needs.changes.outputs.code != 'false' && (failure())
         uses: actions/upload-artifact@v4
         with:
           name: e2e-results
@@ -202,6 +205,7 @@ jobs:
 
   test:
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
 
@@ -220,19 +224,19 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
       - name: Install dependencies
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: npm ci
 
       # The sandbox tests that write from inside a real bwrap skip where
       # unprivileged user namespaces are refused; on Linux they must run.
       - name: Enable the real-sandbox tests
-        if: needs.changes.outputs.code == 'true' && (runner.os == 'Linux')
+        if: needs.changes.outputs.code != 'false' && (runner.os == 'Linux')
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
@@ -240,11 +244,11 @@ jobs:
           echo "SWITCHBOARD_REQUIRE_REAL_BWRAP=1" >> "$GITHUB_ENV"
 
       - name: Run tests with coverage
-        if: needs.changes.outputs.code == 'true' && (runner.os == 'Linux')
+        if: needs.changes.outputs.code != 'false' && (runner.os == 'Linux')
         run: npm run coverage
 
       - name: Run platform-specific tests
-        if: needs.changes.outputs.code == 'true' && (runner.os != 'Linux')
+        if: needs.changes.outputs.code != 'false' && (runner.os != 'Linux')
         run: node scripts/run-tests.js --platform-only
 
       # Gate only NEW/changed lines (patch coverage), not the whole codebase:
@@ -253,7 +257,7 @@ jobs:
       # on PRs only — os is pinned here too, or the windows-2022 leg would run
       # the same gate a second time with a different lcov path style.
       - name: Patch coverage gate (changed lines >= 80%)
-        if: needs.changes.outputs.code == 'true' && (matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request')
+        if: needs.changes.outputs.code != 'false' && (matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request')
         run: |
           python -m pip install --quiet diff_cover
           git fetch origin "${{ github.base_ref }}" --quiet

@@ -185,16 +185,16 @@ test('Test uses three PR cells and two main-push cells with stable context names
 
 test('Test runs on main and release branches and keeps real-bwrap, patch coverage, lint and e2e conditions', () => {
   assert.deepEqual(testWorkflow.on, { pull_request: { branches: ['main', 'release/*'] }, push: { branches: ['main', 'release/*'] } });
-  for (const id of ['lint', 'e2e', 'test']) assert.equal(testWorkflow.jobs[id].if, undefined, id);
+  for (const id of ['lint', 'e2e', 'test']) assert.equal(testWorkflow.jobs[id].if, '${{ !cancelled() }}', id);
   assert.equal(testWorkflow.jobs.changelog.if, "github.event_name == 'pull_request'");
   const steps = testWorkflow.jobs.test.steps;
   const bwrap = steps.find(step => step.name === 'Enable the real-sandbox tests');
-  assert.equal(bwrap.if, "needs.changes.outputs.code == 'true' && (runner.os == 'Linux')");
+  assert.equal(bwrap.if, "needs.changes.outputs.code != 'false' && (runner.os == 'Linux')");
   assert.match(bwrap.run, /SWITCHBOARD_REQUIRE_REAL_BWRAP=1/);
   assert.equal(steps.find(step => step.name?.startsWith('Patch coverage gate')).if,
-    "needs.changes.outputs.code == 'true' && (matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request')");
-  assert.equal(steps.find(step => step.run === 'npm run coverage').if, "needs.changes.outputs.code == 'true' && (runner.os == 'Linux')");
-  assert.equal(testWorkflow.jobs.e2e.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).if, "needs.changes.outputs.code == 'true' && (failure())");
+    "needs.changes.outputs.code != 'false' && (matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request')");
+  assert.equal(steps.find(step => step.run === 'npm run coverage').if, "needs.changes.outputs.code != 'false' && (runner.os == 'Linux')");
+  assert.equal(testWorkflow.jobs.e2e.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).if, "needs.changes.outputs.code != 'false' && (failure())");
 });
 
 test('Windows runs platform-only without coverage and Linux retains coverage', () => {
@@ -203,7 +203,7 @@ test('Windows runs platform-only without coverage and Linux retains coverage', (
   assert.ok(windows, 'Windows must have its own platform-only test step');
   assert.equal(windows.run, 'node scripts/run-tests.js --platform-only');
   const linux = steps.find(step => step.name === 'Run tests with coverage');
-  assert.equal(linux.if, "needs.changes.outputs.code == 'true' && (runner.os == 'Linux')");
+  assert.equal(linux.if, "needs.changes.outputs.code != 'false' && (runner.os == 'Linux')");
   assert.equal(linux.run, 'npm run coverage');
   assert.equal(testWorkflow.jobs.test.name, undefined);
 });
@@ -223,7 +223,7 @@ test('every matrix OS and a future OS run exactly one test step', () => {
   }
 });
 
-const codeGuard = "needs.changes.outputs.code == 'true'";
+const codeGuard = "needs.changes.outputs.code != 'false'";
 
 test('changes classifies full-history checkouts and defaults to code on operational errors', () => {
   const job = testWorkflow.jobs.changes;
@@ -247,7 +247,10 @@ for (const id of ['test', 'e2e', 'lint', 'deadcode']) {
   test(id + ' starts with its existing name and gates every step after checkout', () => {
     const job = testWorkflow.jobs[id];
     assert.equal(job.needs, 'changes', id + ' waits for classification');
-    assert.equal(job.if, undefined, id + ' must start even on docs-only PRs');
+    assert.equal(job.if, '${{ !cancelled() }}', id + ' must start even when changes fails');
+    for (const cancelled of [false, true]) {
+      assert.equal(vm.runInNewContext(job.if.slice(3, -2), { cancelled: () => cancelled }, { filename: workflowPath }), !cancelled);
+    }
     assert.equal(job.name, undefined);
     assert.equal(job['continue-on-error'], undefined);
     assert.equal(job.steps[0].uses, 'actions/checkout@v4');
@@ -256,7 +259,7 @@ for (const id of ['test', 'e2e', 'lint', 'deadcode']) {
       const label = id + ': ' + (step.name || step.uses);
       assert.ok(step.if?.startsWith(codeGuard), label + ' has the code guard');
       assert.equal(step['continue-on-error'], undefined, label);
-      for (const code of ['false', 'true']) {
+      for (const code of ['false', 'true', '', undefined]) {
         for (const os of ['Linux', 'Windows']) {
           const context = {
             needs: { changes: { outputs: { code } } }, runner: { os },
@@ -266,7 +269,7 @@ for (const id of ['test', 'e2e', 'lint', 'deadcode']) {
           const condition = step.if.replaceAll('matrix.node-version', 'matrix["node-version"]');
           const actual = vm.runInNewContext(condition, context, { filename: workflowPath });
           const prior = condition.slice(codeGuard.length).replace(/^ && /, '') || 'true';
-          const expected = code === 'true' && vm.runInNewContext(prior, context, { filename: workflowPath });
+          const expected = code !== 'false' && vm.runInNewContext(prior, context, { filename: workflowPath });
           assert.equal(actual, expected, label + ': ' + code + '/' + os);
         }
       }
@@ -305,7 +308,10 @@ test('docs-only requires a nonempty list wholly inside docs/ or .ai/', () => {
 test('PR classification skips only a complete docs diff and otherwise fails safe', () => {
   const { hasCodeChanges } = classifier();
   for (const diff of ['docs/a\0', '.ai/a\0', 'docs/a\nb\0.ai/c\0']) {
-    assert.equal(hasCodeChanges('pull_request', 'release/0.1', () => diff), false, JSON.stringify(diff));
+    assert.equal(hasCodeChanges('pull_request', 'release/0.1', (_, args) => {
+      if (args[0] === 'grep') throw Object.assign(new Error('no match'), { status: 1 });
+      return diff;
+    }), false, JSON.stringify(diff));
   }
   for (const diff of ['', 'docs/a', 'docs/a\0\0', null, 'docs/a\0main.js\0', 'CHANGELOG.md\0']) {
     assert.equal(hasCodeChanges('pull_request', 'main', () => diff), true, JSON.stringify(diff));
@@ -327,7 +333,12 @@ function runClassifierCli(diff, event = 'pull_request', base = 'release/0.1') {
   const module = { exports: {} };
   const fakeRequire = id => {
     assert.equal(id, 'node:child_process');
-    return { execFileSync: (...args) => { calls.push(args); if (diff instanceof Error) throw diff; return diff; } };
+    return { execFileSync: (...args) => {
+      calls.push(args);
+      if (args[1][0] === 'grep') throw Object.assign(new Error('no match'), { status: 1 });
+      if (diff instanceof Error) throw diff;
+      return diff;
+    } };
   };
   fakeRequire.main = module;
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
@@ -340,7 +351,7 @@ function runClassifierCli(diff, event = 'pull_request', base = 'release/0.1') {
 test('the CLI diffs the base merge-point with NUL paths and both sides of renames', () => {
   const { calls, output } = runClassifierCli('docs/a\0.ai/b\0');
   assert.deepEqual(output, ['false']);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.filter(([, args]) => args[0] === 'diff').length, 1);
   assert.equal(calls[0][0], 'git');
   assert.deepEqual(Array.from(calls[0][1]), ['diff', '--name-only', '--no-renames', '-z', 'origin/release/0.1...HEAD', '--']);
   assert.equal(calls[0][2].encoding, 'utf8');
@@ -380,5 +391,50 @@ test('the workflow wrapper defaults to true for failed or malformed classifier o
     }
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('docs referenced by tests require heavy checks for full and split paths', () => {
+  const { hasCodeChanges } = classifier();
+  for (const [doc, reference] of [
+    ['docs/settings.md', 'docs/settings.md'],
+    ['.ai/contexts/ipc-bridge.md', 'ipc-bridge.md'],
+  ]) {
+    const lookups = [];
+    const git = (_, args) => {
+      if (args[0] === 'diff') return doc + '\0';
+      lookups.push(args);
+      if (args.some((arg, i) => arg === '-e' && args[i + 1] === reference)) return 'test/consumer.test.js\0';
+      throw Object.assign(new Error('no match'), { status: 1 });
+    };
+    assert.equal(hasCodeChanges('pull_request', 'main', git), true, doc + ' is consumed by a test');
+    assert.equal(lookups.length, 1);
+    assert.equal(lookups[0][0], 'grep');
+    assert.equal(lookups[0].at(-1), 'test/');
+    assert.ok(lookups[0].includes('-F'));
+  }
+});
+
+test('unreferenced docs skip heavy checks but grep failures require them', () => {
+  const { hasCodeChanges } = classifier();
+  for (const failure of [null, Object.assign(new Error('no match'), { status: 1 }),
+    Object.assign(new Error('fatal grep'), { status: 2 }), new Error('timeout')]) {
+    const git = (_, args) => {
+      if (args[0] === 'diff') return 'docs/unreferenced.md\0';
+      if (failure) throw failure;
+      return '';
+    };
+    assert.equal(hasCodeChanges('pull_request', 'main', git), failure !== null && failure.status !== 1,
+      failure?.message || 'empty grep output');
+  }
+});
+
+test('real test references keep settings and IPC documentation in heavy CI', () => {
+  const { hasCodeChanges } = classifier();
+  const { execFileSync } = require('node:child_process');
+  for (const doc of ['docs/settings.md', '.ai/contexts/ipc-bridge.md']) {
+    const git = (command, args, options) => args[0] === 'diff' ? doc + '\0' :
+      execFileSync(command, args, { ...options, cwd: path.join(__dirname, '..') });
+    assert.equal(hasCodeChanges('pull_request', 'main', git), true, doc);
   }
 });
