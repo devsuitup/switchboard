@@ -22,7 +22,7 @@ excluded from rewriting and VM loader inference when their consumer stays in pla
 consumer keeps relative rewrites to unmapped files, including workers with the same basename;
 `ROOT` anchors retain the root-relative target. Bare moved basenames in standalone literals
 (including renderer filename arrays) warn and stay unchanged when another unmapped scanned
-file shares the basename. Exact move-map keys and destinations remain supported.
+file shares the basename. Path-qualified move-map keys and destinations remain supported.
 Move maps are copied to null-prototype objects at both public entry points; inherited object
 properties never name moves. The scanner excludes its own script and `module-paths.js`.
 
@@ -37,9 +37,10 @@ inference, not lexical scope or interprocedural analysis; computed loaders and s
 contexts still need review. Strings, regex patterns and cooked template elements containing
 quoted moved references warn without changing their embedded assertions. Regex patterns are
 tokenised (`regexText`): `'`, `"`, `\'`, `\"`, `\x27`, `\x22` and classes made only of those
-forms become one canonical quote, so mixed delimiters still pair; escaped non-word characters
-read as themselves. Other classes (ranges, negation, any non-quote member) and other escapes
-(`\s`, `\\`, `'`) are opaque and contribute no literal text. References resolve
+forms become one canonical quote, so mixed delimiters still pair. Escaped non-word characters
+read as themselves, including `\\` as a literal backslash. Other classes (ranges, negation,
+any non-quote member) become an opaque space. Other backslash escapes (for example `\s`)
+consume the backslash and next character as a space; the remaining pattern is still scanned. References resolve
 from the test and the root only, so an assertion on a moved module's require of a module that
 stays put does not warn.
 
@@ -56,9 +57,10 @@ It uses Git 2.24-compatible commands. Shallow checkouts, archives without `.git`
 print a clear history-validation `SKIP`. The test suite calls the exported `checkBlameIgnore`
 on the actual repository root; the full-history CI matrix validates the real entries after rebases.
 Malformed or abbreviated entries report that a full 40-hex SHA is required (exit 1); Git command
-errors, including failed `git show` reads, report history-validation failures separately (exit 2).
-Reachability status 1 is a bad entry; spawn errors (including ENOENT/timeouts), signal termination
-and merge-base statuses other than 0/1 throw, producing exit 2 rather than a stale-entry warning.
+errors in the history probe, MERGE_HEAD lookup or `git show` report validation failures (exit 2).
+A nonzero `cat-file` status or reachability status 1 is a bad entry (exit 1). After the initial
+Git-availability probe, spawn errors (including ENOENT/timeouts), signal termination and
+merge-base statuses other than 0/1 throw, producing exit 2 rather than a stale-entry warning.
 Both history validation and fixture Git commands strip inherited `GIT_*` and `HUSKY*` variables
 to prevent pre-commit environment state from redirecting their repository or index.
 Refresh entries after rebases and prefer merging main, as documented in the move procedure.
