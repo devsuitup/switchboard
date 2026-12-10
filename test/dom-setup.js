@@ -181,6 +181,7 @@ function setupSidebarDom({ loadTaskRegistry = true, indexOrder = false } = {}) {
     evalInWindow(dom, path.join(PUBLIC_DIR, 'app-dialogs.js'));
     evalInWindow(dom, path.join(PUBLIC_DIR, 'app-notices.js'));
     if (loadTaskRegistry) evalInWindow(dom, path.join(PUBLIC_DIR, 'task-registry.js'));
+    evalInWindow(dom, path.join(PUBLIC_DIR, 'session-selection.js'));
     evalInWindow(dom, path.join(PUBLIC_DIR, 'sidebar.js'));
     evalInWindow(dom, path.join(PUBLIC_DIR, 'remote-activity-ui.js'));
     evalInWindow(dom, path.join(PUBLIC_DIR, 'local-transcript-adapter.js'));
