@@ -2502,6 +2502,7 @@ function rebindSidebarEvents(projects) {
       item.classList.add('disabled');
       item.title = 'Project path no longer exists — use "Change path" to fix';
       item.onclick = () => {};
+      item.querySelector('.session-select-box')?.remove();
       return;
     }
 
@@ -2937,7 +2938,7 @@ function isDormantSession(sessionId) {
 
 // see .ai/contexts/session-selection.md
 function isSelectableItem(item) {
-  return !item.dataset.subagent && !item.classList.contains('is-terminal');
+  return !item.dataset.subagent && !item.classList.contains('is-terminal') && !item.closest('.project-group.missing');
 }
 
 function visibleSelectableItems() {
@@ -2945,6 +2946,7 @@ function visibleSelectableItems() {
     if (!isSelectableItem(item)) return false;
     for (let el = item.parentElement; el && el !== sidebarContent; el = el.parentElement) {
       if (el.classList.contains('collapsed') || el.style.display === 'none') return false;
+      if (el.previousElementSibling?.matches('.project-header.collapsed, .worktree-header.collapsed')) return false;
     }
     return true;
   });
@@ -2989,6 +2991,8 @@ sessionSelection.onChange(paintSessionSelection);
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || sessionSelection.size() === 0) return;
   if (activeSessionContextMenu || document.querySelector('.modal-overlay')) return;
+  const scope = sidebarContent.closest('#sidebar') || sidebarContent;
+  if (!scope.contains(document.activeElement)) return;
   sessionSelection.clear();
 });
 

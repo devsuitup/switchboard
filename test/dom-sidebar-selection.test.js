@@ -77,16 +77,83 @@ test('selection survives a re-render', t => {
   assert.equal(document.getElementById('si-B').classList.contains('selected'), false);
 });
 
-test('Escape clears, except under a modal or the context menu', t => {
-  const { click, sel, window, document } = setup(t);
-  click('A', { ctrlKey: true });
-  const overlay = document.createElement('div');
+function focusInSidebar({ document }) {
+  const button = document.createElement('button');
+  document.getElementById('sidebar-content').append(button);
+  button.focus();
+  return button;
+}
+
+function escape({ window, document }, target = document) {
+  target.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+}
+
+test('Escape clears, except under a modal', t => {
+  const ctx = setup(t);
+  ctx.click('A', { ctrlKey: true });
+  focusInSidebar(ctx);
+  const overlay = ctx.document.createElement('div');
   overlay.className = 'modal-overlay';
-  document.body.append(overlay);
-  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  assert.equal(sel.size(), 1);
+  ctx.document.body.append(overlay);
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 1);
   overlay.remove();
-  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 0);
+  assert.equal(ctx.document.getElementById('sidebar-content').classList.contains('selecting'), false);
+});
+
+test('Escape keeps the selection while the session context menu is open', t => {
+  const ctx = setup(t);
+  ctx.click('A', { ctrlKey: true });
+  focusInSidebar(ctx);
+  ctx.window.showSessionContextMenu({ clientX: 10, clientY: 10 }, 'B');
+  assert.ok(ctx.document.querySelector('.session-context-menu, [role="menu"]'), 'the menu is open');
+  escape(ctx, ctx.document.querySelector('.session-context-menu, [role="menu"]'));
+  assert.equal(ctx.sel.size(), 1);
+});
+
+test('Escape with focus outside the sidebar keeps the selection', t => {
+  const ctx = setup(t);
+  ctx.click('A', { ctrlKey: true });
+  const input = ctx.document.createElement('input');
+  ctx.document.body.append(input);
+  input.focus();
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 1);
+});
+
+test('shift-click skips rows hidden by a collapsed project header', t => {
+  const ctx = setupSidebarDom();
+  t.after(() => ctx.destroy());
+  const modified = new Date().toISOString();
+  const rows = ['A', 'B', 'C'].map(sessionId => ({ sessionId, projectPath: '/p-' + sessionId, summary: sessionId, modified }));
+  for (const row of rows) ctx.window.sessionMap.set(row.sessionId, row);
+  ctx.window.cachedAllProjects = rows.map(row => makeSampleProject({ projectPath: row.projectPath, sessions: [row] }));
+  ctx.sidebar.renderProjects(ctx.window.cachedAllProjects, true);
+  ctx.window.openSession = () => {};
+  const sel = ctx.window.sessionSelection;
+  sel.clear();
+  const order = [...ctx.document.querySelectorAll('#sidebar-content .session-item')].map(el => el.dataset.sessionId);
+  const middle = ctx.document.getElementById('si-' + order[1]);
+  middle.closest('.project-group').querySelector('.project-header').classList.add('collapsed');
+  const click = (id, init) => ctx.document.getElementById('si-' + id)
+    .dispatchEvent(new ctx.window.MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+  click(order[0], { ctrlKey: true });
+  click(order[2], { shiftKey: true });
+  assert.deepEqual(order.map(id => sel.has(ctx.window.sessionMap.get(id))), [true, false, true]);
+});
+
+test('rows under a missing project are not selectable', t => {
+  const ctx = setupSidebarDom();
+  t.after(() => ctx.destroy());
+  const row = { sessionId: 'M', projectPath: '/gone', summary: 'M', modified: new Date().toISOString() };
+  ctx.window.sessionMap.set('M', row);
+  ctx.window.cachedAllProjects = [makeSampleProject({ projectPath: '/gone', missing: true, sessions: [row] })];
+  ctx.sidebar.renderProjects(ctx.window.cachedAllProjects, true);
+  const sel = ctx.window.sessionSelection;
+  sel.clear();
+  ctx.document.getElementById('si-M').dispatchEvent(new ctx.window.MouseEvent('click', { bubbles: true, ctrlKey: true }));
   assert.equal(sel.size(), 0);
-  assert.equal(document.getElementById('sidebar-content').classList.contains('selecting'), false);
+  assert.equal(ctx.document.querySelector('#si-M .session-select-box'), null);
 });
