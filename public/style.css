@@ -7014,3 +7014,42 @@ body.window-frameless :is(.new-session-popover, .terminal-context-menu, .new-ses
   opacity: .45;
   cursor: default;
 }
+
+/* see .ai/contexts/session-selection.md */
+#session-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--text-divider);
+  font-size: 12px;
+  color: var(--text-body);
+}
+
+#session-selection-bar[hidden] {
+  display: none;
+}
+
+#session-selection-bar .session-selection-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#session-selection-bar button {
+  cursor: pointer;
+  font: inherit;
+  color: var(--text-body);
+  background: none;
+  border: 1px solid var(--text-divider);
+  border-radius: 4px;
+  padding: 2px 8px;
+}
+
+#session-selection-bar button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}

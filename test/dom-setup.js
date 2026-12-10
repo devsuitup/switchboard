@@ -28,6 +28,7 @@ const INDEX_HTML = `<!DOCTYPE html>
 <html>
   <body>
     <div id="sidebar-content"></div>
+    <div id="session-selection-bar" hidden></div>
     <div id="stats-content"></div>
     <div id="memory-content"></div>
     <div id="placeholder"></div>

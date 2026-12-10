@@ -236,7 +236,7 @@ async function prepareOlderArchive(rows) {
   return { ok: true, plans, refusals, kept };
 }
 
-async function archiveSessionRows(rows, olderRule) {
+async function archiveSessionRows(rows, olderRule, { listNames = false } = {}) {
   const prepare = olderRule ? prepareOlderArchive : window.planSessionArchive;
   const confirmed = await confirmSessionArchivePlan(rows, await prepare(rows), async prepared => {
     if (olderRule && !prepared.plans.length) {
@@ -246,11 +246,13 @@ async function archiveSessionRows(rows, olderRule) {
       return null;
     }
     const targets = prepared.plans.flatMap(({ plan }) => plan.targets);
-    if (!targets.length && !olderRule) return { archiveSessions: true };
+    if (!targets.length && !olderRule && !listNames) return { archiveSessions: true };
     const running = targets.filter(target => !target.attach).length;
     const question = olderRule ? `Archive ${prepared.plans.length} older session${prepared.plans.length === 1 ? '' : 's'}?`
       : rows.length === 1 ? 'Archive this session?' : `Archive ${rows.length} sessions?`;
-    const messageParts = [question, ...(olderRule ? [olderRule, ...olderArchiveParts('To archive:', prepared.plans),
+    const messageParts = [question,
+      ...(listNames ? rows.map(session => [{ session, label: cleanDisplayName(session.name || session.aiTitle || session.summary) || session.sessionId }]) : []),
+      ...(olderRule ? [olderRule, ...olderArchiveParts('To archive:', prepared.plans),
         ...olderArchiveParts('Kept:', prepared.kept), ...olderArchiveParts('Refused:', prepared.refusals),
         'Kept and refused sessions stay unarchived. Undo restores archived rows.'] : []),
         ...(running ? [`${running} running process${running === 1 ? '' : 'es'} will be stopped first.`] : []),
@@ -300,6 +302,7 @@ async function archiveSessionRows(rows, olderRule) {
     message: olderArchiveList(`${kept.length} kept because:`, kept) });
   pollActiveSessions();
   Promise.resolve(loadProjects()).catch(error => { if (!loadProjects.state?.reportedErrors?.has(error)) console.warn('[switchboard] project reload failed', error); });
+  return true;
 }
 
 function folderId(projectPath, remoteAlias) {
@@ -2985,6 +2988,73 @@ function handleSessionSelectClick(e = {}, item, session) {
     return true;
   }
   return false;
+}
+
+// see .ai/contexts/session-selection.md
+const SESSION_GROUP_ACTIONS = [
+  {
+    id: 'archive',
+    label: 'Archive',
+    eligible: session => (session.archived ? 'already archived'
+      : archivingSessionIds.has(session.sessionId) ? 'already being archived' : true),
+    run: async rows => {
+      if (await archiveSessionRows(rows, undefined, { listNames: true })) sessionSelection.clear();
+    },
+  },
+];
+
+let sessionSelectionActionBusy = false;
+
+async function runSessionGroupAction(action) {
+  if (sessionSelectionActionBusy) return;
+  const rows = sessionSelection.sessions().filter(session => action.eligible(session) === true);
+  if (!rows.length) return;
+  sessionSelectionActionBusy = true;
+  renderSelectionBar();
+  try {
+    await action.run(rows);
+  } finally {
+    sessionSelectionActionBusy = false;
+    renderSelectionBar();
+  }
+}
+
+function renderSelectionBar() {
+  const bar = document.getElementById('session-selection-bar');
+  if (!bar) return;
+  const total = sessionSelection.size();
+  bar.hidden = total === 0;
+  bar.replaceChildren();
+  if (!total) return;
+  const selected = sessionSelection.sessions();
+  const visible = visibleSelectableItems().filter(item => {
+    const session = sessionMap.get(item.dataset.sessionId);
+    return session && sessionSelection.has(session);
+  }).length;
+  const hidden = total - visible;
+  const count = document.createElement('span');
+  count.className = 'session-selection-count';
+  count.textContent = `${total} selected${hidden > 0 ? ` · ${hidden} hidden` : ''}`;
+  bar.appendChild(count);
+  for (const action of SESSION_GROUP_ACTIONS) {
+    const eligible = selected.filter(session => action.eligible(session) === true).length;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `session-selection-action session-selection-${action.id}`;
+    btn.textContent = eligible !== selected.length ? `${action.label} (${eligible})` : action.label;
+    btn.disabled = sessionSelectionActionBusy || eligible === 0;
+    btn.addEventListener('click', () => runSessionGroupAction(action));
+    bar.appendChild(btn);
+  }
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'session-selection-clear';
+  close.title = 'Clear selection';
+  close.setAttribute('aria-label', 'Clear selection');
+  close.textContent = '×';
+  close.disabled = sessionSelectionActionBusy;
+  close.addEventListener('click', () => sessionSelection.clear());
+  bar.appendChild(close);
 }
 
 sessionSelection.onChange(paintSessionSelection);
