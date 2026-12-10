@@ -47,7 +47,7 @@ test('the deadcode CI job runs on Node 22 Linux and fails on any finding', () =>
   const job = jobs.deadcode;
   assert.ok(job, 'test.yml has a deadcode job');
   assert.equal(job['runs-on'], 'ubuntu-latest');
-  assert.equal(job.if, undefined, 'it reports on pull requests and pushes alike');
+  assert.equal(job.if, '${{ !cancelled() }}', 'it reports on PRs and pushes even when changes fails');
   assert.equal(job.strategy, undefined, 'one cell only');
   const setup = job.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
   assert.equal(setup.with['node-version'], 22);
