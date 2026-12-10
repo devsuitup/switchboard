@@ -338,3 +338,5 @@ reach a release branch by a direct push.
   the bump branch's own commit, which is not on the release branch.
 - **A backport, then a cut.** The next cut from `main` brings the original
   fix again; check that its `CHANGELOG.md` entry appears once.
+
+<!-- ci docs-only probe, do not merge -->
