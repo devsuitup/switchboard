@@ -3023,7 +3023,7 @@ function renderSelectionBar() {
   const bar = document.getElementById('session-selection-bar');
   if (!bar) return;
   const total = sessionSelection.size();
-  bar.hidden = total === 0;
+  bar.hidden = total === 0 || sidebarContent.style.display === 'none';
   bar.replaceChildren();
   if (!total) return;
   const selected = sessionSelection.sessions();

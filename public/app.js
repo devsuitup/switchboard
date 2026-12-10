@@ -3495,6 +3495,7 @@ document.querySelectorAll('.sidebar-tab').forEach(tab => {
       memoryContent.style.display = '';
       loadMemories();
     }
+    renderSelectionBar();
   });
 });
 

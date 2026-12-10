@@ -76,6 +76,34 @@ test('cancel archives nothing and keeps the selection', async t => {
   assert.equal(ctx.sel.size(), 2);
 });
 
+test('the bar is hidden while the sessions list is hidden and the selection is kept', t => {
+  const ctx = setup(t);
+  ctx.sel.add([ctx.window.sessionMap.get('A')]);
+  assert.equal(bar(ctx).hidden, false);
+  ctx.window.sidebarContent.style.display = 'none';
+  ctx.window.renderSelectionBar();
+  assert.equal(bar(ctx).hidden, true);
+  assert.equal(ctx.sel.size(), 1);
+  ctx.window.sidebarContent.style.display = '';
+  ctx.window.renderSelectionBar();
+  assert.equal(bar(ctx).hidden, false);
+});
+
+test('rows hidden from the list are still named and archived', async t => {
+  const ctx = setup(t);
+  ctx.sel.add([ctx.window.sessionMap.get('A'), ctx.window.sessionMap.get('B')]);
+  ctx.sidebar.renderProjects([makeSampleProject({ sessions: [ctx.window.sessionMap.get('A')] })], true);
+  assert.match(bar(ctx).textContent, /1 hidden/);
+  button(ctx, 'Archive').click();
+  await settle();
+  const overlay = ctx.document.querySelector('.modal-overlay');
+  assert.match(overlay.textContent, /Summary A/);
+  assert.match(overlay.textContent, /Summary B/);
+  overlay.querySelector('.choice-dialog-confirm').click();
+  await settle();
+  assert.deepEqual(ctx.calls, [['archive', 'A', 1], ['archive', 'B', 1]]);
+});
+
 test('single-row archive of an idle row still has no dialog', async t => {
   const ctx = setup(t);
   await ctx.document.querySelector('#si-A .session-archive-btn').onclick({ stopPropagation() {} });
