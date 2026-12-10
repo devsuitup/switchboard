@@ -2992,9 +2992,10 @@ document.addEventListener('keydown', e => {
   if (e.key !== 'Escape' || sessionSelection.size() === 0) return;
   if (activeSessionContextMenu || document.querySelector('.modal-overlay')) return;
   const scope = sidebarContent.closest('#sidebar') || sidebarContent;
-  if (!scope.contains(document.activeElement)) return;
+  const focus = document.activeElement;
+  if (focus && focus !== document.body && !scope.contains(focus)) return;
   sessionSelection.clear();
-});
+}, true);
 
 function buildSessionItem(session) {
   const item = document.createElement('div');

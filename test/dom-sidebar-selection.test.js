@@ -109,14 +109,23 @@ test('Escape keeps the selection while the session context menu is open', t => {
   focusInSidebar(ctx);
   ctx.window.showSessionContextMenu({ clientX: 10, clientY: 10 }, 'B');
   assert.ok(ctx.document.querySelector('.session-context-menu, [role="menu"]'), 'the menu is open');
-  escape(ctx, ctx.document.querySelector('.session-context-menu, [role="menu"]'));
+  focusInSidebar(ctx);
+  escape(ctx);
   assert.equal(ctx.sel.size(), 1);
 });
 
-test('Escape with focus outside the sidebar keeps the selection', t => {
+test('Escape clears when a click left focus on the body', t => {
   const ctx = setup(t);
   ctx.click('A', { ctrlKey: true });
-  const input = ctx.document.createElement('input');
+  assert.equal(ctx.document.activeElement, ctx.document.body);
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 0);
+});
+
+test('Escape with focus in a textarea outside the sidebar keeps the selection', t => {
+  const ctx = setup(t);
+  ctx.click('A', { ctrlKey: true });
+  const input = ctx.document.createElement('textarea');
   ctx.document.body.append(input);
   input.focus();
   escape(ctx);
