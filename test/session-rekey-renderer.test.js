@@ -101,7 +101,7 @@ const inventory = {
   'setting-defaults.js': { SETTING_DEFAULTS: 'constant', THEME_CHOICES: 'constant' },
   'shortcuts.js': { DEFAULT_SHORTCUTS: 'constant', FIXED_SHORTCUTS: 'constant', SHORTCUT_DEFS: 'constant' },
   'sidebar.js': { archivingSessionIds: 'archiveLock', archivingGroupIds: 'unkeyed', remappingProjectPaths: 'unkeyed', deletingWorktreePaths: 'unkeyed',
-    SUBAGENT_TYPE_COLORS: 'constant', searchGroupChoices: 'unkeyed', pendingSubagentRest: 'unkeyed', deletingProjectKeys: 'unkeyed',
+    SUBAGENT_TYPE_COLORS: 'constant', SESSION_GROUP_ACTIONS: 'constant', searchGroupChoices: 'unkeyed', pendingSubagentRest: 'unkeyed', deletingProjectKeys: 'unkeyed',
     projectDeletionOperations: 'unkeyed', completedProjectDeletionKeys: 'unkeyed', projectDeletionRestoreTargets: 'unkeyed',
     projectDeletionWriteKeys: 'unkeyed', sidebarScheduleRuns: 'snapshot' },
   'terminal-manager.js': { terminalWriteBuffers: terminal, lastFlushAt: terminal, renderStats: terminal, hiddenAccumulators: terminal,

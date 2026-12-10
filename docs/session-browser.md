@@ -321,6 +321,29 @@ when the whole conversation is archived.
   the rows this click archived. Stopped processes stay stopped. Archived
   sessions are also listed with the **Show archived sessions** filter.
 
+### Select several sessions
+
+Hold **Ctrl** (**Cmd** on macOS) and click a session row to select it, or hold
+**Shift** and click to select every visible row between the last one you
+clicked and this one. Rows hidden in a collapsed group or behind **+ N older**
+are skipped. Subagent rows, plain terminals and rows of a missing project
+cannot be selected.
+
+While something is selected, every selectable row shows a checkbox and a plain
+click toggles the row instead of opening it. A bar at the bottom of the sidebar
+shows the count, for example `5 selected · 2 hidden` when a search or filter
+hides some of them, with **Archive**, **Delete** and **×**. Selected rows stay
+selected when search, filters or tabs hide them, and the action applies to all
+of them. **×**, or **Esc** with focus in the sidebar and no dialog open, clears
+the selection; it is also cleared after an action.
+
+- **Archive** asks once, listing every session by name, then archives them as
+  Archive does for a group. A live background job refuses the whole batch and
+  keeps the selection.
+- **Delete** asks once, listing the sessions to delete and those set aside with
+  the reason. A running session, a remote one or one Delete would refuse is set
+  aside, never stopped. Deletion is permanent, as for a single row.
+
 ### Archive a folder
 
 **Archive folder** first checks for background jobs; a running job or an

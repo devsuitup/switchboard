@@ -18,6 +18,7 @@ Switchboard is an **Electron desktop app**: renderer + main-process, no Domain/A
 | Move a module (codemod, VM stub inference, layout checks) | [contexts/module-moves.md](contexts/module-moves.md) |
 | Change the managed browser library (lifecycle, Linux identity/lock, test-pr cleanup) | [contexts/managed-browser.md](contexts/managed-browser.md) |
 | Change the app theme (Dark/Light/System, color tokens, terminal palette) | [contexts/theme.md](contexts/theme.md) |
+| Change multi-selection in the sidebar or its group actions | [contexts/session-selection.md](contexts/session-selection.md) |
 | Change trigger files (command injection into open PTYs, results) | [contexts/trigger-watcher.md](contexts/trigger-watcher.md) |
 | Change the renderer's modal stack or its question dialogs (`appConfirm`, `appChoose`) | [contexts/app-dialogs.md](contexts/app-dialogs.md) |
 | Change schedule cron / `.md` files / schedule spawn | [contexts/schedule-runner.md](contexts/schedule-runner.md) |

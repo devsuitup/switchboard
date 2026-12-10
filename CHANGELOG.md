@@ -4,6 +4,9 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+### New
+- Select several sessions in the sidebar with Ctrl/Cmd+click, or a range with Shift+click, then **Archive** or **Delete** them all at once from the bar at the bottom; Escape or **×** clears the selection. Delete sets aside sessions that are running or cannot be deleted and says why, instead of stopping them.
+
 ## v0.1.0-beta.6 — 2026-12-04
 
 ### New

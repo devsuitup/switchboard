@@ -38,6 +38,7 @@ main-process modules under `src/main/<context>/`.
 | The Linux updater restart, environment, lock retry, manual restart notice | [updater-relaunch](updater-relaunch.md) |
 | The build/release workflow: matrix per event, strict publish, release notes, the PR-title check | [build-release](build-release.md) |
 | The app theme: Dark/Light/System, the color tokens, the light terminal palette | [theme](theme.md) |
+| Multi-selecting sidebar sessions and the bulk Archive/Delete actions | [session-selection](session-selection.md) |
 
 ## Reading order for a new contributor (~30 min)
 
