@@ -10,6 +10,10 @@ window.sessionSelection = (() => {
     const ids = rowSessionIds(session);
     return entries.findIndex(entry => ids.some(id => entry.has(id)));
   };
+  const matching = session => {
+    const ids = rowSessionIds(session);
+    return entries.filter(entry => ids.some(id => entry.has(id)));
+  };
   const resolve = entry => {
     for (const id of entry) {
       const session = sessionMap.get(id);
@@ -21,17 +25,21 @@ window.sessionSelection = (() => {
   const api = {
     anchor: null,
     toggle(session) {
-      const i = indexOf(session);
-      if (i === -1) entries.push(new Set(rowSessionIds(session)));
-      else entries.splice(i, 1);
+      const hits = matching(session);
+      if (hits.length === 0) entries.push(new Set(rowSessionIds(session)));
+      else hits.forEach(entry => entries.splice(entries.indexOf(entry), 1));
       api.anchor = session;
       notify();
     },
     add(sessions) {
       for (const session of sessions) {
-        const i = indexOf(session);
-        if (i === -1) entries.push(new Set(rowSessionIds(session)));
-        else rowSessionIds(session).forEach(id => entries[i].add(id));
+        const hits = matching(session);
+        const merged = new Set(rowSessionIds(session));
+        hits.forEach(entry => {
+          entry.forEach(id => merged.add(id));
+          entries.splice(entries.indexOf(entry), 1);
+        });
+        entries.push(merged);
       }
       notify();
     },

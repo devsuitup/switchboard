@@ -52,3 +52,42 @@ test('clear empties and notifies', t => {
   assert.equal(calls, 1);
   assert.equal(w.sessionSelection.size(), 0);
 });
+
+test('one toggle deselects a row that merged two selected conversations', t => {
+  const w = setup(t);
+  const a = { sessionId: 'A' };
+  const b = { sessionId: 'B' };
+  w.sessionMap.set('A', a);
+  w.sessionMap.set('B', b);
+  w.sessionSelection.toggle(a);
+  w.sessionSelection.toggle(b);
+  const merged = { sessionId: 'B', mergedMemberIds: ['A'] };
+  w.sessionMap.set('A', merged);
+  w.sessionMap.set('B', merged);
+  w.sessionSelection.toggle(merged);
+  assert.equal(w.sessionSelection.has(merged), false);
+  assert.equal(w.sessionSelection.size(), 0);
+});
+
+test('add of a row extending an existing entry keeps one entry', t => {
+  const w = setup(t);
+  const a = { sessionId: 'A' };
+  w.sessionMap.set('A', a);
+  w.sessionSelection.add([a]);
+  const merged = { sessionId: 'B', mergedMemberIds: ['A'] };
+  w.sessionMap.set('A', merged);
+  w.sessionMap.set('B', merged);
+  w.sessionSelection.add([merged]);
+  assert.equal(w.sessionSelection.size(), 1);
+});
+
+test('anchor is the last toggled session', t => {
+  const w = setup(t);
+  const a = { sessionId: 'A' };
+  const b = { sessionId: 'B' };
+  w.sessionMap.set('A', a);
+  w.sessionMap.set('B', b);
+  w.sessionSelection.toggle(a);
+  w.sessionSelection.toggle(b);
+  assert.equal(w.sessionSelection.anchor, b);
+});
