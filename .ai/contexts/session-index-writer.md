@@ -269,11 +269,15 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
   `renameSession` updates name, current cached summary and FTS title together; `rekeySessionMeta` uses current
   predecessor/head values and per-field revision precedence.
 - `hideProject` deduplicates current visibility/kinds; `unhideProject` / `revealAddedProject` / `clearArchivedEntry`
-  merge current visibility/archive/offer state. `undoArchiveProjectFolders` validates all timestamps and restores prior
+  merge current visibility/archive/offer state. `revealAddedProject` also unions the local path into the durable
+  `addedProjects` setting in the same transaction, deduplicating by local visibility identity. This records explicit
+  Add intent independently of SDK session visibility and automatically seeded schedule registration. `undoArchiveProjectFolders` validates all timestamps and restores prior
   offers atomically, ACKing exact `disabledByArchive` lists for main-side re-enable. `beginOffer` / `completeOffer`
   compare selected current offers; conflicts are explicit; `dismissReenableOffer` uses current state.
 - `beginArchive` / `completeArchive` merge current archive/offers around external schedule effects; completion conflicts
-  report partial effects. `recordRemap` merges folder remaps before external atomic JSONL rewrite, then `completeRemap`
+  report partial effects. `recordRemap` merges folder remaps and replaces every `addedProjects`
+  entry equal to the old path under the local visibility normalizer (including Windows long-path lookup) in the same
+  SQL transaction before external atomic JSONL rewrite, then `completeRemap`
   explicitly ACKs completion. Filesystem work stays on main outside SQL.
 - `cleanupWorktree` selects current matching rows, deletes in bounded units, then merges visibility/archive cleanup.
   Remove every local hidden entry equal under `visibilityPath`, resolving Windows 8.3 forms from long forms captured

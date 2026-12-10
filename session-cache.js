@@ -1163,6 +1163,9 @@ function buildProjectsFromCache(showArchived, { longPath = null } = {}) {
   }
   const hiddenSdkIds = hiddenSdkSessionIds(cachedRows, global, mergedChildrenByParent, rollup);
   const sdkOnlyProjectKeys = new Set();
+  const added = getSetting('addedProjects');
+  const normalizeAddedPath = require('./public/worktree-nesting').longVisibilityPath(longPath);
+  const addedProjects = new Set((Array.isArray(added) ? added : []).map(projectPath => normalizeAddedPath(projectPath)));
 
   const cachedById = new Map(cachedRows.map(r => [r.sessionId, r]));
   const projectionSources = new Map(cachedRows.map(row => [row.sessionId.toLowerCase(), row]));
@@ -1322,7 +1325,7 @@ function buildProjectsFromCache(showArchived, { longPath = null } = {}) {
         if (!projectPath) continue;
         if (hidden(alias, projectPath)) continue;
         const key = groupKey(alias, projectPath);
-        if (projectMap.has(key) || (alias === null && sdkOnlyProjectKeys.has(key))) continue;
+        if (projectMap.has(key) || (alias === null && sdkOnlyProjectKeys.has(key) && !addedProjects.has(normalizeAddedPath(projectPath)))) continue;
         // For a placeholder the on-disk name IS the ground truth — re-encoding
         // the lossy decode could diverge from it (>200-char hashed names).
         const bare = placeholder ? d.name : encodeProjectPath(projectPath);
