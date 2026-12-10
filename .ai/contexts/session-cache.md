@@ -781,7 +781,7 @@ The Projects read path builds sidebar snapshots while the writer owns durable in
 - `session_cache.entrypoint` is the first user record's string (`cli`, `sdk-cli`, `sdk-py`, `sdk-ts`), overridden by any user `cli`; missing/non-string means '', not SDK (including pre-seeded schedules), and NULL means unread. Readers diverge for a pre-seeded session later typed into: `readSessionEntrypoint` stores '' while `readSessionFile` reports `cli`. Codex stores '' or `sdk-codex-exec` for `originator: codex_exec`; see [cli-harnesses.md](cli-harnesses.md), "Codex adapter".
 - Adding `entrypoint` never wipes cache; NULL stays visible. `backfillEntrypoints` starts from `get-projects` once per process, yielding every 200 rows with `setImmediate`.
 - `readSessionEntrypoint` reads `SDK_TAIL_SCAN_BYTES` (256 KiB) chunks until the first user, retaining a possibly oversized partial JSONL record; non-SDK returns immediately. SDK scans are full up to `SDK_FULL_SCAN_MAX_BYTES` (2 MiB) or with full backfill, otherwise bounded head plus filtered tail via `transcript-tail.js`: `SDK_TAIL_READ_BYTES` allows 4 MiB of source to obtain the 256 KiB tail and witness within that read budget. Incomplete evidence returns null and preserves cached identity; header refresh rechecks cached `sdk-*` for a late `cli` turn.
-- `hiddenSdkSessionIds` applies `hideSdkSessions` (default on) to entire roots, merged/rolled parts and subagents. Any non-SDK, open, saved or search-revealed part exempts the row; explicit hidden projects remain hidden. Drop local empty SDK-only headers, retain remote launch headers. `revealIfSdkSession` notifies after search/trigger/attach opens; pending restore persistence preserves the saved exemption.
+- `hiddenSdkSessionIds` applies `hideSdkSessions` (default on) to entire roots, merged/rolled parts and subagents. Any non-SDK, open, saved or search-revealed part exempts the row; explicit hidden projects remain hidden. Drop local empty SDK-only headers unless the project is in the persisted `addedProjects` setting; retain remote launch headers. `revealIfSdkSession` notifies after search/trigger/attach opens; pending restore persistence preserves the saved exemption.
 - `mergedMemberIds` stays newest-`modified` first with id tie-break, empty for an unmerged row. `headSessionId` instead compares each part's `lastConversationAt` (`messageCountIndex.conversationAt`, falling back to `modified`), id tie-break, with a member winning a representative tie; background hosting can override it. Renderer `rowHeadId` honors the emitted head and falls back to representative.
 - Running filters, sort/highlight/activity, grid and navigation cover representative plus all parts. Row identity remains representative; click/Refresh screen prefers open head, then newest open members, then representative. Otherwise local continuation starts from head, excluding all existing row parts from continuation offers.
 - Before resume, guard the head, representative and all members in one live-elsewhere batch even if caller supplied head liveness; reuse only the chooser's fresh selected-head answer. Every live part follows manual/automatic/scheduled/background rules. Fork, Resume with config, View messages and remote transcript clicks use head id with row metadata; the viewer reads only that physical part.
@@ -1328,6 +1328,21 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
   scheduling/retention; `test/annotate-remote-tier-gates.test.js` and `test/dom-sidebar-remote-tier-gates.test.js`
   pin main annotations, rendered button gates/reasons and ungated Stop.
 
+## Explicitly added SDK-only projects
+
+- `revealAddedProject` records local paths in the `addedProjects` setting in the existing SQLite `settings` table.
+  The writer merges and deduplicates paths with the local visibility normalizer, including Windows long-path lookup.
+  Deletion epochs and visibility changes remain in the same writer transaction; no schema migration is required.
+- `buildProjectsFromCache` uses that setting to retain an existing local folder header even when all its sessions
+  are hidden SDK runs. It compares normalized paths using the query’s long-path resolver when supplied. The session
+  filter is unchanged, and project archive/delete visibility still takes precedence. The marker survives hiding
+  and cache rebuilds; it does not create a header without a transcript directory.
+- The marker survives list reloads and reopening the database. A folder never explicitly added stays suppressed;
+  `scheduleProjects` is not proof of an explicit add because it also bootstraps automatically from schedules.
+- The resulting project is available to the trigger snapshot’s `allProjects` membership check without revealing
+  its SDK sessions. `test/add-sdk-project-1436.test.js` runs the Add IPC body, writer and real disposable SQLite,
+  recreates cache/writer state and database connections, and exercises the open trigger with a renderer stub.
+
 ## Remote hosts — launching a session (issues #218, #222)
 
 Launch a new Claude session on a declared SSH host and attach to its created pane.
@@ -1341,8 +1356,8 @@ Launch a new Claude session on a declared SSH host and attach to its created pan
   Main enforces the launch tier; absent confirmed tmux capability produces a terminal refusal.
 - Missing transcript directories fail inventory without replacing mirror files/manifest; a subsequent
   non-transport-error probe can confirm tmux and notify the renderer.
-- Local SDK-only project headers stay suppressed; remote empty-folder headers retain launch without exposing hidden
-  sessions.
+- Local SDK-only project headers stay suppressed unless explicitly added with **Add project**; remote empty-folder
+  headers retain launch without exposing hidden sessions.
 - Custom arguments (#1202) come only from global Settings, never `project:<cwd>` or forwarded local custom options. The
   validated `claude --session-id <uuid> [flags]` stays space-joined without per-token quotes; nonempty custom text is
   appended as typed for the POSIX shell, inside whole-command SSH/tmux quoting.
