@@ -591,7 +591,10 @@ function openScheduleCreateForm(projects, projectPath = null) {
     option.textContent = entry.value === null ? 'Default (auto)' : entry.label;
     mode.appendChild(option);
   }
-  add('cli.allowed-tools', 'Allowed tools (comma-separated; blank uses runner defaults)');
+  add('cli.allowed-tools', 'Allowed tools (adds grants, does not restrict; blank uses runner defaults)');
+  add('cli.tools', 'Tool set (comma-separated; blank uses CLI defaults)');
+  add('cli.disallowed-tools', 'Disallowed tools (deny rules, comma-separated; optional)');
+  add('cli.setting-sources', 'Settings sources (user,project,local; blank uses CLI defaults)');
   add('cli.model', 'Model (optional)');
   add('cli.max-budget-usd', 'Maximum budget in USD (optional)');
   add('cli.append-system-prompt', 'Append system prompt (one line, optional)');
@@ -634,7 +637,7 @@ function openScheduleCreateForm(projects, projectPath = null) {
     const value = name => controls.get(name).value;
     const fields = { name: value('name'), slug: value('slug'), cron: value('cron'), prompt: value('prompt'),
       enabled: controls.get('enabled').checked, 'catch-up': controls.get('catch-up').checked, 'run-as-background': background.checked, cli: {} };
-    for (const key of ['permission-mode', 'allowed-tools', 'model', 'max-budget-usd', 'append-system-prompt']) {
+    for (const key of ['permission-mode', 'allowed-tools', 'tools', 'disallowed-tools', 'setting-sources', 'model', 'max-budget-usd', 'append-system-prompt']) {
       if (value(`cli.${key}`).trim()) fields.cli[key] = value(`cli.${key}`);
     }
     fields.cli['add-dirs'] = value('cli.add-dirs').split(/\r?\n/).map(dir => dir.trim()).filter(Boolean);

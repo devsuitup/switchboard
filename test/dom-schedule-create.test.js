@@ -62,6 +62,7 @@ test('creation offers registry projects and all runner fields, defaults to auto,
   assert.equal(h.calls.length, 1);
   assert.equal(h.calls[0][0], '/p');
   assert.equal(h.calls[0][1].cli['permission-mode'], undefined);
+  for (const key of ['tools', 'disallowed-tools', 'setting-sources']) assert.equal(Object.hasOwn(h.calls[0][1].cli, key), false);
   assert.deepEqual(Array.from(h.calls[0][1].cli['add-dirs']), ['/one', '/two']);
   assert.equal(h.w.document.querySelector('.schedule-create-form'), null);
   assert.equal(h.w.document.activeElement, h.w.document.querySelector('.schedule-create-btn'));
@@ -151,3 +152,16 @@ test('a background refresh keeps the open form, its fields and its focus; Cancel
   h.form.querySelector('button[type="button"]').click();
   assert.equal(h.w.document.activeElement, h.w.document.querySelector('.schedule-create-btn'));
 });
+
+for (const [key, value] of [['tools', 'Read,Glob,Grep'], ['disallowed-tools', 'Bash(gh pr merge:*)'], ['setting-sources', 'project,local']]) {
+  test(`creation offers cli.${key} beside allowed-tools and submits it`, async t => {
+    const h = setup(t);
+    const control = h.field(`cli.${key}`);
+    assert.ok(control, `cli.${key} control exists`);
+    const names = Array.from(h.form.elements, element => element.name);
+    const index = names.indexOf(control.name);
+    assert.ok(index > names.indexOf('cli.allowed-tools') && index < names.indexOf('cli.model'));
+    h.fill(); control.value = value; h.submit(); await settle();
+    assert.equal(h.calls[0][1].cli[key], value);
+  });
+}

@@ -101,11 +101,19 @@ The full, self-contained prompt Claude runs each time.
 | `catch-up` | `true` runs once, late, a run missed while Switchboard was closed or the machine asleep — see [Catching up a missed run](#catching-up-a-missed-run) | off |
 | `run-as-background` | `true` runs the task as a background session you can join — see [Join a scheduled run](#join-a-scheduled-run) | off |
 | `cli.permission-mode` | `--permission-mode` | `auto` |
-| `cli.allowed-tools` | `--allowedTools` | `Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch` |
+| `cli.allowed-tools` | `--allowedTools`; adds grants, does not restrict tools or inherited grants | `Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch` |
+| `cli.tools` | `--tools`; comma-separated available tool set | no flag; CLI default |
+| `cli.disallowed-tools` | `--disallowedTools`; comma-separated deny rules | no flag |
+| `cli.setting-sources` | `--setting-sources`; comma-separated settings layers (`user,project,local`) | no flag; CLI default |
 | `cli.model` | `--model` | none |
 | `cli.max-budget-usd` | `--max-budget-usd`; must be a number | none |
 | `cli.append-system-prompt` | `--append-system-prompt` | none |
 | `cli.add-dirs` | one `--add-dir` per comma-separated entry | none |
+
+`allowed-tools` adds permission grants. It does not restrict the tool set or remove grants from loaded settings, including under
+`permission-mode: dontAsk`. To narrow a run, select its tools with `tools`, add deny rules with `disallowed-tools`
+(for example `Bash(gh pr merge:*)`), and choose settings layers with `setting-sources` (`project,local` excludes user settings).
+The Schedules creation form offers these fields beside Allowed tools. Omitted or blank restriction fields add no flag.
 
 The body after the front matter is the prompt; a file with an empty body or no
 `cron` is skipped. The front matter is read as flat `key: value` lines with one

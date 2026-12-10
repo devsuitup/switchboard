@@ -4,6 +4,9 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+### New
+- Schedules can now choose their available tools, deny specific tool actions and select which settings sources load, from the creation form or schedule file. Allowed tools adds permission grants; use the new controls to restrict a run. (#1440)
+
 ## v0.1.0-beta.6 — 2026-12-04
 
 ### New

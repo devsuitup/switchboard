@@ -106,13 +106,21 @@ covers:
 - Cron has five fields (minute/hour/day/month/weekday), local `Date` semantics, day-of-month AND weekday, `*`, comma lists, ranges and steps;
   no `@daily`/`@hourly`, DST compensation or sub-minute precision. `buildScheduleCommand` returns `{ claudeArgs }`: `--resume <sid> -p "Run
   the scheduled task"`, then `--permission-mode`, optional `--model`, optional `--max-budget-usd`, `--allowedTools`, optional
-  `--append-system-prompt`, and one `--add-dir` per directory, in that order; callers quote for their shell.
+  `--tools`, `--disallowedTools`, `--setting-sources`, `--append-system-prompt`, and one `--add-dir` per directory, in that order; callers quote for their shell.
 - Absent/blank permission mode uses `DEFAULT_SCHEDULE_PERMISSION_MODE` (`auto`, duplicated with `SETTING_DEFAULTS.permissionMode`); an
-  explicit mode is passed after trimming. Default tools are `Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch`. CLI keys are
-  `permission-mode`, `allowed-tools`, `model`, `max-budget-usd`, `append-system-prompt`, `add-dirs`. Budget must be a non-negative decimal;
+  explicit mode is passed after trimming. Default tool grants are `Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch`. CLI keys are
+  `permission-mode`, `allowed-tools`, `tools`, `disallowed-tools`, `setting-sources`, `model`, `max-budget-usd`, `append-system-prompt`, `add-dirs`. Budget must be a non-negative decimal;
   unsafe control characters are rejected, with tab/CR/LF allowed in appended prompt. Comma-separated add-dirs yield one `--add-dir` each.
   `model` maps to `--model`, `append-system-prompt` to `--append-system-prompt`, and `allowed-tools` to `--allowedTools`; e.g. explicit
   `acceptEdits` stays explicit.
+- `allowed-tools` adds permission grants; it does not restrict the tool set or remove inherited settings grants. `tools` maps to `--tools`
+  and selects the available tool set; `disallowed-tools` maps to `--disallowedTools` and supplies deny rules (for example
+  `Bash(gh pr merge:*)`); `setting-sources` maps to `--setting-sources` and selects settings layers (`user,project,local`;
+  `project,local` excludes user settings). The three optional values pass through `assertSafe`, just like `allowed-tools`.
+  Omitted or blank restriction fields emit no flag; schedules without these keys retain identical argv.
+- The Schedules creation form offers these three fields beside Allowed tools, omits blank inputs and passes supplied values to
+  `createScheduleFile`, which validates and persists them using the same scalar rules as `allowed-tools`. The creator template describes
+  grants versus restrictions; its previous shipped hash remains recognized so unmodified installed templates can be updated.
 - External CLI assumptions: headless `--resume` needs an existing transcript; modes that request tool permission can block an unattended `-p`
   run. Keep pre-seeding and an unattended-compatible permission mode; code constructs that launch but cannot prove every installed CLI
   version’s behavior.
