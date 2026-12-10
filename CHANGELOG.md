@@ -4,6 +4,9 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+### Fixed
+- **Add project** now keeps a directory visible when its only sessions were started by the Agent SDK, including after reloads and restarts. Those sessions stay hidden when **Hide SDK-launched Sessions** is on. (#1436)
+
 ## v0.1.0-beta.6 — 2026-12-04
 
 ### New

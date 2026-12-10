@@ -217,7 +217,9 @@ carries no link to the session that launched it, so it cannot be nested under
 it like a subagent. Turn off **Hide SDK-launched Sessions** in
 [Global Settings → Sessions → Sidebar list](settings.md#sidebar-list) to list
 them. Their subagents are hidden with them, and a project holding only such
-sessions is not listed. A session you have open, or left open when Switchboard
+sessions is not listed unless you explicitly add its directory with **Add project**.
+The added project stays listed after reloads and restarts, while its SDK sessions
+remain hidden. A session you have open, or left open when Switchboard
 last closed, stays listed, and so does a Claude session you resumed and typed into.
 A `codex exec` session stays hidden after an interactive resume unless it is open
 or in that saved working set: its classification reads only the rollout header,
