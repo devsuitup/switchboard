@@ -35,7 +35,7 @@ gh run download <run-id> --repo devsuitup/switchboard --dir .work-files/pr-insta
 Select the dispatched run for the intended commit from the list. Dispatches
 build Windows, Linux x64 and Linux arm64, and never publish a release, even
 when dispatched on a tag ref. macOS installers are built on version-tag pushes.
-PR artifacts expire after 3 days; dispatch and tag artifacts after 14 days.
+PR artifacts expire after 1 day; dispatch and tag artifacts after 5 days.
 Dispatch again if an artifact has expired. Installing a downloaded installer
 can replace the installed app; the source task below runs an isolated instance.
 

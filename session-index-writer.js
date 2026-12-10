@@ -499,7 +499,7 @@ function createSessionIndexWriter(options = {}, cache = require('./session-cache
     },
     async cleanupWorktree(projectPath, _log, longForms = null) { return request('cleanupWorktree', projectPath, longForms); },
     async remapProjectTranscripts(args) {
-      await request('recordRemap', args.folder, args.newPath);
+      await request('recordRemap', args.folder, args.newPath, args.oldPath);
       remapProjectTranscripts({ ...args, getSetting: () => null, setSetting() {} });
       await request('completeRemap', args.folder, args.newPath);
     },

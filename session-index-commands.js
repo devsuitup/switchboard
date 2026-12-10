@@ -281,6 +281,11 @@ function createWriterCommands(db) {
     },
     revealAddedProject(projectPath, proof) {
       reopen([{ alias: null, projectPath }], proof);
+      const added = db.getSetting('addedProjects') || [];
+      const normalize = longVisibilityPath(createLongPathResolver());
+      if (!added.some(entry => normalize(entry) === normalize(projectPath))) {
+        db.setSetting('addedProjects', [...added, projectPath]);
+      }
       const global = db.getSetting('global') || {};
       const matched = localHiddenEntriesEqualTo(global, projectPath, (entry, normalize) => isProjectHidden([entry], null, projectPath, global.hiddenProjectScopes, normalize));
       if (matched.length) patch(fieldsWithoutHiddenEntries(global, matched));
@@ -377,9 +382,15 @@ function createWriterCommands(db) {
       if (added.length) db.setSetting('bridge_uuid_reindex_folders', [...current, ...added]);
     },
     completeRemap() {},
-    recordRemap(folder, newPath) {
+    recordRemap(folder, newPath, oldPath) {
       const stored = db.getSetting('projectRemaps');
       db.setSetting('projectRemaps', { ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}), [folder]: newPath });
+      const added = db.getSetting('addedProjects');
+      if (Array.isArray(added)) {
+        const normalize = longVisibilityPath(createLongPathResolver());
+        const target = normalize(oldPath);
+        db.setSetting('addedProjects', added.map(entry => normalize(entry) === target ? newPath : entry));
+      }
     },
     scheduleRegistry(action, seed, projectPath) {
       return scheduleRegistry(db.getSetting, db.setSetting, () => seed)[action](projectPath);

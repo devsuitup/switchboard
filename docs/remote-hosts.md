@@ -191,7 +191,8 @@ disabled and its tooltip says the host needs tmux.
 
 A remote project whose only sessions are hidden SDK/headless runs still keeps
 its header and `+`. Those sessions and their subagents remain hidden. Local
-projects with only hidden SDK sessions keep their existing behaviour: no header.
+projects with only hidden SDK sessions have no header unless you explicitly add
+the directory with **Add project**; their SDK sessions remain hidden.
 
 ### Status
 

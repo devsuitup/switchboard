@@ -96,7 +96,7 @@ jobs:
             dist/*.pacman
             dist/latest*.yml
           if-no-files-found: ignore
-          retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 5 }}
 
   # see docs/releasing.md ("The tag check")
   release-tag:

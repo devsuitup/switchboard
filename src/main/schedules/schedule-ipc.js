@@ -48,6 +48,9 @@ cli:
   permission-mode: auto
   allowed-tools: <select based on task needs>
   # only include these if the user specified them:
+  # tools: <comma-separated tool set>
+  # disallowed-tools: <comma-separated deny rules>
+  # setting-sources: <comma-separated user,project,local layers>
   # model: <model>
   # max-budget-usd: <number>
   # append-system-prompt: <extra context>
@@ -59,7 +62,10 @@ cli:
 
 ## Selecting permissions
 
-Scheduled tasks run headless, so choose the minimum tools needed for the task. Available tools:
+Scheduled tasks run headless. \`allowed-tools\` adds permission grants; it does not restrict the tool set or remove grants inherited from settings.
+Use \`tools\` (\`--tools\`) to restrict the available tool set, \`disallowed-tools\` (\`--disallowedTools\`) for deny rules such as \`Bash(gh pr merge:*)\`, and \`setting-sources\` (\`--setting-sources\`) to choose settings layers, for example \`project,local\` to exclude user settings. Omitted or blank restriction fields add no flag.
+
+Choose the minimum tools and grants needed for the task. Available tools:
 
 | Tool | Use when the task needs to... |
 |------|-------------------------------|
@@ -105,7 +111,7 @@ Welcome! This session will help you create a **scheduled task** that runs automa
 ### What you can configure
 - **The prompt** — what Claude should do each time the task runs
 - **The schedule** — any cron pattern (e.g. "every weekday at 9am", "hourly", "first Monday of the month")
-- **CLI settings** — model, permission mode, budget cap, allowed tools, additional directories
+- **CLI settings** — model, permission mode, budget cap, tool grants and restrictions, settings sources, additional directories
 
 ### To get started
 Just describe the task you have in mind, or try one of these:
@@ -115,6 +121,7 @@ Just describe the task you have in mind, or try one of these:
 - **"Disable schedule-repo-health"** — toggle a schedule off`;
 
 const SHIPPED_CREATOR_TEMPLATE_SHA256 = [
+  'eb28b0b4d916fb22e7b1f3a84d2aa2852436c311ebbc873587a332d3da5950d7',
   '4432f59e494f84aa61d2023af7a3455e1e476eb913869c8ec51e2fefbebf75e7',
   'fa7685454d5e4dc3fdac9c90908eae8ae0cbcb3344bec39573850a5788db1221',
   'd2395a41213ee87e034310cb1d3c5cd28d476e98f1057d85b34aee2ebbac3eff',
