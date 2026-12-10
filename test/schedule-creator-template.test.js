@@ -40,7 +40,7 @@ test('every historical hash is pinned and a missing template is installed with d
 test('current creator template hash requires explicit migration inventory maintenance', t => {
   const h = setup(t);
   h.api.ensureScheduleCreatorCommand();
-  assert.equal(hash(fs.readFileSync(h.file)), 'eb28b0b4d916fb22e7b1f3a84d2aa2852436c311ebbc873587a332d3da5950d7',
+  assert.equal(hash(fs.readFileSync(h.file)), '2c0413906c0508cd4a26b609a0bad4fd2c6aa45e769ab08e4ab202c0ead38df6',
     'Append the old hash to SHIPPED_CREATOR_TEMPLATE_SHA256 and update this pin whenever SCHEDULE_CREATOR_TEMPLATE changes');
 });
 

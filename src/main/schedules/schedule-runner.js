@@ -408,7 +408,7 @@ async function createScheduleFile(projectPath, fields, deps) {
     }
     const cli = {};
     if (fields.cli != null && (typeof fields.cli !== 'object' || Array.isArray(fields.cli))) return fail('cli', 'CLI fields must be an object');
-    for (const key of ['permission-mode', 'allowed-tools', 'model', 'max-budget-usd', 'append-system-prompt']) {
+    for (const key of ['permission-mode', 'allowed-tools', 'tools', 'disallowed-tools', 'setting-sources', 'model', 'max-budget-usd', 'append-system-prompt']) {
       const value = scalar(`cli.${key}`, fields.cli?.[key]);
       if (value) cli[key] = value;
     }
@@ -649,6 +649,9 @@ function buildScheduleCommand(sessionId, schedule) {
     args.push('--max-budget-usd', budget);
   }
   args.push('--allowedTools', assertSafe('allowed-tools', cli['allowed-tools'] || 'Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch'));
+  if (cli.tools) args.push('--tools', assertSafe('tools', cli.tools));
+  if (cli['disallowed-tools']) args.push('--disallowedTools', assertSafe('disallowed-tools', cli['disallowed-tools']));
+  if (cli['setting-sources']) args.push('--setting-sources', assertSafe('setting-sources', cli['setting-sources']));
   if (cli['append-system-prompt']) {
     // Allow newlines in prompt text, but not control chars other than \n, \r, \t
     const prompt = String(cli['append-system-prompt']);
