@@ -29,6 +29,8 @@ const rendererCrossFileGlobals = {
   projectDeletionRestoreTargets: 'readonly',
   projectDeletionKey: 'readonly',
   paintProjectDeletionBusy: 'readonly',
+  sessionSelection: 'readonly',
+  renderSelectionBar: 'readonly',
   applyProjectDeletion: 'readonly',
   confirmAndDeleteProjectFolder: 'readonly',
   isProjectDeleting: 'readonly',

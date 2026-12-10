@@ -1710,6 +1710,22 @@ body { display: flex; flex-direction: column; }
   background: var(--accent-primary-alpha-014);
 }
 
+/* see .ai/contexts/session-selection.md */
+.session-select-box {
+  display: none;
+  flex-shrink: 0;
+  margin: 0 6px 0 0;
+  pointer-events: none;
+}
+
+#sidebar-content.selecting .session-select-box {
+  display: inline-block;
+}
+
+.session-item.selected .session-row {
+  background: var(--accent-primary-alpha-014);
+}
+
 /* ---- Pin ---- */
 .session-pin {
   flex-shrink: 0;

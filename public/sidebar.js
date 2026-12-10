@@ -1943,6 +1943,7 @@ function renderProjects(projects, resort, { keepFocus = false } = {}) {
   const manageArchived = sidebarContent.querySelector('.sidebar-archived-footer button');
   if (manageArchived) manageArchived.onclick = () => openSettingsViewer('global', null, null, { section: 'archived' });
   paintProjectDeletionBusy();
+  paintSessionSelection();
   if (typeof refreshGridCardMembers === 'function') refreshGridCardMembers();
 
   // Restore terminal focus after morphdom DOM updates, but not if the user is
@@ -2511,7 +2512,8 @@ function rebindSidebarEvents(projects) {
         : 'Not currently attachable — opening the transcript instead';
     }
 
-    item.onclick = () => {
+    item.onclick = (e) => {
+      if (handleSessionSelectClick(e, item, session)) return;
       if (item.dataset.subagent && session.parentSessionId) {
         showSubagentTranscript(session);
       } else if ((session.remoteAlias && !session.remoteAttachable) || session.canLaunch === false) {
@@ -2933,6 +2935,63 @@ function isDormantSession(sessionId) {
   return typeof dormantWorkingSet !== 'undefined' && dormantWorkingSet.has(sessionId);
 }
 
+// see .ai/contexts/session-selection.md
+function isSelectableItem(item) {
+  return !item.dataset.subagent && !item.classList.contains('is-terminal');
+}
+
+function visibleSelectableItems() {
+  return [...sidebarContent.querySelectorAll('.session-item')].filter(item => {
+    if (!isSelectableItem(item)) return false;
+    for (let el = item.parentElement; el && el !== sidebarContent; el = el.parentElement) {
+      if (el.classList.contains('collapsed') || el.style.display === 'none') return false;
+    }
+    return true;
+  });
+}
+
+function paintSessionSelection() {
+  sidebarContent.classList.toggle('selecting', sessionSelection.size() > 0);
+  sidebarContent.querySelectorAll('.session-item').forEach(item => {
+    const session = sessionMap.get(item.dataset.sessionId);
+    const selected = !!session && isSelectableItem(item) && sessionSelection.has(session);
+    item.classList.toggle('selected', selected);
+    const box = item.querySelector('.session-select-box');
+    if (box) box.checked = selected;
+  });
+  if (typeof renderSelectionBar === 'function') renderSelectionBar();
+}
+
+function handleSessionSelectClick(e = {}, item, session) {
+  if (!isSelectableItem(item)) return false;
+  const modifier = window.api?.platform === 'darwin' ? e.metaKey : e.ctrlKey;
+  if (modifier) {
+    sessionSelection.toggle(session);
+    return true;
+  }
+  if (e.shiftKey && sessionSelection.anchor) {
+    const items = visibleSelectableItems();
+    const ends = [sessionSelection.anchor, session].map(s => items.findIndex(el => el.dataset.sessionId === s.sessionId));
+    if (ends.every(i => i !== -1)) {
+      const [from, to] = ends[0] < ends[1] ? ends : [ends[1], ends[0]];
+      sessionSelection.add(items.slice(from, to + 1).map(el => sessionMap.get(el.dataset.sessionId)).filter(Boolean));
+      return true;
+    }
+  }
+  if (sessionSelection.size() > 0) {
+    sessionSelection.toggle(session);
+    return true;
+  }
+  return false;
+}
+
+sessionSelection.onChange(paintSessionSelection);
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || sessionSelection.size() === 0) return;
+  if (activeSessionContextMenu || document.querySelector('.modal-overlay')) return;
+  sessionSelection.clear();
+});
+
 function buildSessionItem(session) {
   const item = document.createElement('div');
   item.className = 'session-item js-stateful';
@@ -3141,6 +3200,14 @@ function buildSessionItem(session) {
     if (!session.remoteAlias && launchable) actions.appendChild(deleteBtn);
   }
 
+  if (isSelectableItem(item)) {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'session-select-box';
+    box.tabIndex = -1;
+    box.setAttribute('aria-label', 'Select session');
+    row.appendChild(box);
+  }
   row.appendChild(pin);
   row.appendChild(icon);
   row.appendChild(info);
