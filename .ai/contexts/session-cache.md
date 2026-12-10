@@ -1337,7 +1337,9 @@ Maintain a bounded remote mirror, refresh its index and expose host activity wit
   are hidden SDK runs. It compares normalized paths using the query’s long-path resolver when supplied. The session
   filter is unchanged, and project archive/delete visibility still takes precedence. The marker survives hiding
   and cache rebuilds; it does not create a header without a transcript directory.
-- The marker survives list reloads and reopening the database. A folder never explicitly added stays suppressed;
+- The marker survives list reloads and reopening the database. Remapping a missing project replaces every normalized
+  old-path marker with the new path in the writer transaction that records `projectRemaps`, before rewriting transcripts.
+  A folder never explicitly added stays suppressed;
   `scheduleProjects` is not proof of an explicit add because it also bootstraps automatically from schedules.
 - The resulting project is available to the trigger snapshot’s `allProjects` membership check without revealing
   its SDK sessions. `test/add-sdk-project-1436.test.js` runs the Add IPC body, writer and real disposable SQLite,

@@ -12,6 +12,7 @@ const workerHarness = require('./fixtures/project-deletion-worker.cjs');
 const { createSessionIndexWriter } = require('../session-index-writer');
 const { encodeProjectPath } = require('../encode-project-path');
 const { readSessionFile } = require('../read-session-file');
+const { loadProjectActionHandlers } = require('./project-action-harness');
 const { fixture: openTrigger } = require('./fixtures/trigger-open.cjs');
 const supported = { skip: !openStore.supported && 'SQLite needs Node 22 or a matching native ABI' };
 
@@ -87,6 +88,9 @@ async function setup(t) {
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(fs.readdirSync(path.dirname(added.transcript)).length, 1, 'Add must not seed a visible transcript');
   return { ...added, list, db: () => db, writer: () => writer,
+    remap: (oldPath, newPath) => loadProjectActionHandlers({
+      PROJECTS_DIR: projectsDir, writer, notifyRendererProjectsChanged() {},
+    }).get('remap-project')(null, oldPath, newPath),
     reload: initReader,
     async restart() { reader.closeDb(); db.closeDb(); db = openStore(); await start(); },
   };
@@ -116,4 +120,29 @@ test('open --project accepts an explicitly added SDK-only project after restart'
   assert.equal(result.outcome, 'opened', JSON.stringify(result));
   assert.equal(result.created, true);
   assert.equal(trigger.events.find(event => event[0] === 'renderer')[1].project, h.projectPath);
+});
+
+test('remapping a missing added SDK-only project preserves its visibility and every equivalent marker', supported, async t => {
+  const h = await setup(t);
+  const longOldPath = fs.realpathSync.native(h.projectPath);
+  const equivalent = (process.platform === 'win32' ? longOldPath.toUpperCase().replace(/\\/g, '/') : longOldPath) + '/';
+  const unrelated = h.projectPath + '-other';
+  await h.writer().setSetting('addedProjects', [h.projectPath, equivalent, unrelated]);
+  const newPath = path.join(path.dirname(longOldPath), 'remapped');
+  fs.mkdirSync(newPath);
+  fs.rmdirSync(h.projectPath);
+  assert.equal(h.list()[0].missing, true, 'the explicitly added project is missing before remap');
+
+  const result = await h.remap(h.projectPath, newPath);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const expected = [{ projectPath: newPath, sessions: [] }];
+  const visible = () => Array.from(h.list(), project => ({ projectPath: project.projectPath, sessions: Array.from(project.sessions) }));
+  assert.deepEqual(visible(), expected, 'remap must keep the explicitly added SDK-only project visible');
+  assert.deepEqual(Array.from(h.db().getSetting('addedProjects')), [newPath, newPath, unrelated],
+    'remap must replace every normalized old-path marker and preserve unrelated entries');
+  assert.equal(h.db().getSetting('projectRemaps')[h.folder], newPath);
+  assert.ok(fs.readFileSync(h.transcript, 'utf8').trim().split('\n').every(line => JSON.parse(line).cwd === newPath));
+  assert.equal(h.list()[0].missing, false);
+  await h.restart();
+  assert.deepEqual(visible(), expected, 'the remapped SDK-only project remains visible after restart');
 });

@@ -275,7 +275,9 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
   offers atomically, ACKing exact `disabledByArchive` lists for main-side re-enable. `beginOffer` / `completeOffer`
   compare selected current offers; conflicts are explicit; `dismissReenableOffer` uses current state.
 - `beginArchive` / `completeArchive` merge current archive/offers around external schedule effects; completion conflicts
-  report partial effects. `recordRemap` merges folder remaps before external atomic JSONL rewrite, then `completeRemap`
+  report partial effects. `recordRemap` merges folder remaps and replaces every `addedProjects`
+  entry equal to the old path under the local visibility normalizer (including Windows long-path lookup) in the same
+  SQL transaction before external atomic JSONL rewrite, then `completeRemap`
   explicitly ACKs completion. Filesystem work stays on main outside SQL.
 - `cleanupWorktree` selects current matching rows, deletes in bounded units, then merges visibility/archive cleanup.
   Remove every local hidden entry equal under `visibilityPath`, resolving Windows 8.3 forms from long forms captured
