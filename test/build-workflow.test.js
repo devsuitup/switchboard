@@ -121,14 +121,15 @@ test('the workflow runs on PRs to main and release branches and on version tags'
 const testWorkflow = yaml.load(fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'test.yml'), 'utf8'));
 const workflows = { Build: workflow, Test: testWorkflow };
 
-test('every artifact has explicit three-day PR and fourteen-day other retention', () => {
+test('every artifact has explicit retention for its workflow and event', () => {
   for (const [name, config] of Object.entries(workflows)) {
     const uploads = Object.values(config.jobs).flatMap(job => job.steps).filter(step => step.uses?.startsWith('actions/upload-artifact@'));
     assert.ok(uploads.length, name);
+    const [prDays, otherDays] = name === 'Build' ? [1, 5] : [3, 14];
     for (const step of uploads) {
-      assert.equal(step.with['retention-days'], "${{ github.event_name == 'pull_request' && 3 || 14 }}", name);
+      assert.equal(step.with['retention-days'], "${{ github.event_name == 'pull_request' && " + prDays + ' || ' + otherDays + ' }}', name);
       for (const event of ['pull_request', 'push', 'workflow_dispatch']) {
-        assert.equal(evaluate(step.with['retention-days'], event), event === 'pull_request' ? 3 : 14);
+        assert.equal(evaluate(step.with['retention-days'], event), event === 'pull_request' ? prDays : otherDays);
       }
     }
   }

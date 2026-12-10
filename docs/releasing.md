@@ -246,8 +246,13 @@ commands, with the ancestry checks around them, are in
    automatically, even when Windows and Linux succeed.
 
    Tag artifacts are downloaded by publish in the same run and retained for
-   14 days (PR artifacts: 3 days). Only older runs of the same PR are cancelled
-   by its newer runs; tag and branch pushes never cancel in-progress runs.
+   5 days (PR artifacts: 1 day; dispatch artifacts: 5 days). Only older runs of
+   the same PR are cancelled by its newer runs; tag and branch pushes never
+   cancel in-progress runs.
+   Download artifacts for manual recovery within those 5 days. After expiry,
+   re-run all builds in the original tag run to regenerate the complete artifact
+   set before publishing. Assets already uploaded to the release draft are
+   independent of Actions artifact retention.
 
    To recover, re-run the failed macOS job in the tag's Actions run (or re-run
    failed jobs) and let the dependent publish job run once every build succeeds.
