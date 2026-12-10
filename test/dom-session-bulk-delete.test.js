@@ -175,18 +175,113 @@ test('a row that starts running after the confirmation is not deleted', async t 
   assert.match(notice(ctx).textContent, /Summary A[^]*still running in this window/);
 });
 
+test('the Delete count leaves out running rows', t => {
+  const ctx = setup(t);
+  ctx.window.activePtyIds.add('A');
+  select(ctx, 'A', 'B');
+  assert.equal(button(ctx, 'Delete').textContent, 'Delete (1)');
+  ctx.window.activePtyIds.add('B');
+  ctx.window.renderSelectionBar();
+  assert.equal(button(ctx, 'Delete').textContent, 'Delete (0)');
+  assert.equal(button(ctx, 'Delete').disabled, true);
+});
+
 test('nothing eligible shows an error notice and no dialog', async t => {
   const ctx = setup(t);
   ctx.window.activePtyIds.add('A');
   ctx.window.activePtyIds.add('B');
   select(ctx, 'A', 'B');
-  await clickDelete(ctx);
+  await ctx.window.bulkDeleteSessions(ctx.sel.sessions());
+  await settle();
   assert.equal(overlay(ctx), null);
   assert.equal(notice(ctx).dataset.kind, 'error');
   assert.match(notice(ctx).textContent, /Summary A[^]*still running/);
   assert.match(notice(ctx).textContent, /Summary B[^]*still running/);
   assert.deepEqual(ctx.calls.deleteSession, []);
   assert.equal(ctx.calls.loadProjects, 0);
+});
+
+test('a selected row whose project became missing is set aside, not deleted', async t => {
+  const ctx = setup(t);
+  select(ctx, 'A', 'B');
+  const a = ctx.window.sessionMap.get('A');
+  const b = ctx.window.sessionMap.get('B');
+  ctx.window.cachedAllProjects = [
+    makeSampleProject({ projectPath: '/gone', missing: true, sessions: [a] }),
+    makeSampleProject({ sessions: [b] }),
+  ];
+  ctx.sidebar.renderProjects(ctx.window.cachedAllProjects, true);
+  assert.equal(ctx.sel.size(), 2, 'the row stays selected');
+  assert.equal(button(ctx, 'Delete').textContent, 'Delete (1)');
+  await clickDelete(ctx);
+  const dialog = overlay(ctx);
+  assert.match(dialog.textContent, /Set aside/);
+  assert.match(dialog.textContent, /Summary A[^]*project folder no longer exists/);
+  assert.deepEqual(ctx.calls.preview, ['B']);
+  dialog.querySelector('.choice-dialog-confirm').click();
+  await settle();
+  assert.deepEqual(ctx.calls.deleteSession, [['B', ['B']]]);
+  assert.equal(ctx.window.sessionMap.has('A'), true);
+});
+
+test('a missing-project row alone deletes nothing', async t => {
+  const ctx = setup(t);
+  select(ctx, 'A');
+  ctx.window.cachedAllProjects = [makeSampleProject({ projectPath: '/gone', missing: true, sessions: [ctx.window.sessionMap.get('A')] })];
+  ctx.sidebar.renderProjects(ctx.window.cachedAllProjects, true);
+  assert.equal(button(ctx, 'Delete').disabled, true);
+  await ctx.window.bulkDeleteSessions(ctx.sel.sessions());
+  await settle();
+  assert.equal(overlay(ctx), null);
+  assert.deepEqual(ctx.calls.preview, []);
+  assert.deepEqual(ctx.calls.deleteSession, []);
+  assert.match(notice(ctx).textContent, /Summary A[^]*project folder no longer exists/);
+});
+
+test('a partial failure forgets exactly the removed parts and the rest is deleted', async t => {
+  const ctx = setup(t, {
+    extra: [{ sessionId: 'A2' }],
+    preview: { A: { ok: true, partIds: ['A', 'A2'], parts: 2, transcripts: 2, subagents: 0 } },
+    deleteResult: { A: { ok: false, error: 'disk busy', removedPartIds: ['A2'] } },
+  });
+  select(ctx, 'A', 'B');
+  await clickDelete(ctx);
+  overlay(ctx).querySelector('.choice-dialog-confirm').click();
+  await settle();
+  assert.deepEqual(ctx.calls.deleteSession, [['A', ['A', 'A2']], ['B', ['B']]]);
+  assert.equal(ctx.window.sessionMap.has('A2'), false, 'the removed part is forgotten');
+  assert.equal(ctx.window.sessionMap.has('A'), true, 'the part still on disk is kept');
+  assert.equal(ctx.window.sessionMap.has('B'), false);
+  const text = notice(ctx).textContent;
+  assert.match(text, /1 session deleted\./);
+  assert.match(text, /Failed:[^]*Summary A: disk busy/);
+  assert.equal(ctx.calls.loadProjects, 1);
+});
+
+test('a delete that throws is reported and the rest is still deleted', async t => {
+  const ctx = setup(t, { extra: [{ sessionId: 'C' }] });
+  const previous = ctx.window.api.deleteSession;
+  ctx.window.api.deleteSession = async (id, partIds) => {
+    if (id === 'B') {
+      ctx.calls.deleteSession.push([id, [...partIds]]);
+      throw new Error('ipc closed');
+    }
+    return previous(id, partIds);
+  };
+  select(ctx, 'A', 'B', 'C');
+  await clickDelete(ctx);
+  overlay(ctx).querySelector('.choice-dialog-confirm').click();
+  await settle();
+  assert.deepEqual(ctx.calls.deleteSession.map(([id]) => id), ['A', 'B', 'C']);
+  assert.equal(ctx.window.sessionMap.has('A'), false);
+  assert.equal(ctx.window.sessionMap.has('B'), true, 'nothing is forgotten for the row that threw');
+  assert.equal(ctx.window.sessionMap.has('C'), false);
+  const text = notice(ctx).textContent;
+  assert.match(text, /2 sessions deleted\./);
+  assert.match(text, /Failed:[^]*Summary B: ipc closed/);
+  assert.equal(notice(ctx).dataset.kind, 'error');
+  assert.equal(ctx.calls.loadProjects, 1);
+  assert.equal(ctx.sel.size(), 0);
 });
 
 test('cancel deletes nothing', async t => {

@@ -110,3 +110,25 @@ test('single-row archive of an idle row still has no dialog', async t => {
   assert.equal(ctx.document.querySelector('.modal-overlay'), null);
   assert.deepEqual(ctx.calls, [['archive', 'A', 1]]);
 });
+
+test('a selected row whose project became missing is not archived', async t => {
+  const ctx = setup(t);
+  const a = ctx.window.sessionMap.get('A');
+  const b = ctx.window.sessionMap.get('B');
+  ctx.sel.add([a, b]);
+  ctx.window.cachedAllProjects = [
+    makeSampleProject({ projectPath: '/gone', missing: true, sessions: [a] }),
+    makeSampleProject({ sessions: [b] }),
+  ];
+  ctx.sidebar.renderProjects(ctx.window.cachedAllProjects, true);
+  assert.equal(ctx.sel.size(), 2, 'the row stays selected');
+  const action = ctx.read('SESSION_GROUP_ACTIONS').find(entry => entry.id === 'archive');
+  assert.match(action.eligible(a), /project folder no longer exists/);
+  assert.equal(button(ctx, 'Archive').textContent, 'Archive (1)');
+  button(ctx, 'Archive').click();
+  await settle();
+  const overlay = ctx.document.querySelector('.modal-overlay');
+  if (overlay) overlay.querySelector('.choice-dialog-confirm').click();
+  await settle();
+  assert.deepEqual(ctx.calls, [['archive', 'B', 1]]);
+});

@@ -2,8 +2,6 @@
 covers:
   - "public/index.html"
   - "public/session-selection.js"
-  - "public/sidebar.js"
-  - "public/style.css"
   - "test/dom-session-bulk-archive.test.js"
   - "test/dom-session-bulk-delete.test.js"
   - "test/dom-session-selection.test.js"
@@ -29,8 +27,15 @@ reapplies the classes and checkboxes after each render. Nothing is persisted
 across restarts.
 
 Selectable: top-level conversation rows (`isSelectableItem`). Not selectable:
-subagent rows, plain terminals, rows under a missing project. Hidden and
-missing-project rows are kept out of the selection.
+subagent rows, plain terminals, rows under a missing project. That check runs at
+click time only: a row selected before a reload marks its project `missing`
+stays in the selection (counted hidden, its row being collapsed). Both actions
+therefore check the data, not the DOM: `sessionProjectMissing` looks the row's
+part ids up in `cachedAllProjects` (the data behind `.project-group.missing`)
+and both `eligible` return `SESSION_PROJECT_MISSING_REASON` for such a row, so
+Archive skips it and Delete sets it aside. Main has no missing-project guard;
+this renderer check is the only one, and it keeps transcripts that **Change
+path** could still recover.
 
 ## Gestures
 
@@ -44,8 +49,11 @@ missing-project rows are kept out of the selection.
   checkbox and a plain click toggles instead of opening. Clicks on a row's own
   buttons keep their behaviour.
 - Escape clears the selection only when no modal or context menu is open and
-  focus is on the body (or null) or inside `#sidebar`. It never clears from a
-  terminal or from an input outside the sidebar. The bar's x button also clears.
+  focus is on the body (or null) or on a non-editable element inside
+  `#sidebar`. It never clears from a terminal, nor from an `input`, `textarea`,
+  `select` or contenteditable anywhere, the sidebar's `#search-input` and the
+  rename input included, so "search, select, search again" keeps the selection.
+  The bar's x button also clears.
 
 ## Bar and tabs
 
@@ -53,7 +61,9 @@ missing-project rows are kept out of the selection.
 `SESSION_GROUP_ACTIONS`. It shows `N selected`, plus `· M hidden` when selected
 rows are not in the DOM (search, archive toggle, collapsed groups). Each action
 button shows its own count when it differs from the selection and is disabled at
-zero or while an action runs. The selection survives tab switches; the bar is
+zero or while an action runs. The count is `eligible(session) === true` over
+the selection, so it reflects live state (Delete's running rows) as of the last
+render: the bar is redrawn on every sidebar render and selection change. The selection survives tab switches; the bar is
 shown only while `#sidebar-content` is displayed (`app.js` calls
 `renderSelectionBar` on a tab switch).
 
@@ -78,10 +88,15 @@ including when a persist fails: failures are reported per row.
 
 `bulkDeleteSessions` receives the whole selection, so ineligible rows are listed
 under "Set aside" with a reason (nothing is stopped). Eligibility mirrors the
-per-row Delete button: `sessionDeleteRefusal` applies the button's condition
-(not a terminal, not remote, `canLaunch !== false`) and then the live check of
-the button's handler (a part running in this window or alive elsewhere). The
-reasons are the same as the single-row ones. Then `deleteSessionPreview` per
+per-row Delete button: `sessionDeleteEligibility` applies the button's
+condition (not a terminal, not remote, `canLaunch !== false`) plus the
+missing-project check above (the per-row Delete is inert there), and
+`sessionDeleteRefusal` is the live check of the button's handler (a part running
+in this window or alive elsewhere). `sessionBulkDeleteEligibility` chains the
+two and is the action's `eligible`, so `Delete (n)` leaves out running rows and
+the button is disabled when every selected row is running; `bulkDeleteSessions`
+uses the same function to build its set-aside list. The reasons are the same as
+the single-row ones. Then `deleteSessionPreview` per
 remaining row; a refusal sets that row aside. One danger confirmation lists the
 rows to delete and those set aside, with file and subagent totals. If nothing is
 eligible, the set-aside list is shown as an error notice.
@@ -90,7 +105,9 @@ Execution is sequential. Each row's live check is redone just before its
 `deleteSession`, since a session may have started during the confirmation. A
 "changed while checking" refusal from main is reported as a failure.
 `forgetDeletedParts` does the per-row cleanup shared with the single delete
-(continuation choices, pending sessions, `sessionMap`, open terminals). One
+(continuation choices, pending sessions, `sessionMap`, open terminals): all the
+preview's parts on success, only `removedPartIds` on a failed result, nothing
+when `deleteSession` throws (the row is reported failed and the loop goes on). One
 `loadProjects()` runs at the end and one notice reports deleted, set aside and
 failed rows.
 

@@ -132,6 +132,51 @@ test('Escape with focus in a textarea outside the sidebar keeps the selection', 
   assert.equal(ctx.sel.size(), 1);
 });
 
+function wrapInSidebar({ document }) {
+  const sidebar = document.createElement('div');
+  sidebar.id = 'sidebar';
+  const content = document.getElementById('sidebar-content');
+  content.before(sidebar);
+  sidebar.append(content);
+  return sidebar;
+}
+
+test('Escape typed in the sidebar search input keeps the selection', t => {
+  const ctx = setup(t);
+  const sidebar = wrapInSidebar(ctx);
+  const search = ctx.document.createElement('input');
+  search.id = 'search-input';
+  search.type = 'text';
+  sidebar.prepend(search);
+  ctx.click('A', { ctrlKey: true });
+  search.focus();
+  assert.equal(ctx.document.activeElement, search);
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 1);
+});
+
+test('Escape typed in an input or contenteditable among the rows keeps the selection', t => {
+  const ctx = setup(t);
+  wrapInSidebar(ctx);
+  ctx.click('A', { ctrlKey: true });
+  const rename = ctx.document.createElement('input');
+  ctx.document.getElementById('si-B').append(rename);
+  rename.focus();
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 1);
+  rename.remove();
+  const editable = ctx.document.createElement('div');
+  editable.setAttribute('contenteditable', 'true');
+  editable.tabIndex = 0;
+  ctx.document.getElementById('sidebar-content').append(editable);
+  editable.focus();
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 1);
+  focusInSidebar(ctx);
+  escape(ctx);
+  assert.equal(ctx.sel.size(), 0, 'a non-editable element inside the sidebar still clears');
+});
+
 test('shift-click skips rows hidden by a collapsed project header', t => {
   const ctx = setupSidebarDom();
   t.after(() => ctx.destroy());

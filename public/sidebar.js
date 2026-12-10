@@ -2977,8 +2977,9 @@ const SESSION_GROUP_ACTIONS = [
   {
     id: 'archive',
     label: 'Archive',
-    eligible: session => (session.archived ? 'already archived'
-      : archivingSessionIds.has(session.sessionId) ? 'already being archived' : true),
+    eligible: session => (sessionProjectMissing(session) ? SESSION_PROJECT_MISSING_REASON
+      : session.archived ? 'already archived'
+        : archivingSessionIds.has(session.sessionId) ? 'already being archived' : true),
     run: async rows => {
       if (await archiveSessionRows(rows, undefined, { listNames: true })) sessionSelection.clear();
     },
@@ -2986,12 +2987,21 @@ const SESSION_GROUP_ACTIONS = [
   {
     id: 'delete',
     label: 'Delete',
-    eligible: sessionDeleteEligibility,
+    eligible: sessionBulkDeleteEligibility,
     run: () => bulkDeleteSessions(sessionSelection.sessions()),
   },
 ];
 
+const SESSION_PROJECT_MISSING_REASON = 'the project folder no longer exists — use "Change path" first';
+
+function sessionProjectMissing(session) {
+  const ids = new Set(rowSessionIds(session));
+  return (typeof cachedAllProjects === 'undefined' ? [] : cachedAllProjects).some(project =>
+    project.missing && (project.sessions || []).some(s => ids.has(s.sessionId)));
+}
+
 function sessionDeleteEligibility(session) {
+  if (sessionProjectMissing(session)) return SESSION_PROJECT_MISSING_REASON;
   if (session.remoteAlias) return 'remote sessions cannot be deleted from here';
   if (session.type === 'terminal' || session.canLaunch === false) return 'this session cannot be deleted from Switchboard';
   return true;
@@ -3008,6 +3018,11 @@ function sessionDeleteRefusal(session) {
     return null;
   }).filter(Boolean);
   return liveParts.length ? liveParts.join('\n') : null;
+}
+
+function sessionBulkDeleteEligibility(session) {
+  const eligible = sessionDeleteEligibility(session);
+  return eligible === true ? sessionDeleteRefusal(session) || true : eligible;
 }
 
 function forgetDeletedParts(partIds) {
@@ -3043,8 +3058,8 @@ async function bulkDeleteSessions(rows) {
   const setAside = [];
   const targets = [];
   for (const session of rows) {
-    const eligible = sessionDeleteEligibility(session);
-    const reason = eligible === true ? sessionDeleteRefusal(session) : eligible;
+    const eligible = sessionBulkDeleteEligibility(session);
+    const reason = eligible === true ? null : eligible;
     if (reason) {
       setAside.push({ session, reason });
       continue;
@@ -3173,6 +3188,8 @@ document.addEventListener('keydown', e => {
   const scope = sidebarContent.closest('#sidebar') || sidebarContent;
   const focus = document.activeElement;
   if (focus && focus !== document.body && !scope.contains(focus)) return;
+  if (focus && (focus.tagName === 'INPUT' || focus.tagName === 'TEXTAREA' || focus.tagName === 'SELECT'
+    || focus.isContentEditable || focus.closest?.('[contenteditable]:not([contenteditable="false"])'))) return;
   sessionSelection.clear();
 }, true);
 
