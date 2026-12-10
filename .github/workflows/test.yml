@@ -11,7 +11,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.classify.outputs.code || 'true' }}
+
+    steps:
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        if: always()
+        shell: bash
+        run: |
+          code=true
+          if result=$(node scripts/ci-changes.js); then
+            if [ "$result" = false ]; then code=false; fi
+          fi
+          printf 'code=%s\n' "$code" >> "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
     # Separate job, not an npm pre-hook: `npm run coverage` (below) has no
     # `precoverage`, so `pretest` never fired for it and lint silently never
     # ran in CI. A dedicated job can't be skipped by a future script rename —
@@ -25,17 +50,21 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           node-version: 20
           cache: npm
 
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci
 
       - name: Run ESLint
+        if: needs.changes.outputs.code == 'true'
         run: npm run lint
 
   deadcode:
+    needs: changes
     # see docs/development.md ("Dead-code report")
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -46,14 +75,17 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           node-version: 22
           cache: npm
 
       - name: Install dependencies without lifecycle scripts
+        if: needs.changes.outputs.code == 'true'
         run: npm ci --ignore-scripts
 
       - name: Check for unused files, exports and dependencies
+        if: needs.changes.outputs.code == 'true'
         shell: bash
         run: npx --no-install knip --no-progress --reporter markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -116,6 +148,7 @@ jobs:
         run: node scripts/check-doc-refs.js
 
   e2e:
+    needs: changes
     # see docs/e2e.md
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -126,6 +159,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           node-version: 22
           cache: npm
@@ -133,26 +167,31 @@ jobs:
       # postinstall runs electron-builder install-app-deps, which builds the
       # native modules for Electron's ABI; it swallows a failure, so check.
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci
 
       - name: Check the native modules load under Electron
+        if: needs.changes.outputs.code == 'true'
         run: ELECTRON_RUN_AS_NODE=1 npx electron -e "require('better-sqlite3'); require('node-pty')"
 
       - name: Install xvfb
+        if: needs.changes.outputs.code == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb
 
       - name: Build the viewer bundles
+        if: needs.changes.outputs.code == 'true'
         run: npm run bundle:codemirror && npm run bundle:mermaid
 
       - name: Run the journeys
+        if: needs.changes.outputs.code == 'true'
         env:
           CI: "true"
         run: xvfb-run -a -s "-screen 0 1920x1080x24" npm run e2e
 
       - name: Upload traces and screenshots
-        if: failure()
+        if: needs.changes.outputs.code == 'true' && (failure())
         uses: actions/upload-artifact@v4
         with:
           name: e2e-results
@@ -162,6 +201,7 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
 
   test:
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
 
@@ -180,17 +220,19 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
       - name: Install dependencies
+        if: needs.changes.outputs.code == 'true'
         run: npm ci
 
       # The sandbox tests that write from inside a real bwrap skip where
       # unprivileged user namespaces are refused; on Linux they must run.
       - name: Enable the real-sandbox tests
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && (runner.os == 'Linux')
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
@@ -198,11 +240,11 @@ jobs:
           echo "SWITCHBOARD_REQUIRE_REAL_BWRAP=1" >> "$GITHUB_ENV"
 
       - name: Run tests with coverage
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && (runner.os == 'Linux')
         run: npm run coverage
 
       - name: Run platform-specific tests
-        if: runner.os != 'Linux'
+        if: needs.changes.outputs.code == 'true' && (runner.os != 'Linux')
         run: node scripts/run-tests.js --platform-only
 
       # Gate only NEW/changed lines (patch coverage), not the whole codebase:
@@ -211,7 +253,7 @@ jobs:
       # on PRs only — os is pinned here too, or the windows-2022 leg would run
       # the same gate a second time with a different lcov path style.
       - name: Patch coverage gate (changed lines >= 80%)
-        if: matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        if: needs.changes.outputs.code == 'true' && (matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request')
         run: |
           python -m pip install --quiet diff_cover
           git fetch origin "${{ github.base_ref }}" --quiet

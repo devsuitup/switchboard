@@ -189,12 +189,12 @@ test('Test runs on main and release branches and keeps real-bwrap, patch coverag
   assert.equal(testWorkflow.jobs.changelog.if, "github.event_name == 'pull_request'");
   const steps = testWorkflow.jobs.test.steps;
   const bwrap = steps.find(step => step.name === 'Enable the real-sandbox tests');
-  assert.equal(bwrap.if, "runner.os == 'Linux'");
+  assert.equal(bwrap.if, "needs.changes.outputs.code == 'true' && (runner.os == 'Linux')");
   assert.match(bwrap.run, /SWITCHBOARD_REQUIRE_REAL_BWRAP=1/);
   assert.equal(steps.find(step => step.name?.startsWith('Patch coverage gate')).if,
-    "matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'");
-  assert.equal(steps.find(step => step.run === 'npm run coverage').if, "runner.os == 'Linux'");
-  assert.equal(testWorkflow.jobs.e2e.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).if, 'failure()');
+    "needs.changes.outputs.code == 'true' && (matrix.node-version == 22 && matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request')");
+  assert.equal(steps.find(step => step.run === 'npm run coverage').if, "needs.changes.outputs.code == 'true' && (runner.os == 'Linux')");
+  assert.equal(testWorkflow.jobs.e2e.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).if, "needs.changes.outputs.code == 'true' && (failure())");
 });
 
 test('Windows runs platform-only without coverage and Linux retains coverage', () => {
@@ -203,7 +203,7 @@ test('Windows runs platform-only without coverage and Linux retains coverage', (
   assert.ok(windows, 'Windows must have its own platform-only test step');
   assert.equal(windows.run, 'node scripts/run-tests.js --platform-only');
   const linux = steps.find(step => step.name === 'Run tests with coverage');
-  assert.equal(linux.if, "runner.os == 'Linux'");
+  assert.equal(linux.if, "needs.changes.outputs.code == 'true' && (runner.os == 'Linux')");
   assert.equal(linux.run, 'npm run coverage');
   assert.equal(testWorkflow.jobs.test.name, undefined);
 });
@@ -216,9 +216,169 @@ test('every matrix OS and a future OS run exactly one test step', () => {
   for (const event of ['pull_request', 'push', 'workflow_dispatch']) {
     const operatingSystems = evaluate(testWorkflow.jobs.test.strategy.matrix.include, event).map(cell => runnerOs(cell.os));
     for (const os of [...operatingSystems, 'macOS', 'FutureOS']) {
-      const matched = steps.filter(step => vm.runInNewContext(step.if, { runner: { os } }, { timeout: 1000 }));
+      const matched = steps.filter(step => vm.runInNewContext(step.if, { runner: { os }, needs: { changes: { outputs: { code: 'true' } } } }, { filename: workflowPath, timeout: 1000 }));
       assert.equal(matched.length, 1, `${event}: ${os} must run exactly one test step`);
       assert.equal(matched[0].run, os === 'Linux' ? 'npm run coverage' : 'node scripts/run-tests.js --platform-only');
     }
+  }
+});
+
+const codeGuard = "needs.changes.outputs.code == 'true'";
+
+test('changes classifies full-history checkouts and defaults to code on operational errors', () => {
+  const job = testWorkflow.jobs.changes;
+  assert.ok(job, 'Test must have a changes job');
+  assert.equal(job['runs-on'], 'ubuntu-latest');
+  assert.equal(job.if, undefined);
+  assert.equal(job.outputs.code, "${{ steps.classify.outputs.code || 'true' }}");
+  const checkout = job.steps[0];
+  assert.equal(checkout.uses, 'actions/checkout@v4');
+  assert.equal(checkout.with['fetch-depth'], 0);
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout['continue-on-error'], true);
+  const classify = job.steps.find(step => step.id === 'classify');
+  assert.ok(classify, 'changes publishes the classifier result');
+  assert.equal(classify.if, 'always()');
+  assert.equal(classify.shell, 'bash');
+  assert.ok(classify.run.includes('node scripts/ci-changes.js'));
+});
+
+for (const id of ['test', 'e2e', 'lint', 'deadcode']) {
+  test(id + ' starts with its existing name and gates every step after checkout', () => {
+    const job = testWorkflow.jobs[id];
+    assert.equal(job.needs, 'changes', id + ' waits for classification');
+    assert.equal(job.if, undefined, id + ' must start even on docs-only PRs');
+    assert.equal(job.name, undefined);
+    assert.equal(job['continue-on-error'], undefined);
+    assert.equal(job.steps[0].uses, 'actions/checkout@v4');
+    assert.equal(job.steps[0].if, undefined);
+    for (const step of job.steps.slice(1)) {
+      const label = id + ': ' + (step.name || step.uses);
+      assert.ok(step.if?.startsWith(codeGuard), label + ' has the code guard');
+      assert.equal(step['continue-on-error'], undefined, label);
+      for (const code of ['false', 'true']) {
+        for (const os of ['Linux', 'Windows']) {
+          const context = {
+            needs: { changes: { outputs: { code } } }, runner: { os },
+            matrix: { 'node-version': 22, os: 'ubuntu-latest' },
+            github: { event_name: 'pull_request' }, failure: () => true,
+          };
+          const condition = step.if.replaceAll('matrix.node-version', 'matrix["node-version"]');
+          const actual = vm.runInNewContext(condition, context, { filename: workflowPath });
+          const prior = condition.slice(codeGuard.length).replace(/^ && /, '') || 'true';
+          const expected = code === 'true' && vm.runInNewContext(prior, context, { filename: workflowPath });
+          assert.equal(actual, expected, label + ': ' + code + '/' + os);
+        }
+      }
+    }
+  });
+}
+
+test('light jobs run independently without docs-only guards or artifact downloads', () => {
+  for (const id of ['changelog', 'docs-refs', 'docs']) {
+    const job = testWorkflow.jobs[id];
+    assert.equal(job.needs, undefined, id);
+    assert.equal(job.if, id === 'docs-refs' ? undefined : "github.event_name == 'pull_request'");
+    for (const step of job.steps) assert.equal(step.if, undefined, id + ': ' + (step.name || step.uses));
+  }
+  for (const job of Object.values(testWorkflow.jobs)) {
+    for (const step of job.steps) assert.ok(!step.uses?.startsWith('actions/download-artifact@'));
+  }
+});
+
+
+function classifier() {
+  return require('../scripts/ci-changes.js');
+}
+
+test('docs-only requires a nonempty list wholly inside docs/ or .ai/', () => {
+  const { isDocsOnly } = classifier();
+  for (const files of [['docs/guide.md'], ['.ai/shared-guidelines.md'], ['docs/a\nb.md', '.ai/contexts/build-release.md']]) {
+    assert.equal(isDocsOnly(files), true, JSON.stringify(files));
+  }
+  for (const files of [[], null, [''], ['docs/guide.md', 'CHANGELOG.md'], ['README.md'], ['AGENTS.md'], ['CLAUDE.md'],
+    ['main.js'], ['test/example.test.js'], ['.github/workflows/test.yml'], ['docs-old/a'], ['xai/a'], ['nested/docs/a']]) {
+    assert.equal(isDocsOnly(files), false, JSON.stringify(files));
+  }
+});
+
+test('PR classification skips only a complete docs diff and otherwise fails safe', () => {
+  const { hasCodeChanges } = classifier();
+  for (const diff of ['docs/a\0', '.ai/a\0', 'docs/a\nb\0.ai/c\0']) {
+    assert.equal(hasCodeChanges('pull_request', 'release/0.1', () => diff), false, JSON.stringify(diff));
+  }
+  for (const diff of ['', 'docs/a', 'docs/a\0\0', null, 'docs/a\0main.js\0', 'CHANGELOG.md\0']) {
+    assert.equal(hasCodeChanges('pull_request', 'main', () => diff), true, JSON.stringify(diff));
+  }
+  assert.equal(hasCodeChanges('pull_request', 'main', () => { throw new Error('git diff failed'); }), true);
+  let calls = 0;
+  const readDiff = () => { calls++; return 'docs/a\0'; };
+  for (const event of ['push', 'workflow_dispatch', '', undefined]) {
+    assert.equal(hasCodeChanges(event, 'main', readDiff), true, event);
+  }
+  assert.equal(hasCodeChanges('pull_request', '', readDiff), true);
+  assert.equal(calls, 0, 'non-PR events and missing bases must not diff');
+});
+
+function runClassifierCli(diff, event = 'pull_request', base = 'release/0.1') {
+  const filename = path.join(__dirname, '..', 'scripts', 'ci-changes.js');
+  const calls = [];
+  const output = [];
+  const module = { exports: {} };
+  const fakeRequire = id => {
+    assert.equal(id, 'node:child_process');
+    return { execFileSync: (...args) => { calls.push(args); if (diff instanceof Error) throw diff; return diff; } };
+  };
+  fakeRequire.main = module;
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
+    module, require: fakeRequire, process: { env: { GITHUB_EVENT_NAME: event, GITHUB_BASE_REF: base } },
+    console: { log: value => output.push(String(value)) },
+  }, { filename });
+  return { calls, output };
+}
+
+test('the CLI diffs the base merge-point with NUL paths and both sides of renames', () => {
+  const { calls, output } = runClassifierCli('docs/a\0.ai/b\0');
+  assert.deepEqual(output, ['false']);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'git');
+  assert.deepEqual(Array.from(calls[0][1]), ['diff', '--name-only', '--no-renames', '-z', 'origin/release/0.1...HEAD', '--']);
+  assert.equal(calls[0][2].encoding, 'utf8');
+  assert.ok(calls[0][2].timeout > 0);
+});
+
+test('the CLI emits true for git errors, empty diffs and every non-PR event', () => {
+  for (const diff of [new Error('missing base ref'), '', 'docs/a\0src/code.js\0']) {
+    assert.deepEqual(runClassifierCli(diff).output, ['true']);
+  }
+  for (const event of ['push', 'workflow_dispatch', undefined]) {
+    const result = runClassifierCli('docs/a\0', event === undefined ? '' : event);
+    assert.deepEqual(result.output, ['true']);
+    assert.equal(result.calls.length, 0);
+  }
+});
+
+test('the workflow wrapper defaults to true for failed or malformed classifier output', () => {
+  assert.ok(testWorkflow.jobs.changes, 'Test must have a changes job');
+  const script = testWorkflow.jobs.changes.steps.find(step => step.id === 'classify').run;
+  const { spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-changes-'));
+  const output = path.join(folder, 'output');
+  try {
+    for (const [body, expected] of [
+      ["printf 'false\\n'", 'false'], ["printf 'true\\n'", 'true'], ['return 1', 'true'],
+      ["printf 'false\\n'; return 1", 'true'], ["printf 'unexpected\\n'", 'true'], ['return 0', 'true'],
+    ]) {
+      fs.writeFileSync(output, '');
+      const result = spawnSync(process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash',
+        ['-e', '-o', 'pipefail', '-c', 'node() { ' + body + '; };\n' + script], {
+          encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output }, timeout: 10000,
+        });
+      assert.equal(result.status, 0, result.stderr || String(result.error));
+      assert.equal(fs.readFileSync(output, 'utf8'), 'code=' + expected + '\n', body);
+    }
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
   }
 });
