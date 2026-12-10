@@ -51,6 +51,11 @@ test('delete-session: clears the caches so the row does not reappear', () => {
   assert.match(body, /deleteSearchSession\(sid\)/, 'search index entries must go');
 });
 
+function forgetDeletedPartsSource(sidebar) {
+  const start = sidebar.indexOf('function forgetDeletedParts(');
+  return sidebar.slice(start, sidebar.indexOf('\n}\n', start));
+}
+
 test('delete button: rendered on session cards and confirms before deleting', () => {
   const sidebar = fs.readFileSync(path.join(ROOT, 'public', 'sidebar.js'), 'utf8');
   assert.match(sidebar, /deleteBtn\.className = 'session-delete-btn'/);
@@ -63,12 +68,15 @@ test('delete button: rendered on session cards and confirms before deleting', ()
   assert.match(handler, /await showDeleteSessionDialog\(session\)/,
     'an irreversible action must be confirmed, via the styled dialog');
   assert.doesNotMatch(handler, /stopBeforeArchive\(session\)/, 'Delete never stops a session');
-  assert.match(handler, /rowSessionIds\(session\)/, 'the representative participates in the live-part refusal');
+  assert.match(handler, /sessionDeleteRefusal\(session\)/, 'the row refuses live parts before confirming');
+  const refusal = sidebar.slice(sidebar.indexOf('function sessionDeleteRefusal('), sidebar.indexOf('function forgetDeletedParts('));
+  assert.match(refusal, /rowSessionIds\(session\)/, 'the representative participates in the live-part refusal');
   assert.match(handler, /window\.api\.deleteSession/);
   assert.doesNotMatch(handler, /window\.alert\(/,
     'alert() is modal and hard to dismiss — a failure must not block the renderer');
   assert.match(handler, /surfaceStopFailure\(deleteBtn,.*'Delete'\)/, 'a refusal must surface through the persistent notice adapter');
-  assert.match(handler, /pendingSessions\.delete\(id\)/,
+  assert.match(handler, /forgetDeletedParts\(/);
+  assert.match(forgetDeletedPartsSource(sidebar), /pendingSessions\.delete\(id\)/,
     'the sidebar re-injects transcript-less sessions, so the pending entry must be forgotten too');
 
   const css = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
@@ -137,7 +145,8 @@ test('delete button: closes the tab so it cannot point at a deleted transcript',
   const sidebar = fs.readFileSync(path.join(ROOT, 'public', 'sidebar.js'), 'utf8');
   const start = sidebar.indexOf("item.querySelector('.session-delete-btn')");
   const handler = sidebar.slice(start, sidebar.indexOf('const archiveBtn', start));
-  assert.match(handler, /destroySession\(id\)/);
+  assert.match(handler, /forgetDeletedParts\(/);
+  assert.match(forgetDeletedPartsSource(sidebar), /destroySession\(id\)/);
 });
 
 test('preview and delete use the same merged member source as the liveness guard', () => {

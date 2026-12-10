@@ -2630,17 +2630,9 @@ function rebindSidebarEvents(projects) {
       deleteBtn.onclick = async (e) => {
         e.stopPropagation();
         try {
-          const liveParts = rowSessionIds(session).map(id => {
-            if (activePtyIds.has(id) || (openSessions.has(id) && !openSessions.get(id).closed)) {
-              return `Part ${id} is still running in this window — stop it first, then retry Delete`;
-            }
-            if (storedActivitySnapshot(id, session)?.liveness === 'alive') {
-              return `Part ${id} is still running outside this window — return to its own terminal and end it there, then retry Delete`;
-            }
-            return null;
-          }).filter(Boolean);
-          if (liveParts.length) {
-            surfaceStopFailure(deleteBtn, liveParts.join('\n'), session, 'Delete');
+          const refusal = sessionDeleteRefusal(session);
+          if (refusal) {
+            surfaceStopFailure(deleteBtn, refusal, session, 'Delete');
             return;
           }
           const confirmation = await showDeleteSessionDialog(session);
@@ -2652,17 +2644,7 @@ function rebindSidebarEvents(projects) {
           } else {
             clearAppNotice(sessionActionNoticeId('Delete', session));
           }
-          const removedPartIds = res?.ok ? confirmation.partIds : (res?.removedPartIds || []);
-          for (const id of removedPartIds) {
-            window._continuationChoices?.delete('continuationChoice:' + id);
-            if (typeof pendingSessions !== 'undefined') pendingSessions.delete(id);
-            if (typeof dismissDormantSession === 'function') dismissDormantSession(id);
-            if (typeof sessionMap !== 'undefined') sessionMap.delete(id);
-            if (typeof destroySession === 'function' && typeof openSessions !== 'undefined'
-                && openSessions.has(id)) {
-              destroySession(id);
-            }
-          }
+          forgetDeletedParts(res?.ok ? confirmation.partIds : (res?.removedPartIds || []));
           if (res?.ok || Array.isArray(res?.removedPartIds)) {
             Promise.resolve(loadProjects()).catch(error => { if (!loadProjects.state?.reportedErrors?.has(error)) console.warn('[switchboard] project reload failed', error); });
           }
@@ -3001,7 +2983,131 @@ const SESSION_GROUP_ACTIONS = [
       if (await archiveSessionRows(rows, undefined, { listNames: true })) sessionSelection.clear();
     },
   },
+  {
+    id: 'delete',
+    label: 'Delete',
+    eligible: sessionDeleteEligibility,
+    run: () => bulkDeleteSessions(sessionSelection.sessions()),
+  },
 ];
+
+function sessionDeleteEligibility(session) {
+  if (session.remoteAlias) return 'remote sessions cannot be deleted from here';
+  if (session.type === 'terminal' || session.canLaunch === false) return 'this session cannot be deleted from Switchboard';
+  return true;
+}
+
+function sessionDeleteRefusal(session) {
+  const liveParts = rowSessionIds(session).map(id => {
+    if (activePtyIds.has(id) || (openSessions.has(id) && !openSessions.get(id).closed)) {
+      return `Part ${id} is still running in this window — stop it first, then retry Delete`;
+    }
+    if (storedActivitySnapshot(id, session)?.liveness === 'alive') {
+      return `Part ${id} is still running outside this window — return to its own terminal and end it there, then retry Delete`;
+    }
+    return null;
+  }).filter(Boolean);
+  return liveParts.length ? liveParts.join('\n') : null;
+}
+
+function forgetDeletedParts(partIds) {
+  for (const id of partIds) {
+    window._continuationChoices?.delete('continuationChoice:' + id);
+    if (typeof pendingSessions !== 'undefined') pendingSessions.delete(id);
+    if (typeof dismissDormantSession === 'function') dismissDormantSession(id);
+    if (typeof sessionMap !== 'undefined') sessionMap.delete(id);
+    if (typeof destroySession === 'function' && typeof openSessions !== 'undefined'
+        && openSessions.has(id)) {
+      destroySession(id);
+    }
+  }
+}
+
+function bulkDeleteCount(count, word) {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function bulkDeleteList(heading, entries) {
+  if (!entries.length) return [];
+  return [heading, ...entries.map(({ session, reason }) => {
+    const name = { session, label: cleanDisplayName(session.name || session.aiTitle || session.summary) || session.sessionId };
+    return reason ? [name, ': ' + reason] : [name];
+  })];
+}
+
+function bulkDeleteText(lines) {
+  return lines.map(line => [line].flat(Infinity).map(part => part?.session ? part.label : part).join('')).join('\n');
+}
+
+async function bulkDeleteSessions(rows) {
+  const setAside = [];
+  const targets = [];
+  for (const session of rows) {
+    const eligible = sessionDeleteEligibility(session);
+    const reason = eligible === true ? sessionDeleteRefusal(session) : eligible;
+    if (reason) {
+      setAside.push({ session, reason });
+      continue;
+    }
+    try {
+      if (!window.api.deleteSessionPreview) throw new Error('The delete preview backend is unavailable');
+      const preview = await window.api.deleteSessionPreview(session.sessionId);
+      if (!preview?.ok || !Array.isArray(preview.partIds)) {
+        throw new Error(preview?.error || 'The delete preview backend is unavailable or returned no parts');
+      }
+      targets.push({ session, preview, partIds: [...preview.partIds] });
+    } catch (error) {
+      setAside.push({ session, reason: error?.message || String(error) });
+    }
+  }
+  if (!targets.length) {
+    showAppNotice({ id: 'bulk-delete', kind: 'error', sessions: rows,
+      message: bulkDeleteText(['Nothing eligible to delete.', ...bulkDeleteList('Set aside:', setAside)]) });
+    return false;
+  }
+  const files = targets.reduce((sum, { preview }) => sum + (Number(preview.transcripts) || 0), 0);
+  const subagents = targets.reduce((sum, { preview }) => sum + (Number(preview.subagents) || 0), 0);
+  const question = `Delete ${bulkDeleteCount(targets.length, 'session')} permanently?`;
+  const messageParts = [question,
+    [bulkDeleteCount(targets.length, 'conversation'), `${bulkDeleteCount(files, 'file')} on disk`,
+      ...(subagents ? [bulkDeleteCount(subagents, 'subagent transcript')] : [])].join(', '),
+    'The transcripts are removed from disk permanently. This cannot be undone — use Archive instead to hide sessions while keeping the files.',
+    ...bulkDeleteList('To delete:', targets),
+    ...bulkDeleteList('Set aside:', setAside)];
+  if (!await appConfirm({
+    title: question, confirmLabel: 'Delete permanently', danger: true,
+    sessions: rows, messageParts, message: bulkDeleteText(messageParts),
+  })) return false;
+  const failed = [];
+  let deleted = 0;
+  for (const { session, partIds } of targets) {
+    const refusal = sessionDeleteRefusal(session);
+    if (refusal) {
+      failed.push({ session, reason: refusal });
+      continue;
+    }
+    let res;
+    try {
+      res = await window.api.deleteSession(session.sessionId, partIds);
+    } catch (error) {
+      failed.push({ session, reason: error?.message || String(error) });
+      continue;
+    }
+    if (res?.ok) {
+      deleted++;
+      clearAppNotice(sessionActionNoticeId('Delete', session));
+    } else {
+      failed.push({ session, reason: res?.error || 'The delete backend is unavailable or returned no result' });
+    }
+    forgetDeletedParts(res?.ok ? partIds : (res?.removedPartIds || []));
+  }
+  Promise.resolve(loadProjects()).catch(error => { if (!loadProjects.state?.reportedErrors?.has(error)) console.warn('[switchboard] project reload failed', error); });
+  showAppNotice({ id: 'bulk-delete', kind: setAside.length || failed.length ? 'error' : 'info', sessions: rows,
+    message: bulkDeleteText([`${bulkDeleteCount(deleted, 'session')} deleted.`,
+      ...bulkDeleteList('Set aside:', setAside), ...bulkDeleteList('Failed:', failed)]) });
+  sessionSelection.clear();
+  return true;
+}
 
 let sessionSelectionActionBusy = false;
 
@@ -3013,6 +3119,9 @@ async function runSessionGroupAction(action) {
   renderSelectionBar();
   try {
     await action.run(rows);
+  } catch (error) {
+    showAppNotice({ id: `session-group-${action.id}`, kind: 'error', sessions: rows,
+      message: `${action.label} failed: ${error?.message || String(error)}` });
   } finally {
     sessionSelectionActionBusy = false;
     renderSelectionBar();
