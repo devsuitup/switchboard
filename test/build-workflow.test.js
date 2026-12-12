@@ -15,12 +15,16 @@ const nonMac = [
   { os: 'ubuntu-24.04-arm', platform: 'linux', arch: 'arm64' },
 ];
 
-function evaluate(value, eventName, ref = 'refs/tags/v1.0.0', headRef = '', extra = {}) {
+function evaluate(value, eventName, ref = 'refs/tags/v1.0.0', headRef = '', extra = {}, context = {}) {
   const expression = value.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
   return vm.runInNewContext(expression[1], {
     github: { event_name: eventName, ref, head_ref: headRef, workflow: 'Workflow', ...extra },
     fromJSON: JSON.parse,
-    format: (template, ...args) => template.replace(/\{(\d+)\}/g, (_, i) => args[i]),
+    inputs: { mac_runner: 'none' },
+    needs: { 'release-tag': { result: 'success' }, build: { result: 'success' } },
+    cancelled: () => false,
+    ...context,
+    format: (template, ...args) => template.replace(/\{\{|\}\}|\{(\d+)\}/g, (match, i) => i === undefined ? match[0] : args[i]),
     startsWith: (value, prefix) => value.startsWith(prefix),
   }, { filename: workflowPath, timeout: 1000 });
 }
@@ -74,13 +78,61 @@ test('macOS has a finite job timeout of at most 60 minutes', () => {
     'macOS build job must have timeout-minutes between 1 and 60');
 });
 
-test('publish waits for every build and retains the default success gate on tags', () => {
-  const { publish, ...buildJobs } = workflow.jobs;
-  const needs = Array.isArray(publish.needs) ? publish.needs : [publish.needs];
-  assert.deepEqual(needs.toSorted(), Object.keys(buildJobs).toSorted());
-  assert.deepEqual(needs, ['build', 'release-tag']);
-  assert.equal(publish.if, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')");
-  assert.equal(workflow.jobs['release-tag'].if, publish.if, 'the tag check runs on exactly the pushes that publish');
+test('publish waits for builds but permits a missing mac build only after a successful tag check', () => {
+  const { publish } = workflow.jobs;
+  assert.deepEqual(publish.needs, ['build', 'release-tag']);
+  assert.ok(publish.if.includes('!cancelled()'), 'publish must override the implicit success gate');
+  for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+    for (const tagResult of ['success', 'failure', 'cancelled', 'skipped']) {
+      for (const cancelled of [false, true]) {
+        assert.equal(evaluate(publish.if, 'push', 'refs/tags/v1.0.0', '', {}, {
+          needs: { build: { result }, 'release-tag': { result: tagResult } }, cancelled: () => cancelled,
+        }), !cancelled && tagResult === 'success', result + ': ' + tagResult);
+      }
+    }
+  }
+  assert.equal(workflow.jobs['release-tag'].if, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')");
+});
+
+test('artifact validation is the first step after download and precedes release writes', () => {
+  const steps = workflow.jobs.publish.steps;
+  const download = steps.findIndex(step => step.uses?.startsWith('actions/download-artifact@'));
+  const gate = steps[download + 1];
+  assert.equal(gate.id, 'assets', 'downloaded artifacts must be gated before release creation');
+  assert.equal(gate.run, 'node scripts/check-release-assets.js');
+  assert.equal(gate.if, undefined);
+  assert.ok(steps.findIndex(step => step.name === 'Create GitHub release') > download + 1);
+});
+
+test('notes disclose omitted macOS after the changelog and before the compare link', () => {
+  const step = workflow.jobs.publish.steps.find(step => step.name === 'Fill in release notes');
+  assert.equal(step.env.MACOS_INCLUDED, '${{ steps.assets.outputs.macos }}');
+  assert.ok(step.run.includes('if [ "$MACOS_INCLUDED" = "false" ]; then'));
+  const sentence = step.run.indexOf('macOS is not part of this release.');
+  assert.ok(sentence > step.run.indexOf('node scripts/changelog-section.js'));
+  assert.ok(sentence < step.run.indexOf('**Full changelog**'));
+});
+
+test('dispatch can add each selected mac runner while tags keep macos-15', () => {
+  const input = workflow.on.workflow_dispatch?.inputs?.mac_runner;
+  assert.ok(input, 'dispatch must expose mac_runner');
+  assert.equal(input.type, 'choice');
+  assert.equal(input.default, 'none');
+  assert.deepEqual(input.options, ['none', 'macos-15', 'macos-15-intel', 'macos-14']);
+  for (const runner of input.options) {
+    for (const ref of ['refs/heads/main', 'refs/tags/v1.0.0']) {
+      const context = { inputs: { mac_runner: runner } };
+      assert.deepEqual(evaluate(workflow.jobs.build.strategy.matrix.include, 'workflow_dispatch', ref, '', {}, context),
+        runner === 'none' ? nonMac : [{ os: runner, platform: 'mac' }, ...nonMac]);
+      assert.equal(evaluate(workflow.jobs.publish.if, 'workflow_dispatch', ref, '', {}, context), false);
+    }
+    assert.deepEqual(evaluate(workflow.jobs.build.strategy.matrix.include, 'push', 'refs/tags/v1.0.0', '', {},
+      { inputs: { mac_runner: runner } }), [{ os: 'macos-15', platform: 'mac' }, ...nonMac]);
+  }
+  const { build } = require('../package.json');
+  assert.deepEqual(build.mac.target, [
+    { target: 'dmg', arch: ['arm64', 'x64'] }, { target: 'zip', arch: ['arm64', 'x64'] },
+  ]);
 });
 
 test('a final release compares its notes with the previous final, a beta with the previous tag', () => {
@@ -90,7 +142,7 @@ test('a final release compares its notes with the previous final, a beta with th
 });
 
 test('dispatch never publishes, including on a tag ref', () => {
-  const condition = '${{ ' + workflow.jobs.publish.if + ' }}';
+  const condition = workflow.jobs.publish.if.startsWith('${{') ? workflow.jobs.publish.if : '${{ ' + workflow.jobs.publish.if + ' }}';
   for (const event of ['workflow_dispatch', 'pull_request', 'push']) {
     for (const ref of ['refs/heads/main', 'refs/tags/v1.0.0']) {
       assert.equal(evaluate(condition, event, ref), event === 'push' && ref.startsWith('refs/tags/v'), `${event}: ${ref}`);
@@ -110,7 +162,7 @@ test('build failures remain failures on PRs and tags', () => {
 
 test('the workflow runs on PRs to main and release branches and on version tags', () => {
   assert.deepEqual(workflow.on, {
-    push: { tags: ['v*'] }, workflow_dispatch: null,
+    push: { tags: ['v*'] }, workflow_dispatch: workflow.on.workflow_dispatch,
     pull_request: { branches: ['main', 'release/*'], paths: [
       'package.json', 'package-lock.json', 'postinstall.js', 'scripts/**',
       '.github/workflows/build.yml', 'build/**',
