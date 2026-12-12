@@ -36,7 +36,7 @@ Select the dispatched run for the intended commit from the list. Dispatches
 build Windows, Linux x64 and Linux arm64 by default. To also test macOS, add
 `-f mac_runner=macos-15-intel` to the dispatch command, or choose `macos-15`
 or `macos-14`; `none` is the default. Dispatches never publish a release,
-even on a tag ref. Version-tag pushes still use `macos-15`.
+even on a tag ref. Version-tag pushes use `macos-15-intel`.
 The mac configuration builds arm64 and x64 DMG/ZIP artifacts on any selected
 runner; choosing Intel does not select x64-only packaging. Each run produces
 one `dist-mac` artifact containing both architectures and `latest-mac.yml`.
