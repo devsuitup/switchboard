@@ -369,13 +369,14 @@ for (const [state, hosted, expected] of [
 test('#563 every AGENT_STATE_META key reads its exact Title Case word', async t => {
   const h = setup();
   t.after(() => h.destroy());
-  const words = { working: 'Active', blocked: 'Blocked', idle: 'Idle', running: 'Idle', done: 'Done', stopped: 'Stopped', failed: 'Failed', external: 'External', unknown: 'Unknown' };
+  const words = { working: 'Active', blocked: 'Blocked', idle: 'Idle', running: 'Idle', done: 'Done', stopped: 'Stopped', failed: 'Failed', external: 'External', unknown: 'Unknown', stale: 'Stale' };
   assert.deepEqual(Object.keys(words).sort(), Object.keys(h.read('AGENT_STATE_META')).sort());
   const fixtures = {
     working: { state: 'working', hosted: true }, blocked: { state: 'blocked', hosted: true },
     idle: { state: 'done', hosted: true }, running: { state: 'running', hosted: true }, done: { state: 'done', hosted: false },
     stopped: { state: 'stopped', hosted: false }, failed: { state: 'failed', hosted: false },
     external: { kind: 'interactive', state: null, status: 'busy' }, unknown: { state: null, hosted: false },
+    stale: { state: 'blocked', hosted: true, stale: true },
   };
   for (const [key, word] of Object.entries(words)) {
     h.setSnapshot({ daemonReachable: true, roster: [{ id: key, sessionId: 's-' + key, kind: 'background', ...fixtures[key] }] });

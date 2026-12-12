@@ -17,7 +17,7 @@ const FLUSH_MS = 250;
 const MAX_JOBS = 200;
 const LIST_TIMEOUT_MS = 20000;
 const VERB_TIMEOUT_MS = 60000;
-const VERBS = new Set(['stop', 'respawn', 'rm', 'transcript']);
+const VERBS = new Set(['stop', 'respawn', 'rm', 'transcript', 'dismiss']);
 const ROOT_CACHE_MAX = 500;
 const ROOT_CONCURRENCY = 4;
 const TRANSITIONAL_JOB_STATES = new Set(['starting', 'resuming', 'adopted', 'crashed']);
@@ -46,6 +46,14 @@ let isAttachedHere = () => false;
 let resolveRoots = resolveProjectRoots;
 let dispatchSettings = () => ({});
 let resolveTranscriptPath = null;
+let getSetting = () => null;
+let setSetting = null;
+let deleteSetting = null;
+let dismissalWrites = Promise.resolve();
+const failedStops = new Map();
+const invalidDismissals = new Set();
+const dismissalKey = id => 'dismissedBgJob:' + id;
+const jobRevision = job => Number.isFinite(job?.stateMtimeMs) ? JSON.stringify([job.sessionId, job.stateMtimeMs]) : null;
 const transcriptMemo = new Map();
 const rootCache = new Map();
 const rootPending = new Set();
@@ -80,6 +88,9 @@ function init(ctx) {
   resolveRoots = ctx.resolveProjectRoots || resolveProjectRoots;
   dispatchSettings = ctx.dispatchSettings || (() => ({}));
   resolveTranscriptPath = ctx.resolveTranscriptPath || null;
+  getSetting = ctx.getSetting || (() => null);
+  setSetting = ctx.setSetting || null;
+  deleteSetting = ctx.deleteSetting || null;
 }
 
 function onChange(listener) {
@@ -178,15 +189,30 @@ function resolveMissingRoots(entries) {
 function rebuild({ onlyIfChanged = false } = {}) {
   const previous = roster;
   let descriptors = [];
-  try { descriptors = cliSessionState ? cliSessionState.readAllDescriptors() : []; } catch {}
+  let processesKnown = !!cliSessionState;
+  try { descriptors = liveDescriptors(); } catch { processesKnown = false; }
   const transcriptKeys = new Set();
   roster = mergeRoster({
     cli: daemonReachable ? cliList : null,
     jobs,
     descriptors,
     isOwnPid: makeIsOwnPid(),
-    isAttachedHere,
+    isAttachedHere, processesKnown,
   }).map(e => {
+    const revision = jobRevision(e);
+    const saved = e.id && getSetting(dismissalKey(e.id));
+    const invalidKey = e.id + ':' + saved;
+    if (saved && (revision !== saved || e.hasLiveProcess)) {
+      if (!invalidDismissals.has(invalidKey)) {
+        invalidDismissals.add(invalidKey);
+        const remove = deleteSetting;
+        dismissalWrites = dismissalWrites.catch(() => {}).then(() => remove?.(dismissalKey(e.id)));
+        dismissalWrites.catch(err => log.warn('[bg-agents] cannot clear dismissal: ' + err.message));
+      }
+    }
+    e.dismissed = !!(saved && revision === saved && processesKnown && !e.hasLiveProcess && !invalidDismissals.has(invalidKey));
+    e.canDismiss = !!(revision && failedStops.get(e.id) === revision && processesKnown && !e.hasLiveProcess && !e.attachedHere);
+    if (e.hasLiveProcess || failedStops.has(e.id) && failedStops.get(e.id) !== revision) failedStops.delete(e.id);
     const key = JSON.stringify([e.sessionId, e.transcriptPath]);
     transcriptKeys.add(key);
     if (!transcriptMemo.has(key)) transcriptMemo.set(key, { sessionId: e.sessionId?.toLowerCase(), available: transcriptAvailable(e) });
@@ -218,12 +244,17 @@ function invalidateTranscripts(sessionIds, { upsertOnly = false } = {}) {
 
 function readJob(id) {
   let text;
-  try { text = fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8'); } catch {}
+  let stateMtimeMs;
+  try {
+    const file = path.join(jobsDir, id, 'state.json');
+    text = fs.readFileSync(file, 'utf8');
+    stateMtimeMs = fs.statSync(file).mtimeMs;
+  } catch {}
   const job = parseJobState(text);
-  if (job) { jobs.set(id, job); scheduleJobsChanged(); }
+  if (job) { jobs.set(id, { ...job, stateMtimeMs }); scheduleJobsChanged(); }
   else {
     const previous = jobs.get(id);
-    if (previous) jobs.set(id, { ...previous, taskEvidence: { valid: false, at: null, tasks: [], inFlight: null, terminal: false } });
+    if (previous) jobs.set(id, { ...previous, stateMtimeMs: null, taskEvidence: { valid: false, at: null, tasks: [], inFlight: null, terminal: false } });
     log.debug(`[bg-agents] ${id}/state.json unreadable, retaining lifecycle with degraded activity`);
   }
 }
@@ -286,6 +317,8 @@ function stop() {
   for (const watcher of jobWatchers.values()) { try { watcher.close(); } catch {} }
   jobWatchers.clear();
   jobs.clear();
+  failedStops.clear();
+  invalidDismissals.clear();
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   if (jobsFlushTimer) { clearTimeout(jobsFlushTimer); jobsFlushTimer = null; }
   if (unsubscribeDescriptors) { unsubscribeDescriptors(); unsubscribeDescriptors = null; }
@@ -326,6 +359,7 @@ async function reconcile() {
     daemonReachable = false;
     log.debug(`[bg-agents] claude agents --json failed: code=${result.code} ${String(result.stderr).trim().slice(0, 200)}`);
   }
+  for (const id of jobs.keys()) readJob(id);
   rebuild();
   return getSnapshot();
 }
@@ -579,6 +613,7 @@ async function runVerb(verb, id) {
   if (!VERBS.has(verb)) return { ok: false, refused: true, error: `unknown verb: ${String(verb)}` };
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, refused: true, error: 'invalid background session id' };
   const gen = generation;
+  if (verb === 'dismiss') return dismissJob(id);
   if (verb === 'transcript') {
     readJob(id);
     const entry = roster.find(e => e.id === id) || backgroundTranscriptEntry(id);
@@ -598,11 +633,36 @@ async function runVerb(verb, id) {
   if (verb !== 'stop' && isHostedJob(job, liveDescriptors(), evidence)) {
     return { ok: false, refused: true, error: `cannot ${verb === 'rm' ? 'delete' : verb} a ${fresh?.state || live?.state || 'hosted'} session; stop it first` };
   }
-  const result = await run([verb, id], { cwd: verb === 'rm' ? homeDir : cwdFor(id), timeout: VERB_TIMEOUT_MS });
+  const result = await run([verb, id], { cwd: verb === 'rm' ? homeDir : cwdFor(id), timeout: VERB_TIMEOUT_MS, env: { LC_ALL: 'C' } });
   const ok = result.code === 0;
   const error = ok ? null : (stripShellNoise(result.stderr) || `claude ${verb} exited with ${result.code}`);
+  if (gen !== generation) return { ok: false, error: 'background agent service changed; retry the action' };
+  if (verb === 'stop') {
+    readJob(id);
+    if (!ok) failedStops.set(id, jobRevision(jobs.get(id)));
+    else failedStops.delete(id);
+  }
   await reconcile();
   return ok ? { ok: true } : { ok: false, error };
+}
+
+async function dismissJob(id) {
+  const gen = generation;
+  readJob(id);
+  rebuild();
+  const entry = roster.find(e => e.id === id);
+  if (!entry?.canDismiss || !setSetting) return { ok: false, error: 'Dismiss requires a failed Stop and no live process with a readable job state.' };
+  const revision = jobRevision(entry);
+  try {
+    const save = setSetting;
+    dismissalWrites = dismissalWrites.catch(() => {}).then(() => save(dismissalKey(id), revision));
+    await dismissalWrites;
+  } catch (err) { return { ok: false, error: 'Could not save dismissal: ' + err.message }; }
+  if (gen !== generation) return { ok: false, error: 'background agent service changed; retry the action' };
+  invalidDismissals.delete(id + ':' + revision);
+  readJob(id);
+  rebuild();
+  return { ok: true };
 }
 
 function backgroundTranscriptEntry(id) {

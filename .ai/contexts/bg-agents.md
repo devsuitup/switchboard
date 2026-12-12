@@ -128,6 +128,32 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   projectBackgroundActivity sets doneIdle and suppresses waitingForInput. Waiting/busy/attention overrides remain
   separate.
 
+## Stale jobs and dismissal
+
+- ORPHANED_JOB_MS is 24 * 60 * 60 * 1000 (24 hours), inclusive. A running/working/blocked
+  job with a readable state mtime older than that threshold and no observed carrier is stale.
+  The roster reuses liveWorkerDescriptor and conversationPid; a CLI PID also prevents stale classification.
+  Failed descriptor reads leave this classification unknown. Stale describes observation, not proven worker death.
+- readJob retains stateMtimeMs from the state file; unreadable state clears that freshness evidence.
+  Reconciliation rereads cached jobs, including mtime-only changes. Ordinary polling/watcher rebuilds update the label.
+- Agents and the sidebar show Stale without a live activity glyph. Stale jobs retain Stop and Transcript;
+  the label grants no permission to Respawn or Delete and changes no main-side hosting guard.
+- A failed CLI Stop records the current job revision. With no carrier or attach client, canDismiss offers Dismiss
+  in both views, including while the daemon is unreachable. The confirmation says it hides the row and does not
+  stop or delete the job. Dismiss rereads state and descriptors before saving through the settings writer.
+- main passes getSetting, setSetting and deleteSetting from the existing settings/read and writer paths.
+  Each dismissedBgJob:<id> setting stores the session ID and state mtime revision; no job file is edited.
+  Writes and invalidations serialize. A new state mtime or observed carrier invalidates the setting, so the row
+  reappears and stays visible after the carrier exits. Failed writes surface an error.
+- Snapshots retain dismissed entries for identity matching; Agents filters its visible roster and sidebar filters
+  matching local rows. Local PTYs and another visible job on the conversation prevent sidebar hiding.
+- Verb child environments overlay LC_ALL=C while retaining the other environment fields. The shell's login and
+  interactive flags still initialize PATH. stripShellNoise keeps the English filter and removes a leading shell
+  diagnostic prefix in any language only when followed by non-shell output; shell-only launch errors remain visible.
+  This covers startup files that override the locale without matching translated message text.
+- test/bg-agents-1447.test.js covers disposable job files, settings reopen, French diagnostics, the extracted
+  command launcher and both rendered surfaces through jsdom. Live Claude/shell and Electron behavior remain external.
+
 ## Transcript availability
 
 - Roster transcriptAvailable memo keys are session UUID plus transcript-path input. On misses main resolves the

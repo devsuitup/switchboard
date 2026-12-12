@@ -45,7 +45,7 @@ in one of Switchboard's own tabs (an attach tab included) at rest, or a dim grey
 dot when finished — its name, its `--agent`, its state emoji and job state (see the
 table below), its directory, and its age. Every state column uses Title Case,
 without the raw descriptor status: Active, Blocked, Idle, Done, Stopped, Failed,
-External or Unknown. Screen readers announce the activity glyph's status.
+External, Unknown or Stale. Screen readers announce the activity glyph's status.
 Active and blocked jobs and external interactive sessions come first, newest
 first. **Finished** shows or hides `done`, `stopped` and `failed` sessions;
 the choice is remembered. The header counts `running` and `finished` background
@@ -62,7 +62,7 @@ each (its name and how many rows it holds):
 
 - **State** (the default): Active, Blocked, Idle, Done, Stopped, Failed, then
   External for the interactive sessions running outside Switchboard, then
-  Unknown. Each header starts with the state's emoji.
+  Unknown and Stale. Each header starts with the state's emoji.
 - **None**: one flat list.
 - **Project**: one section per project, named after its folder (hover the
   header for the full path; two projects with the same folder name show
@@ -127,6 +127,7 @@ row's state column, whatever the grouping:
 | ❌ | Failed |
 | 🖥️ | External (an interactive session outside Switchboard) |
 | ❓ | Unknown |
+| ⌛ | Stale (no observed process and no state change for at least 24 hours) |
 
 Selecting a row opens its detail: the daemon's one-line status, tokens,
 model, start time, pid, the subagents it ran, the links it produced (merge
@@ -137,9 +138,10 @@ requests open in the browser), its last result, and the verbs:
 | Resume | opens the conversation here after the shared live-elsewhere question | an External interactive session with a session id |
 | Attach / Go to tab | `claude attach <id>` in a terminal tab; reads **Go to tab** when already open here and shows that job's existing tab, even when its session id changed | while hosted (working, blocked, or done with a matching live background descriptor) and the daemon answers |
 | Transcript | the read-only transcript viewer | whenever the transcript exists |
-| Stop | `claude stop <id>`, after confirmation naming the job and id; its process ends and the conversation is kept | while live |
-| Respawn | `claude respawn <id>` | a background session that is not live |
-| Delete | `claude rm <id>`, after confirmation; the worktree goes too when that is safe | a background session that is not live |
+| Stop | `claude stop <id>`, after confirmation naming the job and id; requests that its process ends and the conversation is kept | while live or stale |
+| Respawn | `claude respawn <id>` | a background session that is not live or stale |
+| Delete | `claude rm <id>`, after confirmation; the worktree goes too when that is safe | a background session that is not live or stale |
+| Dismiss | hides the row in Switchboard; does not stop or delete the job | after a failed Stop, with no observed process or attach client |
 
 **Stop session** on a sidebar row, grid card or terminal header also stops the
 background agent after one confirmation. The row can stop a live job without
@@ -191,6 +193,24 @@ Detached. A failed job Stop leaves the tab open and offers Retry.
 Transcript checks the session index when clicked and shows a reason if the file
 is missing or not indexed yet. Click again after indexing to open it. A file
 removed after this check produces an error in the read-only viewer.
+
+## Stale jobs and failed Stop
+
+A working, blocked or running job with no observed live process and no state-file
+change for at least 24 hours reads **Stale** in Agents and the sidebar. It does
+not count as live. This indicates missing activity evidence; it does not prove
+that the daemon stopped the job or authorize Respawn or Delete.
+
+If Stop fails and no process carries the job, **Dismiss** appears in its Agents
+detail and sidebar row. It hides the row in Switchboard and survives a restart;
+it **does not stop or delete the job**, its conversation or its files. The row
+reappears when the state file changes again or a process returns. A local live
+tab or another visible job on the same conversation keeps the sidebar row visible.
+Dismiss remains available if the daemon stops answering. An unreadable job state
+or process-descriptor read refuses dismissal.
+
+Stop errors omit leading shell startup diagnostics in localized shells, showing
+the CLI's own error. A shell-only launch failure remains visible.
 
 ## Send to background
 
@@ -346,7 +366,7 @@ and `~/.claude/sessions/<pid>.json`, alongside `claude agents --json --all`.
 The list combines CLI entries, cached jobs and live background descriptors. A
 successful listing that omits a cached job does not erase its available activity
 or disable its usual verbs while the daemon answers. When the command fails,
-a banner says so and the file-backed candidates remain. Background job verbs are disabled; Transcript
+a banner says so and the file-backed candidates remain. Daemon commands are disabled; eligible Dismiss, Transcript
 and Resume on an External row remain available.
 Neither file is a documented interface; a CLI upgrade may change them, and
 `test/canary-bg-agents-files.test.js` says so when it happens.
