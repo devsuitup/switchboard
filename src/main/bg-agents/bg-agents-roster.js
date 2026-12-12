@@ -292,5 +292,5 @@ function parseDispatchOutput(stdout) {
 
 module.exports = {
   parseJobState, parseCliList, mergeRoster, dispatchArgs, parseDispatchOutput, dispatchRefusal, isHostedJob,
-  sessionIdFromLinkScanPath, sessionIdField, stripShellNoise, JOB_ID_RE, JOB_STATES, SESSION_ID_RE, ORPHANED_JOB_MS,
+  sessionIdFromLinkScanPath, sessionIdField, stripShellNoise, JOB_ID_RE, JOB_STATES, SESSION_ID_RE,
 };

@@ -110,7 +110,6 @@ test('1447 old process-free blocked job becomes stale; fresh and live jobs do no
 });
 
 test('1447 stale threshold is 24 hours with an inclusive boundary', () => {
-  assert.equal(roster.ORPHANED_JOB_MS, DAY, 'named stale threshold');
   const now = 20 * DAY;
   for (const [age, expected] of [[DAY - 1, false], [DAY, true]]) {
     const entry = roster.mergeRoster({ jobs: new Map([[ID, { sessionId: SID, state: 'blocked', stateMtimeMs: now - age }]]), descriptors: [], now })[0];
