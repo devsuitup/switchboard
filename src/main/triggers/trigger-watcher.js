@@ -797,8 +797,10 @@ function waitForCliIdleAfter(sessionId, ctx, afterMs, deadlineMs, settleMs = 0, 
  * 5. Nothing observed → write a SINGLE bare '\r' (a no-op on an empty composer, so it is
  *    harmless if the first submit actually worked; if the text is still sitting
  *    in the composer because the first Enter was absorbed, this submits it) and
- *    poll the same window again (submit_retries: 1). A retry never yields
- *    `composerConfirmed` — the first attempt already needed rescuing.
+ *    poll the same window again (submit_retries: 1). In edge mode a retry
+ *    whose poll observes the reaction yields `composerConfirmed`; outside
+ *    edge mode it never does. See .ai/contexts/trigger-watcher.md ("submitted"),
+ *    "Retry and `confirmed`".
  *
  * The observation IS the equivalent of waitForTurnComplete's Phase 1; callers
  * MUST NOT then wait for busy again — they proceed straight to busy-fall.
