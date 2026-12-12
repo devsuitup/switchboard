@@ -58,7 +58,7 @@ test('pull requests build exactly Windows and both Linux architectures', () => {
 
 test('tag pushes also build macOS on the existing runner', () => {
   assert.deepEqual(matrixFor('push'), [
-    { os: 'macos-15', platform: 'mac' }, ...nonMac,
+    { os: 'macos-15-intel', platform: 'mac' }, ...nonMac,
   ]);
   assert.equal(workflow.jobs.build['runs-on'], '${{ matrix.os }}');
   assert.equal(workflow.jobs.build.if, undefined, 'tag builds cannot skip macOS');
@@ -113,7 +113,7 @@ test('notes disclose omitted macOS after the changelog and before the compare li
   assert.ok(sentence < step.run.indexOf('**Full changelog**'));
 });
 
-test('dispatch can add each selected mac runner while tags keep macos-15', () => {
+test('dispatch can add each selected mac runner while tags use macos-15-intel', () => {
   const input = workflow.on.workflow_dispatch?.inputs?.mac_runner;
   assert.ok(input, 'dispatch must expose mac_runner');
   assert.equal(input.type, 'choice');
@@ -127,7 +127,7 @@ test('dispatch can add each selected mac runner while tags keep macos-15', () =>
       assert.equal(evaluate(workflow.jobs.publish.if, 'workflow_dispatch', ref, '', {}, context), false);
     }
     assert.deepEqual(evaluate(workflow.jobs.build.strategy.matrix.include, 'push', 'refs/tags/v1.0.0', '', {},
-      { inputs: { mac_runner: runner } }), [{ os: 'macos-15', platform: 'mac' }, ...nonMac]);
+      { inputs: { mac_runner: runner } }), [{ os: 'macos-15-intel', platform: 'mac' }, ...nonMac]);
   }
   const { build } = require('../package.json');
   assert.deepEqual(build.mac.target, [

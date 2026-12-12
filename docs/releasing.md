@@ -235,11 +235,11 @@ commands, with the ancestry checks around them, are in
 4. **Wait for the build.** The tag starts `.github/workflows/build.yml`. Its
    `release-tag` job runs the provenance tag mode and [the tag check](#the-tag-check) while the packages
    build; publish needs both. The builds run on macOS
-   (macos-15), Windows (windows-2022), and Linux x64 and arm64 on separate
+   (macos-15-intel, which builds both the arm64 and x64 packages), Windows (windows-2022), and Linux x64 and arm64 on separate
    runners. Packaging-related pull requests build Windows and both Linux
    architectures. Manual dispatches do the same by default; their optional
    `mac_runner` input adds macOS on `macos-15`, `macos-15-intel` or `macos-14`.
-   Every tag push still uses `macos-15`. A dispatch never publishes, even on a
+   Every tag push uses `macos-15-intel`. A dispatch never publishes, even on a
    tag ref. For a PR installer,
    see [Testing a PR live](testing-a-pr.md#obtaining-a-pr-installer).
    Each build job retains its 60-minute timeout for native rebuilds and
