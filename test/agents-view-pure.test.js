@@ -99,24 +99,24 @@ for (const [state, status, headTurn] of [
 }
 
 test('verb availability follows the state, the kind and the daemon', () => {
-  assert.deepEqual(agentVerbAvailability(bg(), true), { transcript: true, resume: false, attach: true, stop: true, respawn: false, rm: false });
-  assert.deepEqual(agentVerbAvailability(bg({ state: 'done', hosted: false }), true), { transcript: true, resume: false, attach: false, stop: false, respawn: true, rm: true });
-  assert.deepEqual(agentVerbAvailability(bg({ state: 'stopped', hosted: false }), true), { transcript: true, resume: false, attach: false, stop: false, respawn: true, rm: true });
-  assert.deepEqual(agentVerbAvailability(bg(), false), { transcript: true, resume: false, attach: false, stop: false, respawn: false, rm: false });
-  assert.deepEqual(agentVerbAvailability({ kind: 'interactive', sessionId: 'i' }, true), { transcript: true, resume: true, attach: false, stop: false, respawn: false, rm: false });
+  assert.deepEqual(agentVerbAvailability(bg(), true), { dismiss: false, transcript: true, resume: false, attach: true, stop: true, respawn: false, rm: false });
+  assert.deepEqual(agentVerbAvailability(bg({ state: 'done', hosted: false }), true), { dismiss: false, transcript: true, resume: false, attach: false, stop: false, respawn: true, rm: true });
+  assert.deepEqual(agentVerbAvailability(bg({ state: 'stopped', hosted: false }), true), { dismiss: false, transcript: true, resume: false, attach: false, stop: false, respawn: true, rm: true });
+  assert.deepEqual(agentVerbAvailability(bg(), false), { dismiss: false, transcript: true, resume: false, attach: false, stop: false, respawn: false, rm: false });
+  assert.deepEqual(agentVerbAvailability({ kind: 'interactive', sessionId: 'i' }, true), { dismiss: false, transcript: true, resume: true, attach: false, stop: false, respawn: false, rm: false });
   assert.equal(agentVerbAvailability(bg({ sessionId: null, state: 'done', hosted: false }), true).transcript, false);
 });
 
 test('verb availability: a blocked job is live like a working one', () => {
-  assert.deepEqual(agentVerbAvailability(bg({ state: 'blocked', hosted: true }), true), { transcript: true, resume: false, attach: true, stop: true, respawn: false, rm: false });
-  assert.deepEqual(agentVerbAvailability(bg({ state: 'blocked', hosted: true }), false), { transcript: true, resume: false, attach: false, stop: false, respawn: false, rm: false });
+  assert.deepEqual(agentVerbAvailability(bg({ state: 'blocked', hosted: true }), true), { dismiss: false, transcript: true, resume: false, attach: true, stop: true, respawn: false, rm: false });
+  assert.deepEqual(agentVerbAvailability(bg({ state: 'blocked', hosted: true }), false), { dismiss: false, transcript: true, resume: false, attach: false, stop: false, respawn: false, rm: false });
 });
 
 test('a failed job is finished: sorts after the live rows, stale icon, Delete and Respawn allowed', () => {
   const sorted = sortAgentEntries([bg({ id: 'f1', state: 'failed', hosted: false, startedAt: 900 }), bg({ id: 'w1', startedAt: 100 })]);
   assert.deepEqual(sorted.map(e => e.id), ['w1', 'f1']);
   assert.equal(agentRowIcon(bg({ state: 'failed', hosted: false, status: 'busy' })).slotClass, 'session-icon--stale');
-  assert.deepEqual(agentVerbAvailability(bg({ state: 'failed', hosted: false }), true), { transcript: true, resume: false, attach: false, stop: false, respawn: true, rm: true });
+  assert.deepEqual(agentVerbAvailability(bg({ state: 'failed', hosted: false }), true), { dismiss: false, transcript: true, resume: false, attach: false, stop: false, respawn: true, rm: true });
 });
 
 const ext = (over) => ({ id: null, sessionId: 'i', kind: 'interactive', state: null, status: 'busy', startedAt: 100, ...over });
@@ -134,14 +134,14 @@ test('group mode: none, state and project are kept; anything else (unset include
 test('state meta: one emoji and label per state group, in the group order', () => {
   assert.deepEqual(Object.entries(AGENT_STATE_META).map(([k, m]) => [k, m.emoji, m.label]), [
     ['working', '⚙️', 'Active'], ['blocked', '✋', 'Blocked'], ['idle', '💤', 'Idle'], ['running', '💤', 'Idle'], ['done', '✅', 'Done'], ['stopped', '⏹️', 'Stopped'],
-    ['failed', '❌', 'Failed'], ['external', '🖥️', 'External'], ['unknown', '❓', 'Unknown'],
+    ['failed', '❌', 'Failed'], ['external', '🖥️', 'External'], ['unknown', '❓', 'Unknown'], ['stale', '⌛', 'Stale'],
   ]);
   const every = Object.keys(AGENT_STATE_META).map((k) => (k === 'external' ? ext({ sessionId: k }) : bg({ id: k, state: k === 'unknown' ? null : k, hosted: k !== 'done' })));
   for (const g of groupAgentEntries(every, 'state')) {
     assert.ok(AGENT_STATE_META[g.key], `meta for ${g.key}`);
     assert.equal(g.label, AGENT_STATE_META[g.key].label);
   }
-  assert.equal(groupAgentEntries(every, 'state').length, 8);
+  assert.equal(groupAgentEntries(every, 'state').length, 9);
 });
 
 test('state meta lookup: by state, null or unlisted is unknown, interactive is external', () => {

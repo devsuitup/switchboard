@@ -2,8 +2,9 @@
 'use strict';
 const { bridgeSessionKey } = require('../../../bridge-session-id');
 const { normalizeTaskEvidence } = require('../../../task-records');
-const { liveWorkerDescriptor } = require('./bg-worker-liveness');
+const { liveWorkerDescriptor, classifyWorkerLiveness } = require('./bg-worker-liveness');
 
+const ORPHANED_JOB_MS = 24 * 60 * 60 * 1000;
 const JOB_STATES = new Set(['running', 'working', 'blocked', 'done', 'stopped', 'failed']);
 const SESSION_STATUSES = new Set(['busy', 'idle', 'waiting', 'shell']);
 const JOB_ID_RE = /^[0-9a-f]{8}$/;
@@ -103,7 +104,7 @@ function parseJsonArray(text) {
   return null;
 }
 
-const SHELL_NOISE_RE = /^(?:[\w./-]*sh): (?:no job control in this shell|cannot set terminal process group\b.*|initialize_job_control: .*)$/;
+const SHELL_NOISE_RE = /^(?:[\w./-]*sh): (?:no job control in this shell|cannot set terminal process group\b.*|initialize_job_control: .*|impossible de régler le groupe de processus du terminal \(-?\d+\): Ioctl\(\) inapproprié pour un périphérique|pas de contrôle de tâche dans ce shell)$/;
 
 function stripShellNoise(stderr) {
   const lines = String(stderr == null ? '' : stderr).split('\n');
@@ -159,7 +160,7 @@ function backgroundEntry(id, cliEntry, job, descriptor, descriptors) {
       sessionId: job.sessionId, name: job.name, state: job.state, agent: job.agent, model: job.model,
       detail: job.detail, tempo: job.tempo, tokens: job.tokens, fan: job.fan, children: job.children, result: job.result,
       transcriptPath: job.transcriptPath, bridgeSessionId: job.bridgeSessionId,
-      taskEvidence: job.taskEvidence,
+      taskEvidence: job.taskEvidence, stateMtimeMs: job.stateMtimeMs, daemonShort: job.daemonShort, updatedAt: job.updatedAt,
     });
   }
   if (cliEntry) {
@@ -186,7 +187,7 @@ function backgroundEntry(id, cliEntry, job, descriptor, descriptors) {
   return e;
 }
 
-function mergeRoster({ cli, jobs, descriptors, isOwnPid, isAttachedHere }) {
+function mergeRoster({ cli, jobs, descriptors, isOwnPid, isAttachedHere, now = Date.now(), processesKnown = true, workerSample }) {
   const own = (pid, descriptor) => {
     const result = typeof isOwnPid === 'function' ? isOwnPid(pid, descriptor) : false;
     return result === true ? true : result === false ? false : null;
@@ -234,7 +235,12 @@ function mergeRoster({ cli, jobs, descriptors, isOwnPid, isAttachedHere }) {
     });
   }
   for (const e of roster) {
-    e.hosted = isHostedJob(e, descriptors);
+    const workerLiveness = classifyWorkerLiveness(e, workerSample);
+    e.hasLiveProcess = !!(liveWorkerDescriptor(e, descriptors || []) || e.conversationPid || e.pid || workerLiveness === 'live');
+    e.processesKnown = processesKnown;
+    e.stale = e.kind === 'background' && ['running', 'working', 'blocked'].includes(e.state)
+      && processesKnown && !e.hasLiveProcess && Number.isFinite(e.stateMtimeMs) && now - e.stateMtimeMs >= ORPHANED_JOB_MS;
+    e.hosted = isHostedJob(e, descriptors, workerLiveness === 'live' ? 'live' : undefined);
     e.attachedHere = e.kind === 'background' && !!attached(e.id);
   }
   return roster;

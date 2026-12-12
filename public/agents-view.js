@@ -3,6 +3,7 @@
 const AGENTS_RECONCILE_MS = 30000;
 const bgAgentSessionIds = new Set();
 const bgActivityEntries = new Map();
+const bgEntriesBySession = new Map();
 const bgActivityUpdatedAt = new Map();
 let agentsSnapshotRevision = 0;
 let agentsViewActive = false;
@@ -39,7 +40,7 @@ function agentDisplayName(entry) {
 }
 
 function agentJobIsLive(entry) {
-  return entry.kind === 'background' && entry.hosted === true;
+  return entry.kind === 'background' && entry.hosted === true && !entry.stale;
 }
 
 function agentIsLive(entry) {
@@ -67,6 +68,7 @@ const AGENT_STATE_META = {
   failed: { emoji: '❌', label: 'Failed' },
   external: { emoji: '🖥️', label: 'External' },
   unknown: { emoji: '❓', label: 'Unknown' },
+  stale: { emoji: '⌛', label: 'Stale' },
 };
 
 function normalizeAgentsGroupBy(value) {
@@ -75,6 +77,7 @@ function normalizeAgentsGroupBy(value) {
 
 function agentStateGroupKey(entry) {
   if (entry.kind === 'interactive') return 'external';
+  if (entry.stale) return 'stale';
   if (['working', 'blocked', 'running'].includes(entry.state) && !agentJobIsLive(entry)) return 'unknown';
   if (agentJobIsLive(entry) && entry.status === 'busy') {
     const snapshot = typeof storedActivitySnapshot === 'function' ? storedActivitySnapshot(entry.sessionId)
@@ -211,7 +214,7 @@ function selectBackgroundActivity(sessionId, row) {
   row ||= typeof localActivityRow === 'function' ? localActivityRow(sessionId) : null;
   row ||= { sessionId };
   const head = lower(row.headSessionId || row.sessionId || sessionId);
-  const superseded = entry => entry && ['working', 'blocked', 'running'].includes(entry.state) && !agentJobIsLive(entry)
+  const superseded = entry => entry && !entry.stale && ['working', 'blocked', 'running'].includes(entry.state) && !agentJobIsLive(entry)
     && !(typeof activePtyIds !== 'undefined' && activePtyIds.has(sessionId));
   const finish = (entry, selection, unavailable = false) => superseded(entry)
     ? { entry: null, selection: 'none', unavailable: false, source: 'none' } : ({ entry: entry || null, selection,
@@ -283,6 +286,7 @@ function backgroundActivityLabel(sessionId, snapshot, row, selection) {
     return selection.unavailable ? { text: 'Activity unavailable', title: `${renderSessionIcon(snapshot).title}\nJob activity unavailable` } : null;
   }
   if (backgroundActivityIsForeground(sessionId, row, selection)) return { text: renderSessionIcon(snapshot).title, title: '' };
+  if (entry.stale) return { text: 'Stale', title: 'No live process observed and no job state change for at least 24 hours.' };
   const state = ['working', 'blocked', 'running'].includes(entry.state) && !agentJobIsLive(entry) ? agentStateGroupKey(entry) : entry.state;
   const valid = entry.taskEvidence?.valid === true;
   const terminal = ['done', 'stopped', 'failed'].includes(entry.state);
@@ -298,6 +302,21 @@ function backgroundActivityLabel(sessionId, snapshot, row, selection) {
   return { text, title };
 }
 
+function backgroundRowEntry(row) {
+  if (row.remoteAlias) return null;
+  const id = row.bgJobId || row.identityJobId;
+  if (id) return bgActivityEntries.get(String(id).toLowerCase()) || null;
+  const sid = String(row.headSessionId || row.sessionId).toLowerCase();
+  return bgEntriesBySession.get(sid) || null;
+}
+
+function backgroundRowDismissed(row) {
+  const entry = backgroundRowEntry(row);
+  const ids = [row.sessionId, row.headSessionId, ...(row.mergedMemberIds || [])].filter(Boolean);
+  if (!entry?.dismissed || row.remoteAlias || ids.some(id => typeof activePtyIds !== 'undefined' && activePtyIds.has(id))) return false;
+  return ![...bgActivityEntries.values()].some(other => other !== entry && !other.dismissed && ids.some(id => other.sessionId?.toLowerCase() === id.toLowerCase()));
+}
+
 function agentVerbAvailability(entry, daemonReachable) {
   const bg = entry.kind === 'background';
   const live = agentJobIsLive(entry);
@@ -306,9 +325,10 @@ function agentVerbAvailability(entry, daemonReachable) {
     transcript: !!entry.sessionId && entry.transcriptAvailable !== false,
     resume: entry.kind === 'interactive' && !!entry.sessionId,
     attach: live && reachable,
-    stop: live && reachable,
-    respawn: bg && !live && !entry.conversationPid && reachable,
-    rm: bg && !live && !entry.conversationPid && reachable,
+    stop: bg && (live || !!entry.stale) && reachable,
+    dismiss: bg && entry.canDismiss === true,
+    respawn: bg && !entry.stale && !live && !entry.conversationPid && reachable,
+    rm: bg && !entry.stale && !live && !entry.conversationPid && reachable,
   };
 }
 
@@ -338,11 +358,12 @@ function applyAgentsSnapshot(snapshot) {
   agentsSnapshotRevision++;
   const activityFields = entries => JSON.stringify([...entries].map(([id, entry]) =>
     [id, entry.sessionId, entry.state, entry.taskEvidence?.valid, entry.taskEvidence?.at, entry.taskEvidence?.tasks, entry.taskEvidence?.inFlight,
-      entry.hosted, entry.attachedHere, entry.conversationOwn, entry.status, entry.waitingFor]).sort(([a], [b]) => a.localeCompare(b)));
+      entry.hosted, entry.attachedHere, entry.conversationOwn, entry.status, entry.waitingFor, entry.stale, entry.dismissed, entry.canDismiss]).sort(([a], [b]) => a.localeCompare(b)));
   const previous = activityFields(bgActivityEntries);
   const previousJobs = new Map(bgActivityEntries);
   const selected = agentsSelectedEntry();
-  agentsRoster = Array.isArray(snapshot && snapshot.roster) ? snapshot.roster : [];
+  const entries = Array.isArray(snapshot && snapshot.roster) ? snapshot.roster : [];
+  agentsRoster = entries.filter(entry => !entry.dismissed);
   if (selected && !selected.id && !agentsRoster.some(e => agentsEntryKey(e) === agentsSelectedKey)) {
     const matches = agentsRoster.filter(e => e.id && e.sessionId?.toLowerCase() === selected.sessionId?.toLowerCase());
     if (matches.length === 1) agentsSelectedKey = agentsEntryKey(matches[0]);
@@ -351,7 +372,8 @@ function applyAgentsSnapshot(snapshot) {
   agentsCliAvailable = snapshot?.cliAvailable === true;
   agentsCliEntryCount = snapshot?.cliEntryCount || 0;
   bgActivityEntries.clear();
-  for (const entry of agentsRoster) {
+  bgEntriesBySession.clear();
+  for (const entry of entries) {
     if (entry.kind !== 'background' || !entry.sessionId) continue;
     const id = String(entry.id).toLowerCase();
     const at = bgActivityUpdatedAt.get(id);
@@ -360,6 +382,10 @@ function applyAgentsSnapshot(snapshot) {
     }
     if (entry.taskEvidence?.valid) bgActivityUpdatedAt.set(id, entry.taskEvidence.at);
     bgActivityEntries.set(id, entry);
+  }
+  for (const entry of bgActivityEntries.values()) {
+    const sid = entry.sessionId.toLowerCase();
+    bgEntriesBySession.set(sid, bgEntriesBySession.has(sid) ? null : entry);
   }
   for (const id of bgActivityUpdatedAt.keys()) if (!bgActivityEntries.has(id)) bgActivityUpdatedAt.delete(id);
   for (const [id, entry] of previousJobs) if (bgActivityEntries.get(id)?.sessionId !== entry.sessionId) window.taskRegistry?.applyJob(entry.sessionId, null, { jobId: id });
@@ -490,6 +516,7 @@ function renderAgentDetail(entry) {
   const pending = agentsPendingVerbs.has(key);
   const reason = (verb) => {
     const pid = entry.conversationPid || (entry.kind === 'interactive' && entry.pid);
+    if (verb === 'dismiss') return 'Hide this row in Switchboard. This does not stop or delete the job. It reappears when its state changes or a process returns.';
     if (verb === 'resume') return 'Resume this conversation here; it asks first, because it is running in another process';
     if (verb === 'transcript' && !v.transcript) return 'Transcript does not exist or is not available yet';
     if ((verb === 'rm' || verb === 'respawn') && pid) return entry.conversationOwn
@@ -499,7 +526,7 @@ function renderAgentDetail(entry) {
   const btn = (verb, label, enabled) =>
     `<button type="button" class="control-btn agents-verb-btn" data-verb="${verb}" aria-label="${agentsEscapeAttr(label)}" title="${agentsEscapeAttr(reason(verb) || (verb === 'attach' ? label : ''))}"${enabled && !pending ? '' : ' disabled'}>${label}</button>`;
   const meta = [];
-  const state = ['working', 'blocked', 'running'].includes(entry.state) && agentStateGroupKey(entry) === 'unknown'
+  const state = entry.stale ? 'Stale' : ['working', 'blocked', 'running'].includes(entry.state) && agentStateGroupKey(entry) === 'unknown'
     ? 'Unknown' : entry.jobState || entry.state;
   if (entry.id) meta.push('job ' + entry.id + (state ? ' · ' + state : ''));
   if (Number.isFinite(entry.tokens)) meta.push(formatTokens(entry.tokens) + ' tokens');
@@ -519,7 +546,7 @@ function renderAgentDetail(entry) {
     <div class="agents-detail-head">
       <span class="agents-detail-name">${escapeHtml(agentDisplayName(entry))}</span>
       <span class="agents-detail-actions">
-        ${entry.kind === 'interactive' ? btn('resume', 'Resume', v.resume) : ''}${btn('attach', entry.attachedHere ? 'Go to tab' : 'Attach', v.attach)}${btn('transcript', 'Transcript', v.transcript)}${btn('stop', 'Stop', v.stop)}${btn('respawn', 'Respawn', v.respawn)}${btn('rm', 'Delete', v.rm)}
+        ${entry.kind === 'interactive' ? btn('resume', 'Resume', v.resume) : ''}${btn('attach', entry.attachedHere ? 'Go to tab' : 'Attach', v.attach)}${btn('transcript', 'Transcript', v.transcript)}${btn('stop', 'Stop', v.stop)}${btn('respawn', 'Respawn', v.respawn)}${btn('rm', 'Delete', v.rm)}${v.dismiss ? btn('dismiss', 'Dismiss', true) : ''}
       </span>
     </div>
     ${entry.detail ? `<div class="agents-detail-line">${escapeHtml(entry.detail)}</div>` : ''}
@@ -638,6 +665,9 @@ async function runAgentVerb(verb, entry) {
   agentsInFlightVerbs.add(key);
   agentsVerbErrors.delete(key);
   try {
+    if (verb === 'dismiss' && (!entry.canDismiss || !await appConfirm({ title: 'Dismiss background job?',
+      message: 'Hide this row in Switchboard. This does not stop or delete the job. It reappears when its state changes or a process returns.',
+      confirmLabel: 'Dismiss' }))) return;
     if (verb === 'stop' || verb === 'rm') {
       const check = await window.api.checkBgAgentVerb(verb, entry.id);
       if (!check || check.ok !== true) {

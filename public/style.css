@@ -2045,6 +2045,7 @@ body { display: flex; flex-direction: column; }
 .session-bridge-btn,
 .session-unread-btn,
 .session-delete-btn,
+.session-dismiss-bg-btn,
 .session-archive-btn {
   cursor: pointer;
   background: none;
@@ -2094,6 +2095,7 @@ body { display: flex; flex-direction: column; }
   color: var(--action-resume);
 }
 
+.session-dismiss-bg-btn,
 .session-archive-btn {
   color: var(--action-edit);
 }
@@ -2160,6 +2162,7 @@ body { display: flex; flex-direction: column; }
   background: var(--success-alpha-01);
 }
 
+.session-dismiss-bg-btn:hover,
 .session-archive-btn:hover {
   color: var(--accent);
   background: var(--accent-primary-alpha-01);

@@ -67,7 +67,7 @@ const gridMembers = moved(...ENV, 'rekeyGridCard', 'forgetGridCardMembers');
 const activity = moved('rekeyActivityState');
 
 const inventory = {
-  'agents-view.js': { bgAgentSessionIds: 'snapshot', bgActivityEntries: 'snapshot', bgActivityUpdatedAt: 'snapshot', agentsRoster: 'snapshot',
+  'agents-view.js': { bgAgentSessionIds: 'snapshot', bgEntriesBySession: 'snapshot', bgActivityEntries: 'snapshot', bgActivityUpdatedAt: 'snapshot', agentsRoster: 'snapshot',
     agentsCollapsedGroups: 'unkeyed', agentsPendingVerbs: 'operation', agentsInFlightVerbs: 'operation', agentsVerbErrors: 'operation',
     AGENTS_GROUP_MODES: 'constant', AGENT_STATE_META: 'constant' },
   'app-notices.js': { appNoticeEntries: 'unkeyed', transientNoticeEntries: 'unkeyed', APP_NOTICE_ICON_SHAPES: 'constant' },

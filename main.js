@@ -3208,14 +3208,14 @@ function wireSessionPty(session, sessionId, ptyProcess) {
 }
 
 // Run `claude <argv>` to completion through the login shell -- see .ai/contexts/bg-agents.md ("Running the CLI")
-function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = Infinity }) {
+function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = Infinity, env }) {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve({ code: null, stdout: '', stderr: 'claude command aborted' }); return; }
     const globalSettings = getSetting('global') || {};
     const profile = resolveShell(globalSettings.shellProfile || SETTING_DEFAULTS.shellProfile);
     const shell = profile.path;
     const direct = isWindows && !isWslShell(shell) && !/bash|zsh|fish|^sh$|^nu$/.test(path.basename(shell, path.extname(shell)).toLowerCase());
-    const childEnv = { ...cleanPtyEnv, FORCE_COLOR: '0' };
+    const childEnv = { ...cleanPtyEnv, ...env, FORCE_COLOR: '0' };
     let program = shell;
     let args;
     let verbatim = false;
@@ -4147,6 +4147,7 @@ ipcMain.handle('sessions-live-elsewhere', (_event, sessionIds) => cliSessionStat
 bgAgents.init({
   log,
   runClaude: runClaudeCommand,
+  getSetting, setSetting, deleteSetting, listSettingKeys,
   cliSessionState,
   resolveTranscriptPath: (sessionId) => {
     const folder = getCachedFolder(sessionId);
