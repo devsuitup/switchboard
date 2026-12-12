@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const db = require('./writer-store.cjs');
+const db = require('./conversation-store.cjs')();
 const cache = require('../../session-cache');
 const { encodeProjectPath } = require('../../encode-project-path');
 const { createProjectsWorkerClient } = require('../../projects-worker-client');
@@ -22,7 +22,7 @@ async function run() {
   db.setInitialScanComplete();
   cache.init({ PROJECTS_DIR: projectsDir, activeSessions: new Map(), getMainWindow: () => null, log: console, db });
   const worker = new Worker(path.join(__dirname, 'projects-worker-delayed.cjs'), {
-    workerData: { dbPath: db.DB_PATH, projectsDir, reconcileFolderDelayMs: 200 },
+    workerData: { nodeSqlite: true, dbPath: db.DB_PATH, projectsDir, reconcileFolderDelayMs: Number(process.env.PROJECTS_WORKER_FOLDER_DELAY_MS) || 200 },
   });
   let reconciledAt = 0;
   const client = createProjectsWorkerClient({
@@ -51,7 +51,7 @@ async function run() {
     assert.equal(result.reconciled, false);
     assert.equal(result.replyBytes.both, Buffer.byteLength(JSON.stringify({ defaultProjects: result.defaultProjects, allProjects: result.allProjects, projection: result.projection })));
     console.log('slow reconcile progress verified');
-  } finally { client.shutdown(); await worker.terminate(); db.closeDb(); }
+  } finally { await client.shutdown(); db.closeDb(); }
 }
 
 async function runHungReconcile() {
@@ -69,7 +69,7 @@ async function runHungReconcile() {
   const client = createProjectsWorkerClient({
     workerFactory: () => {
       const worker = new Worker(path.join(__dirname, 'projects-worker-delayed.cjs'), {
-        workerData: { dbPath: db.DB_PATH, projectsDir, reconcileFolderDelayMs: workers.length ? 0 : 5000 },
+        workerData: { nodeSqlite: true, dbPath: db.DB_PATH, projectsDir, reconcileFolderDelayMs: workers.length ? 0 : 5000 },
       });
       workers.push(worker);
       worker.on('message', message => { if (message.progress) firstFolder(); });
@@ -106,8 +106,7 @@ async function runHungReconcile() {
   } finally {
     clearTimeout(guard);
     clearTimeout(deadlineGuard);
-    client.shutdown();
-    await Promise.all(workers.map(worker => worker.terminate()));
+    await client.shutdown();
     db.closeDb();
   }
 }
