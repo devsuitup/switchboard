@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
 const { extractFunction } = require('./app-source');
 const { setupSidebarDom } = require('./dom-setup');
@@ -41,7 +42,7 @@ function fixture(t, settings = {}) {
   const boot = () => { bg.init(options); bg.start(); };
   boot();
   t.after(() => { bg.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  return { file, calls, descriptors, boot, unreadable: value => { descriptorError = value; } };
+  return { file, calls, descriptors, boot, sessionState: options.cliSessionState, dir, unreadable: value => { descriptorError = value; } };
 }
 
 function ui(t, entry) {
@@ -58,9 +59,9 @@ function ui(t, entry) {
 const stale = { id: ID, sessionId: SID, name: 'slack-migration', kind: 'background', state: 'blocked', hosted: true,
   stale: true, hasLiveProcess: false, canDismiss: true, stateMtimeMs: 1 };
 
-test('1447 French shell prologue is removed without matching translated message text', () => {
+test('1447 only recognized shell job-control prologues are removed', () => {
   assert.equal(roster.stripShellNoise(FRENCH + CLI_ERROR), CLI_ERROR);
-  assert.equal(roster.stripShellNoise('/bin/bash: beliebige Meldung\n' + CLI_ERROR), CLI_ERROR);
+  assert.equal(roster.stripShellNoise('/bin/bash: beliebige Meldung\n' + CLI_ERROR), '/bin/bash: beliebige Meldung\n' + CLI_ERROR);
   assert.equal(roster.stripShellNoise('bash: claude: command not found'), 'bash: claude: command not found');
   assert.equal(roster.stripShellNoise(CLI_ERROR + '\nbash: diagnostic inside CLI output'), CLI_ERROR + '\nbash: diagnostic inside CLI output');
 });
@@ -196,4 +197,96 @@ test('1447 dismissed rows disappear in Agents and sidebar and reappear on new sn
   h.window.activePtyIds.add(SID);
   h.sidebar.renderProjects([h.project], true);
   assert.equal(h.document.querySelectorAll('.session-item').length, 1, 'never hide a local live session');
+});
+
+
+test('1447 command-not-found survives when more stderr follows', () => {
+  const error = 'bash: line 1: claude: command not found\nCheck PATH and retry';
+  assert.equal(roster.stripShellNoise(error), error, 'real shell error must survive');
+  assert.equal(roster.stripShellNoise(FRENCH + error), error);
+});
+
+test('1447 daemon roster worker keeps an old job attachable without a descriptor', async t => {
+  const f = fixture(t);
+  const daemonShort = 'abcdef12';
+  const raw = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  fs.writeFileSync(f.file, JSON.stringify({ ...raw, daemonShort }));
+  const old = new Date(Date.now() - 10 * DAY); fs.utimesSync(f.file, old, old);
+  const procStart = String(BigInt(Date.now()) * 10000n + 116444736000000000n);
+  fs.mkdirSync(path.join(f.dir, 'daemon'));
+  fs.writeFileSync(path.join(f.dir, 'daemon', 'roster.json'), JSON.stringify({ proto: 1,
+    updatedAt: new Date().toISOString(), workers: { [daemonShort]: { pid: 123, procStart } } }));
+  f.sessionState.refreshProcessTable = async () => {};
+  f.sessionState.readWorkerProcessEvidence = () => ({ processTableFresh: true,
+    tableEntry: pid => pid === 123 ? { created: procStart } : undefined });
+  const entry = (await bg.reconcile()).roster[0];
+  assert.equal(entry.stale, false, 'a roster.json live worker is never stale');
+  assert.equal(entry.hasLiveProcess, true);
+  const h = ui(t, entry);
+  assert.equal(h.window.agentVerbAvailability(entry, true).attach, true);
+  assert.equal(h.read('bgAgentSessionIds').has(SID), true, 'sidebar keeps click-to-attach');
+  await bg.runVerb('stop', ID);
+  assert.equal(bg.getSnapshot().roster[0].canDismiss, false, 'live daemon worker cannot be dismissed');
+  f.sessionState.readWorkerProcessEvidence = () => ({ processTableFresh: true,
+    tableEntry: () => ({ created: String(BigInt(procStart) + 100000000n) }) });
+  assert.equal((await bg.reconcile()).roster[0].stale, true, 'reused PID is not a live carrier');
+});
+
+test('1447 job revisions normalize raw and roster UUIDs identically', () => {
+  const filename = path.join(__dirname, '../src/main/bg-agents/bg-agents.js');
+  const context = vm.createContext({ require: createRequire(filename), module: { exports: {} },
+    upper: { sessionId: SID.toUpperCase(), stateMtimeMs: 42 }, lower: { sessionId: SID, stateMtimeMs: 42 } });
+  vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+  assert.equal(vm.runInContext('jobRevision(upper)', context), vm.runInContext('jobRevision(lower)', context),
+    'raw uppercase UUID and roster UUID must share one revision');
+});
+
+test('1447 uppercase UUID still offers Dismiss after failed Stop', async t => {
+  const f = fixture(t, { setSetting: async () => {} });
+  const raw = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  fs.writeFileSync(f.file, JSON.stringify({ ...raw, sessionId: SID.toUpperCase() }));
+  await bg.runVerb('stop', ID);
+  assert.equal(bg.getSnapshot().roster[0].canDismiss, true);
+  assert.equal((await bg.runVerb('dismiss', ID)).ok, true);
+});
+
+test('1447 reconcile sweeps orphan dismissal keys through the settings writer',
+  { skip: !openStore.supported && 'SQLite unavailable on this Node version' }, async t => {
+    const dbDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bg-1447-sweep-')));
+    const previous = process.env.SWITCHBOARD_DATA_DIR;
+    process.env.SWITCHBOARD_DATA_DIR = dbDir;
+    const store = openStore();
+    t.after(() => { store.closeDb(); process.env.SWITCHBOARD_DATA_DIR = previous; fs.rmSync(dbDir, { recursive: true, force: true }); });
+    const removed = [];
+    const f = fixture(t, { getSetting: key => store.getSetting(key), setSetting: (key, value) => store.setSetting(key, value),
+      listSettingKeys: prefix => store.listSettingKeys(prefix),
+      deleteSetting: async key => { removed.push(key); store.deleteSetting(key); } });
+    await bg.runVerb('stop', ID);
+    await bg.runVerb('dismiss', ID);
+    const saved = store.getSetting('dismissedBgJob:' + ID);
+    store.setSetting('dismissedBgJob:deadbeef', 'orphan');
+    store.setSetting('continuationChoice:deadbeef', 'untouched');
+    await bg.reconcile();
+    assert.equal(store.getSetting('dismissedBgJob:deadbeef'), null, 'orphan dismissal must be swept');
+    assert.equal(store.getSetting('dismissedBgJob:' + ID), saved, 'existing job dismissal persists');
+    assert.equal(store.getSetting('continuationChoice:deadbeef'), 'untouched');
+    bg.stop(); fs.rmSync(path.dirname(f.file), { recursive: true }); f.boot();
+    await bg.reconcile();
+    assert.equal(store.getSetting('dismissedBgJob:' + ID), null, 'deleted job dismissal is swept after restart');
+    assert.deepEqual(removed, ['dismissedBgJob:deadbeef', 'dismissedBgJob:' + ID]);
+  });
+
+test('1447 sidebar session lookup avoids rescanning background entries per row', t => {
+  const h = ui(t, stale);
+  const entries = h.read('bgActivityEntries');
+  const values = entries.values.bind(entries);
+  let scans = 0;
+  entries.values = () => { scans++; return values(); };
+  for (let i = 0; i < 50; i++) h.window.backgroundRowEntry({ sessionId: 'unrelated-' + i });
+  assert.equal(h.window.backgroundRowEntry({ sessionId: SID.toUpperCase() }).id, ID);
+  assert.equal(scans, 0, 'non-background rows must not scan the roster');
+  h.window.applyAgentsSnapshot({ roster: [stale, { ...stale, id: 'abcdef12' }] });
+  assert.equal(h.window.backgroundRowEntry({ sessionId: SID }), null, 'ambiguous session stays unmatched');
+  h.window.applyAgentsSnapshot({ roster: [] });
+  assert.equal(h.window.backgroundRowEntry({ sessionId: SID }), null, 'index clears with snapshot');
 });

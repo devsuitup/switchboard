@@ -3,6 +3,7 @@
 const AGENTS_RECONCILE_MS = 30000;
 const bgAgentSessionIds = new Set();
 const bgActivityEntries = new Map();
+const bgEntriesBySession = new Map();
 const bgActivityUpdatedAt = new Map();
 let agentsSnapshotRevision = 0;
 let agentsViewActive = false;
@@ -306,8 +307,7 @@ function backgroundRowEntry(row) {
   const id = row.bgJobId || row.identityJobId;
   if (id) return bgActivityEntries.get(String(id).toLowerCase()) || null;
   const sid = String(row.headSessionId || row.sessionId).toLowerCase();
-  const matches = [...bgActivityEntries.values()].filter(entry => entry.sessionId?.toLowerCase() === sid);
-  return matches.length === 1 ? matches[0] : null;
+  return bgEntriesBySession.get(sid) || null;
 }
 
 function backgroundRowDismissed(row) {
@@ -372,6 +372,7 @@ function applyAgentsSnapshot(snapshot) {
   agentsCliAvailable = snapshot?.cliAvailable === true;
   agentsCliEntryCount = snapshot?.cliEntryCount || 0;
   bgActivityEntries.clear();
+  bgEntriesBySession.clear();
   for (const entry of entries) {
     if (entry.kind !== 'background' || !entry.sessionId) continue;
     const id = String(entry.id).toLowerCase();
@@ -381,6 +382,10 @@ function applyAgentsSnapshot(snapshot) {
     }
     if (entry.taskEvidence?.valid) bgActivityUpdatedAt.set(id, entry.taskEvidence.at);
     bgActivityEntries.set(id, entry);
+  }
+  for (const entry of bgActivityEntries.values()) {
+    const sid = entry.sessionId.toLowerCase();
+    bgEntriesBySession.set(sid, bgEntriesBySession.has(sid) ? null : entry);
   }
   for (const id of bgActivityUpdatedAt.keys()) if (!bgActivityEntries.has(id)) bgActivityUpdatedAt.delete(id);
   for (const [id, entry] of previousJobs) if (bgActivityEntries.get(id)?.sessionId !== entry.sessionId) window.taskRegistry?.applyJob(entry.sessionId, null, { jobId: id });

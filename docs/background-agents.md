@@ -197,20 +197,26 @@ removed after this check produces an error in the read-only viewer.
 ## Stale jobs and failed Stop
 
 A working, blocked or running job with no observed live process and no state-file
-change for at least 24 hours reads **Stale** in Agents and the sidebar. It does
+change for at least 24 hours reads **Stale** in Agents and the sidebar. A live
+worker confirmed from the daemon roster also prevents Stale when its session
+descriptor is missing, so Attach remains available. It does
 not count as live. This indicates missing activity evidence; it does not prove
 that the daemon stopped the job or authorize Respawn or Delete.
 
 If Stop fails and no process carries the job, **Dismiss** appears in its Agents
 detail and sidebar row. It hides the row in Switchboard and survives a restart;
 it **does not stop or delete the job**, its conversation or its files. The row
-reappears when the state file changes again or a process returns. A local live
+reappears when the state file changes again or a process returns. Removed jobs
+have their saved dismissal cleared during reconciliation. UUID letter case does
+not affect eligibility after a failed Stop. A local live
 tab or another visible job on the same conversation keeps the sidebar row visible.
 Dismiss remains available if the daemon stops answering. An unreadable job state
 or process-descriptor read refuses dismissal.
 
-Stop errors omit leading shell startup diagnostics in localized shells, showing
-the CLI's own error. A shell-only launch failure remains visible.
+Stop errors omit only recognized leading shell job-control diagnostics (English
+under the forced C locale, with the two reported French lines as a fallback), showing
+the CLI's own error. Real shell errors such as command not found remain visible
+even when followed by more output.
 
 ## Send to background
 

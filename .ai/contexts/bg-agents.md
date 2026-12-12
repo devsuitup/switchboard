@@ -132,7 +132,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 
 - ORPHANED_JOB_MS is 24 * 60 * 60 * 1000 (24 hours), inclusive. A running/working/blocked
   job with a readable state mtime older than that threshold and no observed carrier is stale.
-  The roster reuses liveWorkerDescriptor and conversationPid; a CLI PID also prevents stale classification.
+  The roster reuses liveWorkerDescriptor, conversationPid, the CLI PID and daemon roster.json worker evidence.
+  A fresh process-table PID/creation-time match keyed by daemonShort (or job ID) prevents stale classification
+  and keeps Attach available even without a descriptor; a reused PID does not count.
+  Reconciliation and Dismiss refresh the process table; watcher rebuilds read its cached evidence.
   Failed descriptor reads leave this classification unknown. Stale describes observation, not proven worker death.
 - readJob retains stateMtimeMs from the state file; unreadable state clears that freshness evidence.
   Reconciliation rereads cached jobs, including mtime-only changes. Ordinary polling/watcher rebuilds update the label.
@@ -140,17 +143,23 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   the label grants no permission to Respawn or Delete and changes no main-side hosting guard.
 - A failed CLI Stop records the current job revision. With no carrier or attach client, canDismiss offers Dismiss
   in both views, including while the daemon is unreachable. The confirmation says it hides the row and does not
-  stop or delete the job. Dismiss rereads state and descriptors before saving through the settings writer.
-- main passes getSetting, setSetting and deleteSetting from the existing settings/read and writer paths.
-  Each dismissedBgJob:<id> setting stores the session ID and state mtime revision; no job file is edited.
+  stop or delete the job. Dismiss rereads state, descriptors and daemon worker evidence before saving through the settings writer.
+- main passes getSetting, listSettingKeys, setSetting and deleteSetting from the existing settings/read and writer paths.
+  Each dismissedBgJob:<id> setting stores the lowercased session UUID and state mtime revision;
+  failed Stop uses the same normalization. No job file is edited. Reconciliation sweeps orphan dismissal
+  keys through the writer, retaining jobs present in the full directory listing or roster. An unreadable
+  jobs directory defers the sweep; the watcher limit does not remove existing jobs from this check.
   Writes and invalidations serialize. A new state mtime or observed carrier invalidates the setting, so the row
   reappears and stays visible after the carrier exits. Failed writes surface an error.
 - Snapshots retain dismissed entries for identity matching; Agents filters its visible roster and sidebar filters
   matching local rows. Local PTYs and another visible job on the conversation prevent sidebar hiding.
+  backgroundRowEntry uses a session index rebuilt once per snapshot; ambiguous session matches remain null.
+  The sidebar Dismiss button shares the session-button geometry and Archive color tokens.
 - Verb child environments overlay LC_ALL=C while retaining the other environment fields. The shell's login and
-  interactive flags still initialize PATH. stripShellNoise keeps the English filter and removes a leading shell
-  diagnostic prefix in any language only when followed by non-shell output; shell-only launch errors remain visible.
-  This covers startup files that override the locale without matching translated message text.
+  interactive flags still initialize PATH. stripShellNoise removes only recognized leading English job-control
+  diagnostics, plus the two French job-control lines from #1447 as a fallback. Unknown diagnostics and real
+  shell errors such as command not found remain visible even when followed by more output. The shared filter
+  also preserves launch errors in schedule-background.js.
 - test/bg-agents-1447.test.js covers disposable job files, settings reopen, French diagnostics, the extracted
   command launcher and both rendered surfaces through jsdom. Live Claude/shell and Electron behavior remain external.
 

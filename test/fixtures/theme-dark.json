@@ -23,7 +23,7 @@
     "--strip-inset-left": "0px",
     "--strip-inset-right": "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))"
   },
-  "cssHash": "c1180992aaefa3142b645b1441a6d827be5874ac6da33af2c703713e7715f39a",
+  "cssHash": "bd4e2b94228c809ff92ea02b1db528691fa39c0976effa64f52361308a745a0a",
   "inline": {
     "sidebar.js": "bc27ac9432935fa32100e766e8c9e033c32bef2485d821e655a045a3800e08fa",
     "jsonl-viewer.js": "d74bf42a3c33ba87b8f4cf9441df0814380890a6ca0c239f3479207f36c73e2a",

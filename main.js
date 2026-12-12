@@ -4147,7 +4147,7 @@ ipcMain.handle('sessions-live-elsewhere', (_event, sessionIds) => cliSessionStat
 bgAgents.init({
   log,
   runClaude: runClaudeCommand,
-  getSetting, setSetting, deleteSetting,
+  getSetting, setSetting, deleteSetting, listSettingKeys,
   cliSessionState,
   resolveTranscriptPath: (sessionId) => {
     const folder = getCachedFolder(sessionId);
