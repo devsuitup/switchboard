@@ -7,6 +7,7 @@ covers:
   - "scripts/changelog-section.js"
   - "scripts/check-release-provenance.js"
   - "scripts/check-release-tag.js"
+  - "scripts/check-release-assets.js"
   - "scripts/publish-release.sh"
 ---
 
@@ -235,15 +236,26 @@ commands, with the ancestry checks around them, are in
    `release-tag` job runs the provenance tag mode and [the tag check](#the-tag-check) while the packages
    build; publish needs both. The builds run on macOS
    (macos-15), Windows (windows-2022), and Linux x64 and arm64 on separate
-   runners. Packaging-related pull requests and manual dispatches build only
-   Windows and both Linux architectures; macOS remains part of every tag push
-   build. A dispatch never publishes, even on a tag ref. For a PR installer,
+   runners. Packaging-related pull requests build Windows and both Linux
+   architectures. Manual dispatches do the same by default; their optional
+   `mac_runner` input adds macOS on `macos-15`, `macos-15-intel` or `macos-14`.
+   Every tag push still uses `macos-15`. A dispatch never publishes, even on a
+   tag ref. For a PR installer,
    see [Testing a PR live](testing-a-pr.md#obtaining-a-pr-installer).
    Each build job retains its 60-minute timeout for native rebuilds and
    multi-architecture packaging; publish has a 10-minute timeout.
-   The publish job keeps `needs: build`: all matrix entries must succeed before
-   it runs. If macOS fails, is cancelled or times out, nothing is published
-   automatically, even when Windows and Linux succeed.
+   The publish job waits for all matrix entries and a successful `release-tag`
+   check. Unless the workflow is cancelled, it can create the draft automatically
+   when macOS produced no artifacts. Immediately after downloading, it requires
+   all 11 non-mac files: the Windows installer, its blockmap and `latest.yml`;
+   the x64 and arm64 AppImages, debs and pacman packages, plus
+   `latest-linux.yml` and `latest-linux-arm64.yml`. Missing or empty files
+   block publication, so a Windows or Linux build failure cannot be ignored.
+   macOS must be wholly absent or complete (both DMGs and ZIPs, all four
+   blockmaps, and `latest-mac.yml`); a partial set blocks publication.
+   An absent macOS set emits a warning and adds “macOS is not part of this
+   release.” after the changelog section and before the compare link.
+   No mac manifest is uploaded on this path.
 
    Tag artifacts are downloaded by publish in the same run and retained for
    5 days (PR artifacts: 1 day; dispatch artifacts: 5 days). Only older runs of
@@ -254,11 +266,11 @@ commands, with the ancestry checks around them, are in
    set before publishing. Assets already uploaded to the release draft are
    independent of Actions artifact retention.
 
-   To recover, re-run the failed macOS job in the tag's Actions run (or re-run
-   failed jobs) and let the dependent publish job run once every build succeeds.
-   Alternatively, create the release draft by hand using only artifacts from
-   that tag's successful builds. In Bash, replace `<run>` with the tag's Actions
-   run ID and `<x.y.z>` with its version:
+   For other failures (a partial artifact set, upload or notes failure, or a
+   cancelled workflow), re-run failed jobs in the original tag run. Manual
+   recovery remains available: create the draft by hand using only artifacts
+   from that tag's successful builds. In Bash, replace `<run>` with the tag's
+   Actions run ID and `<x.y.z>` with its version:
 
    ```bash
    gh run download <run> --repo devsuitup/switchboard --dir .work-files/release-artifacts-v<x.y.z>
@@ -294,10 +306,12 @@ commands, with the ancestry checks around them, are in
    gh release view v<x.y.z> --repo devsuitup/switchboard --json assets --jq '.assets[] | {name, size}'
    ```
 
+   If recovering manually without macOS, add “macOS is not part of this
+   release.” after the changelog section, before the compare link.
    Check those assets against the merged directory and verify the update
    manifests before publishing the draft as described below.
 
-   After all builds and the tag check succeed, the publish job:
+   After the tag check and artifact gate succeed, the publish job:
    - creates a **draft** release named after the version, flagged pre-release
      when the tag has a `-` (a beta) and not otherwise, sets the same flag on a
      draft a previous run left, and reads the draft back: it uploads nothing
@@ -310,8 +324,9 @@ commands, with the ancestry checks around them, are in
      two `.zip`, their four `.blockmap` and `latest-mac.yml`), so a release
      drafted without macOS has 11;
    - writes the release notes: the text of the tag's `CHANGELOG.md` section,
-     without its heading (`scripts/changelog-section.js`), then a **Full
-     changelog** link comparing the previous tag with this one (for a final,
+     without its heading (`scripts/changelog-section.js`), the macOS omission
+     sentence when applicable, then a **Full changelog** link comparing the
+     previous tag with this one (for a final,
      the previous final, skipping its betas). The previous tag is looked up
      on the tag's own history. Once an older line's releases are ported back
      with a merge commit, its tags are in `main`'s history and a new line
