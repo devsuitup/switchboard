@@ -178,7 +178,8 @@ test('scan callers opt into the shared Codex home isolation fixture', () => {
     ['fixtures/projects-worker-delayed.cjs', 'worker inherits environment from guarded equivalence/slow-reconcile callers'],
     ['fixtures/projects-worker-equivalence.cjs', 'child inherits environment from guarded projects-worker-equivalence.test.js'],
     ['fixtures/projects-worker-progress.cjs', 'child inherits environment from guarded projects-worker-equivalence.test.js'],
-    ['fixtures/projects-worker-slow-reconcile.cjs', 'child inherits environment from guarded projects-worker-equivalence.test.js'],
+    ['fixtures/projects-worker-slow-reconcile.cjs', 'child inherits environment from guarded projects-worker-slow-reconcile.test.js'],
+    ['fixtures/projects-worker-query-node.cjs', 'worker inherits environment from guarded projects-worker-slow-reconcile.test.js'],
   ]);
   const missing = [];
   function walk(dir) {
