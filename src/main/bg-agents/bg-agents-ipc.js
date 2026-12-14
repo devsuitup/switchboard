@@ -124,7 +124,8 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           .filter(d => d?.kind === 'bg').map(d => d.pid));
       } catch {}
       let result;
-      try { result = await bgAgents.runVerb(verb, id, options); }
+      try { result = await (options.confirmResumed === true
+        ? bgAgents.runVerb(verb, id, { confirmResumed: true }) : bgAgents.runVerb(verb, id)); }
       catch (err) { result = { ok: false, error: err?.message || String(err) }; }
       if (result?.refused || result?.code === 'background-resume-available') return { result, refused: true };
       if (verb === 'resume-background') return { result: result?.ok ? result : { ...result, ok: false,
@@ -295,7 +296,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
         if (!admission) return refuse(PROJECT_OPERATION_ERROR);
       }
       if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') return recoveryResult(
-        'worker liveness unknown — not respawned', await bgAgents.backgroundResumeOffer?.(job.id));
+        'worker liveness unknown — not respawned', await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan }));
       if (check.workerLiveness === 'dead') {
         const gone = { workerGone: true, ...(['stopped', 'done'].includes(check.state) ? { ended: true } : {}) };
         if (attachOnly) return { ...refuse('worker is not live — not attached'), ...gone };

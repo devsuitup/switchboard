@@ -272,13 +272,13 @@ function invalidateTranscripts(sessionIds, { upsertOnly = false } = {}) {
   if (changed) scheduleRebuild();
 }
 
-function readJob(id) {
+function readJob(id, record) {
   let text;
   let stateMtimeMs;
   try {
     const file = path.join(jobsDir, id, 'state.json');
-    text = fs.readFileSync(file, 'utf8');
-    stateMtimeMs = fs.statSync(file).mtimeMs;
+    text = record?.text ?? fs.readFileSync(file, 'utf8');
+    stateMtimeMs = record ? record.stateMtimeMs : fs.statSync(file).mtimeMs;
   } catch {}
   const job = parseJobState(text);
   if (job) { jobs.set(id, { ...job, stateMtimeMs }); scheduleJobsChanged(); }
@@ -576,7 +576,8 @@ function findRestoreJob(sessionId, attachJobId, { ignoreUnrelatedInvalid = false
     if (!record) {
       try {
         const text = fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8');
-        record = { raw: JSON.parse(text), job: parseJobState(text) };
+        record = { text, raw: JSON.parse(text), job: parseJobState(text),
+          stateMtimeMs: fs.statSync(path.join(jobsDir, id, 'state.json')).mtimeMs };
         record.stateFile = stateFileFault(record.raw, record.job, id);
       } catch (error) { record = { error, stateFile: stateReadFault(error) }; }
       if (!record.stateFile) restoreScan?.records.set(id, record);
@@ -652,10 +653,10 @@ function findRestoreJob(sessionId, attachJobId, { ignoreUnrelatedInvalid = false
   }
 }
 
-function backgroundResumePlan(id) {
+function backgroundResumePlan(id, record) {
   try {
-    const text = fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8');
-    const raw = JSON.parse(text), job = parseJobState(text);
+    const text = record?.text ?? fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8');
+    const raw = record?.raw ?? JSON.parse(text), job = record?.job ?? parseJobState(text);
     if (stateFileFault(raw, job, id) || !SESSION_ID_RE.test(job?.sessionId || '')) {
       return { error: 'The job no longer identifies a valid conversation. Retry Respawn.' };
     }
@@ -693,18 +694,22 @@ function resumeEligible(entry) {
     && entry.processesKnown && !entry.hasLiveProcess && !entry.hosted && !entry.attachedHere;
 }
 
-async function backgroundResumeOffer(id) {
+async function backgroundResumeOffer(id, { restoreScan } = {}) {
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return {};
   const gen = generation;
   const sample = await workerSample(true);
   if (gen !== generation) return {};
-  readJob(id);
+  const record = restoreScan?.jobsDir === jobsDir && Date.now() < restoreScan.expiresAt
+    ? restoreScan.records.get(id) : undefined;
+  readJob(id, record);
   resumePlanMemo.delete(id);
+  if (record) resumePlanMemo.set(id, { stateMtimeMs: record.stateMtimeMs,
+    sessionId: record.job.sessionId?.toLowerCase(), plan: backgroundResumePlan(id, record) });
   rebuild({ workerSample: sample });
   const entry = roster.find(entry => entry.id === id);
   if (entry?.resumedAs) return { resumedAs: entry.resumedAs };
   if (!resumeEligible(entry)) return {};
-  const plan = backgroundResumePlan(id);
+  const plan = resumePlanMemo.get(id).plan;
   return { code: 'background-resume-available', ...(plan.error ? { resumeError: plan.error } : { resume: entry.resume }) };
 }
 

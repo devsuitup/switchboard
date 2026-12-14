@@ -297,11 +297,17 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   Roster plans (including failures) are memoized by job ID and state mtime; state revisions,
   transcript notifications, reconciliation and stop invalidate them, and vanished/ineligible
   rows evict them. Submission always reads an uncached plan and refreshes carrier evidence.
+  Startup restore reuses the bounded jobs snapshot (state bytes and mtime) for its offer,
+  then reuses that plan during the roster rebuild and refusal result. Snapshot expiry or a
+  different jobs directory prevents reuse; process evidence is still refreshed.
 - The action appears in Agents details and the sidebar row, on startup restore's
   "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
   The internal code is background-resume-available; stderr is preserved for the error display
   but never determines eligibility. No particular claude respawn diagnostic is assumed.
-  Startup never submits this fallback automatically.
+  Startup never submits this fallback automatically. The pure verb availability map always
+  includes resume-background: false without a valid offer, true with an offer on an unhosted
+  background row without a conversation PID or a replacement job. Daemon reachability is
+  not required for this transcript-based action.
 - Resume in background **continues from this job's transcript in a new background session**.
   It creates a new job ID and session ID; the old session is not reused. The chooser puts
   this transcript first, before older conversation parts. Successful recovery clears the
@@ -313,7 +319,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   replacement job name/ID; the renderer removes it from the saved working set and reports
   the replacement, so the old refusal and older-parts chooser do not recur.
   Respawn returns already-resumed until the renderer confirms with confirmResumed:true.
-  The confirmation does not bypass conversation or project admission guards. Every background
+  The confirmation does not bypass conversation or project admission guards. Plain Respawn
+  keeps the two-argument service call; only confirmResumed:true adds an options argument. Every background
   resume result bypasses the short Respawn result cache: success keeps the durable warning,
   and a failure uses resume wording without holding a later Respawn on a stale result.
   Concurrent submissions still share the per-job in-flight guard. A writer failure reports
