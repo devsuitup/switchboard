@@ -2555,6 +2555,13 @@ function rebindSidebarEvents(projects) {
       };
     }
 
+    const resumeBgBtn = item.querySelector('.session-resume-bg-btn');
+    if (resumeBgBtn) resumeBgBtn.onclick = (e) => {
+      e.stopPropagation();
+      const entry = window.backgroundRowEntry(session);
+      if (entry?.resume && !entry.resumedAs) return runAgentVerb('resume-background', entry);
+    };
+
     const dismissBgBtn = item.querySelector('.session-dismiss-bg-btn');
     if (dismissBgBtn) dismissBgBtn.onclick = (e) => {
       e.stopPropagation();
@@ -3074,6 +3081,17 @@ function buildSessionItem(session) {
   // Action buttons container
   const actions = document.createElement('div');
   actions.className = 'session-actions';
+  if (bgEntry?.resumedAs) {
+    const resumed = document.createElement('span');
+    resumed.textContent = 'Resumed as ' + (bgEntry.resumedAs.name || '') + ' (' + bgEntry.resumedAs.id + ')';
+    info.appendChild(resumed);
+  } else if (bgEntry?.resume) {
+    const resume = document.createElement('button');
+    resume.className = 'session-resume-bg-btn';
+    resume.textContent = 'Resume in background';
+    resume.title = "Continues from this job's transcript in a new background session";
+    actions.appendChild(resume);
+  }
   if (bgEntry?.canDismiss) {
     const dismiss = document.createElement('button');
     dismiss.className = 'session-dismiss-bg-btn';

@@ -53,7 +53,9 @@ let deleteSetting = null;
 let listSettingKeys = () => [];
 let dismissalWrites = Promise.resolve();
 const failedStops = new Map();
-const lostJobs = new Map();
+const resumeOffers = new Map();
+const resumedJobs = new Map();
+const resumedKey = id => 'resumedBgJob:' + id;
 const invalidDismissals = new Set();
 const dismissalKey = id => 'dismissedBgJob:' + id;
 const jobRevision = job => Number.isFinite(job?.stateMtimeMs) ? JSON.stringify([sessionIdField(job.sessionId), job.stateMtimeMs]) : null;
@@ -218,6 +220,15 @@ function rebuild({ onlyIfChanged = false, workerSample: sample } = {}) {
     e.dismissed = !!(saved && revision === saved && processesKnown && !e.hasLiveProcess && !invalidDismissals.has(invalidKey));
     e.canDismiss = !!(revision && failedStops.get(e.id) === revision && processesKnown && !e.hasLiveProcess && !e.attachedHere);
     if (e.hasLiveProcess || failedStops.has(e.id) && failedStops.get(e.id) !== revision) failedStops.delete(e.id);
+    const resumedAs = resumedJob(e.id);
+    if (resumedAs) { e.resumedAs = resumedAs; e.detail = null; }
+    else if (resumeEligible(e)) {
+      const plan = backgroundResumePlan(e.id);
+      if (!plan.error) {
+        e.resume = { sessionId: plan.sessionId, cwd: plan.cwd };
+        if (!resumeOffers.has(e.id)) resumeOffers.set(e.id, e.resume);
+      }
+    }
     const key = JSON.stringify([e.sessionId, e.transcriptPath]);
     transcriptKeys.add(key);
     if (!transcriptMemo.has(key)) transcriptMemo.set(key, { sessionId: e.sessionId?.toLowerCase(), available: transcriptAvailable(e) });
@@ -323,7 +334,8 @@ function stop() {
   jobWatchers.clear();
   jobs.clear();
   failedStops.clear();
-  lostJobs.clear();
+  resumeOffers.clear();
+  resumedJobs.clear();
   invalidDismissals.clear();
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   if (jobsFlushTimer) { clearTimeout(jobsFlushTimer); jobsFlushTimer = null; }
@@ -645,18 +657,50 @@ function backgroundResumePlan(id) {
     const flags = Array.isArray(raw.respawnFlags) ? raw.respawnFlags : [];
     for (const flag of ['--name', '--permission-mode', '--model']) {
       const index = flags.indexOf(flag);
-      const value = index >= 0 ? flags[index + 1] : flags.find(value => typeof value === 'string' && value.startsWith(flag + '='))?.slice(flag.length + 1);
+      let value = index >= 0 ? flags[index + 1] : flags.find(value => typeof value === 'string' && value.startsWith(flag + '='))?.slice(flag.length + 1);
+      if (flag === '--name' && raw.nameSource === 'collision' && typeof value === 'string') value = value.replace(/ \(\d+\)$/, '').trim();
       if (typeof value === 'string' && value && !value.startsWith('-') && !value.includes('\0')) args.push(flag, value);
     }
     return { sessionId: job.sessionId, cwd: raw.cwd, args };
   } catch { return { error: 'The background job could not be read. Retry Respawn.' }; }
 }
 
-async function runVerb(verb, id) {
+function resumedJob(id) {
+  const saved = resumedJobs.get(id) || getSetting(resumedKey(id));
+  if (!saved || !JOB_ID_RE.test(saved.id || '')) return null;
+  const target = roster.find(entry => entry.id === saved.id) || jobs.get(saved.id);
+  return { id: saved.id, name: target?.name || saved.name || null };
+}
+
+function resumeEligible(entry) {
+  return entry?.kind === 'background' && ['failed', 'stopped'].includes(entry.state)
+    && entry.processesKnown && !entry.hasLiveProcess && !entry.hosted && !entry.attachedHere;
+}
+
+async function backgroundResumeOffer(id) {
+  if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return {};
+  const gen = generation;
+  const sample = await workerSample(true);
+  if (gen !== generation) return {};
+  readJob(id);
+  rebuild({ workerSample: sample });
+  const entry = roster.find(entry => entry.id === id);
+  if (entry?.resumedAs) return { resumedAs: entry.resumedAs };
+  if (!resumeEligible(entry)) return {};
+  const plan = backgroundResumePlan(id);
+  return { code: 'background-resume-available', ...(plan.error ? { resumeError: plan.error } : { resume: entry.resume }) };
+}
+
+async function runVerb(verb, id, { confirmResumed = false } = {}) {
   if (!VERBS.has(verb)) return { ok: false, refused: true, error: `unknown verb: ${String(verb)}` };
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, refused: true, error: 'invalid background session id' };
   const gen = generation;
   if (verb === 'dismiss') return dismissJob(id);
+  const resumedAs = resumedJob(id);
+  if (resumedAs && (verb === 'resume-background' || verb === 'respawn' && !confirmResumed)) {
+    return { ok: false, refused: true, code: 'already-resumed', resumedAs,
+      error: 'Resumed as ' + (resumedAs.name ? resumedAs.name + ' (' + resumedAs.id + ')' : resumedAs.id) + '. Respawning again may create another copy.' };
+  }
   if (verb === 'transcript') {
     readJob(id);
     const entry = roster.find(e => e.id === id) || backgroundTranscriptEntry(id);
@@ -677,21 +721,34 @@ async function runVerb(verb, id) {
     return { ok: false, refused: true, error: `cannot ${verb === 'rm' ? 'delete' : verb} a ${fresh?.state || live?.state || 'hosted'} session; stop it first` };
   }
   if (verb === 'resume-background') {
-    const offered = lostJobs.get(id);
+    const offered = resumeOffers.get(id);
+    const offer = await backgroundResumeOffer(id);
     const plan = backgroundResumePlan(id);
-    if (!offered || plan.error || plan.sessionId !== offered.sessionId || plan.cwd !== offered.cwd) {
+    if (!offer.resume || plan.error || offered && (plan.sessionId !== offered.sessionId || plan.cwd !== offered.cwd)) {
       return { ok: false, refused: true, error: plan.error || 'The job changed or has no background resume offer. Retry Respawn.' };
     }
+    if (!setSetting) return { ok: false, refused: true, error: 'Background resume requires durable settings.' };
     const refusal = dispatchRefusal(dispatchSettings(plan.cwd) || {});
     if (refusal) return { ok: false, refused: true, error: refusal };
-    lostJobs.delete(id);
+    resumeOffers.delete(id);
     const result = await run(plan.args, { cwd: plan.cwd, timeout: VERB_TIMEOUT_MS, env: { LC_ALL: 'C' } });
     if (gen !== generation) return { ok: false, error: 'background agent service changed; check the Agents view' };
+    if (result.code !== 0) return { ok: false, error: stripShellNoise(result.stderr) || 'Background resume result is unknown. Check the Agents view before retrying.' };
+    const newId = parseDispatchOutput(result.stdout);
+    if (!newId) return { ok: false, error: 'Background resume returned no job ID. Check the Agents view before retrying.' };
+    const record = { id: newId };
+    resumedJobs.set(id, record);
+    try {
+      const save = setSetting;
+      dismissalWrites = dismissalWrites.catch(() => {}).then(() => save(resumedKey(id), record));
+      await dismissalWrites;
+    } catch (error) {
+      return { ok: false, error: 'Started job ' + newId + ' but could not save the resume record: ' + error.message };
+    }
     await reconcile();
-    return result.code === 0 ? { ok: true, id: parseDispatchOutput(result.stdout), sessionId: plan.sessionId }
-      : { ok: false, error: stripShellNoise(result.stderr) || 'Background resume result is unknown. Check the Agents view before retrying.' };
+    return { ok: true, id: newId };
   }
-  lostJobs.delete(id);
+  resumeOffers.delete(id);
   const result = await run([verb, id], { cwd: verb === 'rm' ? homeDir : cwdFor(id), timeout: VERB_TIMEOUT_MS, env: { LC_ALL: 'C' } });
   const ok = result.code === 0;
   const error = ok ? null : (stripShellNoise(result.stderr) || `claude ${verb} exited with ${result.code}`);
@@ -702,12 +759,9 @@ async function runVerb(verb, id) {
     else failedStops.delete(id);
   }
   await reconcile();
-  if (verb === 'respawn' && Number.isInteger(result.code) && result.code > 0 && /^(?:error: )?job (?:[0-9a-f]{8} )?(?:not found|not adopted)(?:: [0-9a-f]{8})?\.?$/i.test(error || '')) {
-    const plan = backgroundResumePlan(id);
-    if (plan.error) return { ok: false, code: 'job-not-found', error: error + '. ' + plan.error };
-    const resume = { sessionId: plan.sessionId, cwd: plan.cwd };
-    lostJobs.set(id, resume);
-    return { ok: false, code: 'job-not-found', error, resume };
+  if (verb === 'respawn' && !ok) {
+    const offer = await backgroundResumeOffer(id);
+    return { ok: false, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
   }
   return ok ? { ok: true } : { ok: false, error };
 }
@@ -742,6 +796,13 @@ async function sweepDismissedJobs() {
   const present = new Set([...names, ...roster.map(entry => entry.id)]);
   const remove = deleteSetting;
   const keys = listSettingKeys('dismissedBgJob:').filter(key => !present.has(key.slice('dismissedBgJob:'.length)));
+  for (const key of listSettingKeys('resumedBgJob:')) {
+    const record = getSetting(key);
+    if (!present.has(key.slice('resumedBgJob:'.length)) || !present.has(record?.id)) {
+      keys.push(key);
+      resumedJobs.delete(key.slice('resumedBgJob:'.length));
+    }
+  }
   for (const key of keys) {
     dismissalWrites = dismissalWrites.catch(() => {}).then(() => remove(key));
     try { await dismissalWrites; }
@@ -812,6 +873,6 @@ function liveJobCheck(sessionId, { workerLiveness = new Map(), excludeJobId, exc
 module.exports = {
   getDaemonRosterPath: () => daemonRosterPath,
   invalidateTranscripts,
-  init, start, stop, onChange, onJobsChanged, getSnapshot, getCachedJobs, reconcile, runVerb, dispatch, liveJobCheck, conversationCheck, continuationJobCheck, findRestoreJob, jobCwd,
+  init, start, stop, onChange, onJobsChanged, getSnapshot, getCachedJobs, reconcile, runVerb, dispatch, liveJobCheck, conversationCheck, continuationJobCheck, findRestoreJob, jobCwd, backgroundResumeOffer,
   DEFAULT_JOBS_DIR, FLUSH_MS, MAX_JOBS, ROOT_CACHE_MAX, LIST_TIMEOUT_MS, VERB_TIMEOUT_MS,
 };

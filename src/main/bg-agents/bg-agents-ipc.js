@@ -99,7 +99,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     try { unsubscribe = cliSessionState.onDescriptorsChanged(check); } catch {}
     check();
   };
-  const runRespawn = (id, restoring = false, extraSessionIds = [], job = { id }, verb = 'respawn') => {
+  const runRespawn = (id, restoring = false, extraSessionIds = [], job = { id }, verb = 'respawn', options = {}) => {
     const key = String(id).toLowerCase();
     const recent = justRespawned.get(key);
     if (recent) {
@@ -112,7 +112,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     if (flight) {
       Object.assign(flight.job, job);
       if (flight.restoring === restoring && [...extraIds].every(sid => flight.extraIds.has(sid))) return flight.pending;
-      const retry = () => runRespawn(id, restoring, extraSessionIds, job, verb);
+      const retry = () => runRespawn(id, restoring, extraSessionIds, job, verb, options);
       return flight.pending.then(value => !value.refused ? value : retry(), retry);
     }
     const pending = (async () => {
@@ -124,9 +124,10 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           .filter(d => d?.kind === 'bg').map(d => d.pid));
       } catch {}
       let result;
-      try { result = await bgAgents.runVerb(verb, id); }
+      try { result = await bgAgents.runVerb(verb, id, options); }
       catch (err) { result = { ok: false, error: err?.message || String(err) }; }
-      if (result?.refused || result?.code === 'job-not-found') return { result, refused: true };
+      if (result?.refused || result?.code === 'background-resume-available') return { result, refused: true };
+      if (verb === 'resume-background' && result?.ok) return { result, refused: false };
       const value = { result: result?.ok ? result : { ok: false,
         error: `Respawn result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
       holdRespawn(key, value, job, previousPids);
@@ -199,7 +200,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       }
     } catch (error) { return { ok: false, ended: false, error: error.message || String(error) }; }
   };
-  ipcMain.handle('bg-agent-verb', async (_event, verb, id) => {
+  ipcMain.handle('bg-agent-verb', async (_event, verb, id, options) => {
     if (verb === 'stop') return runStop(id);
     if (verb === 'respawn' || verb === 'resume-background') {
       if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, error: 'invalid background session id' };
@@ -214,7 +215,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       if (!projects.length) return { ok: false, error: 'the project of this background session is unknown — not respawned. Check the Agents view, then retry.' };
       const admission = projectOperationGate.tryAdmitAll(projects);
       if (!admission) return { ok: false, error: PROJECT_OPERATION_ERROR };
-      try { return (await runRespawn(id, false, [], { id }, verb)).result; }
+      try { return (await runRespawn(id, false, [], { id }, verb, { confirmResumed: options?.confirmResumed === true })).result; }
       finally { admission.release(); }
     }
     const check = await checkVerb(verb, id);
@@ -288,7 +289,9 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
         admission = projectOperationGate.tryAdmit(item.projectPath);
         if (!admission) return refuse(PROJECT_OPERATION_ERROR);
       }
-      if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') return refuse('worker liveness unknown — not respawned');
+      if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') return {
+        ...refuse('worker liveness unknown — not respawned'), ...await bgAgents.backgroundResumeOffer?.(job.id),
+      };
       if (check.workerLiveness === 'dead') {
         const gone = { workerGone: true, ...(['stopped', 'done'].includes(check.state) ? { ended: true } : {}) };
         if (attachOnly) return { ...refuse('worker is not live — not attached'), ...gone };
@@ -300,7 +303,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
             return { action: 'retire', jobId: job.id, reason: 'The background session ended; its queued tasks can no longer run after recovery failed' };
           }
         }
-        if (!result.ok) return { ...refuse(result.error), ...(result.code === 'job-not-found' ? { code: result.code, resume: result.resume } : {}) };
+        if (!result.ok) return { ...refuse(result.error), ...(result.code === 'background-resume-available' ? { code: result.code, resume: result.resume } : {}) };
         return result.attached ? { action: 'attach', sessionId, jobId: job.id }
           : { action: 'respawned-not-attached', jobId: job.id };
       }

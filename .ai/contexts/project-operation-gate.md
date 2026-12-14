@@ -81,8 +81,8 @@ Admissions:
   no cwd from parsed job state: only the saved `projectPath` is the identity.
   Deletion's inventory unions saved working-set identities with active tabs
   instead (see project-delete.md).
-- Agents-view `bg-agent-verb` respawn and explicit lost-job `resume-background` reserve every known project identity of
-  the job through the respawn acknowledgement and releases in `finally`: the
+- Agents-view `bg-agent-verb` respawn and explicit transcript `resume-background` reserve every known project identity of
+  the job through the launch acknowledgement, durable resume-link write and reconciliation, and release in `finally`: the
   matching saved entry's `projectPath` (matched by `attachJobId`, or by restore's
   job lookup for legacy entries), the cwd from the job's state file
   (`bgAgents.jobCwd`) and from its roster entry, and the worktree-resolved root

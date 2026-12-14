@@ -130,6 +130,7 @@ function setup({ storage = { agentsGroupBy: 'none' }, settingsPanel = false } = 
   evalFile(dom, path.join(PUBLIC, 'stop-session-ui.js'));
   evalFile(dom, path.join(PUBLIC, 'memory-workfiles-view.js'));
   evalFile(dom, path.join(PUBLIC, 'app-notices.js'));
+  evalFile(dom, path.join(PUBLIC, 'resume-guard.js'));
   evalFile(dom, path.join(PUBLIC, 'agents-view.js'));
   if (settingsPanel) {
     evalFile(dom, path.join(PUBLIC, 'setting-defaults.js'));
@@ -1648,7 +1649,6 @@ for (const { merged, liveId, accept } of [
       getSessionsLiveElsewhere: async ids => { liveChecks.push(...ids); return { [liveId]: live }; },
       openTerminal: async (...args) => { spawned.push(args); return { notLive: true }; },
     });
-    evalFile({ getInternalVMContext: () => h.ctx }, path.join(PUBLIC, 'resume-guard.js'));
     loadAppFunctions(h.ctx, {
       functions: ['rowSessionIds', 'rowHeadId', 'rowOpenId'], sourcePath: path.join(PUBLIC, 'session-activity-dom.js'),
     });

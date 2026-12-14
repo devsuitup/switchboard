@@ -18,7 +18,7 @@ const SID = 'e1bec713-31d9-4d7e-af2c-3bbecd4ffaf5';
 const OLD = '01f5f829-1111-4111-8111-111111111111';
 const FLAGS = ['--name', 'harness-dev', '--permission-mode', 'auto', '--model', 'claude-opus-5-5'];
 
-function fixture(t, { missing = false, indexed = false, message = 'job not found: ' + ID, code = 1 } = {}) {
+function fixture(t, { missing = false, indexed = false, message = "Couldn't read logs for e1bec713 — job not found — it may have already exited", code = 1 } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bg-1454-')));
   const jobsDir = path.join(dir, 'jobs');
   const cwd = path.join(dir, 'project');
@@ -29,34 +29,46 @@ function fixture(t, { missing = false, indexed = false, message = 'job not found
   if (!missing) fs.writeFileSync(transcript, '{}\n');
   const file = path.join(jobsDir, ID, 'state.json');
   const raw = { id: ID, state: 'failed', sessionId: SID, resumeSessionId: OLD, cwd,
-    name: 'harness-dev (2)', respawnFlags: [...FLAGS, '--reply-on-resume', 'old reply', '--resume', OLD, '--fork-session', '--session-id', OLD, '--agent', 'old-agent'],
+    name: 'harness-dev (2)', detail: 'exit 4', reapedMidWorkAt: Date.now(), respawnFlags: [...FLAGS, '--reply-on-resume', 'old reply', '--resume', OLD, '--fork-session', '--session-id', OLD, '--agent', 'old-agent'],
     ...(indexed ? {} : { linkScanPath: transcript }) };
   const write = () => fs.writeFileSync(file, JSON.stringify(raw));
   write();
   const calls = [], descriptors = [], activeSessions = new Map(), handlers = new Map();
   const cliSessionState = { readAllDescriptors: () => descriptors, ensureWatching() {}, onDescriptorsChanged: () => () => {},
     liveElsewhereChecked: async () => ({ known: true, live: descriptors[0] || null }) };
-  bg.init({ jobsDir, homeDir: dir, cliSessionState, resolveProjectRoots: async () => null,
+  const settingsFile = path.join(dir, 'settings.json');
+  fs.writeFileSync(settingsFile, '{}');
+  const settings = () => JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+  const options = { jobsDir, homeDir: dir, cliSessionState, resolveProjectRoots: async () => null,
     resolveTranscriptPath: () => null,
+    getSetting: key => settings()[key],
+    setSetting: async (key, value) => fs.writeFileSync(settingsFile, JSON.stringify({ ...settings(), [key]: value })),
+    deleteSetting: async key => { const data = settings(); delete data[key]; fs.writeFileSync(settingsFile, JSON.stringify(data)); },
+    listSettingKeys: prefix => Object.keys(settings()).filter(key => key.startsWith(prefix)),
     runClaude: async (argv, opts) => {
       calls.push({ argv, opts });
-      if (argv[0] === 'agents') return { code: 0, stdout: '[]', stderr: '' };
-      if (argv[0] === '--bg') return { code: 0, stdout: 'Started background job abcdef12', stderr: '' };
+      if (argv[0] === 'agents') return { code: 0, stdout: JSON.stringify(fs.existsSync(file) ? [{ kind: 'background', id: ID, sessionId: SID, state: raw.state, cwd }] : []), stderr: '' };
+      if (argv[0] === '--bg') {
+        fs.mkdirSync(path.join(jobsDir, 'abcdef12'), { recursive: true });
+        fs.writeFileSync(path.join(jobsDir, 'abcdef12', 'state.json'), JSON.stringify({ id: 'abcdef12', state: 'failed', sessionId: 'abcdef12-1111-4111-8111-111111111111', cwd, name: 'resumed worker' }));
+        return { code: 0, stdout: 'Started background job abcdef12', stderr: '' };
+      }
       return { code, stdout: '', stderr: message };
-    } });
-  bg.start();
+    } };
+  const boot = () => { bg.init(options); bg.start(); };
+  boot();
   const ports = ipc.init({ ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, bgAgents: bg,
-    cliSessionState, activeSessions, getMainWindow: () => null, log: { warn() {} }, getSetting: () => ({}) });
+    cliSessionState, activeSessions, getMainWindow: () => null, log: { warn() {} }, getSetting: () => ({ openWorkingSet: [{ bg: true, sessionId: SID, attachJobId: ID, projectPath: cwd }] }) });
   t.after(() => { ports(); bg.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const verb = (action, id = ID) => handlers.get('bg-agent-verb')(null, action, id);
-  return { dir, cwd, transcript, file, raw, write, calls, descriptors, activeSessions, verb };
+  const verb = (action, id = ID, opts) => handlers.get('bg-agent-verb')(null, action, id, opts);
+  return { dir, cwd, transcript, file, raw, write, calls, descriptors, activeSessions, verb, boot, settings, jobsDir, options, restore: () => handlers.get('restore-background-job')(null, SID) };
 }
 
 for (const indexed of [false, true]) test('1454 lost job offers its own transcript and resumes with safe flags, project lookup=' + indexed, async t => {
   const f = fixture(t, { indexed });
   const result = await f.verb('respawn');
   assert.deepEqual(result.resume, { sessionId: SID, cwd: f.cwd }, 'lost job must offer its own transcript');
-  assert.equal(result.code, 'job-not-found');
+  assert.equal(result.code, 'background-resume-available');
   const resumed = await f.verb('resume-background');
   assert.equal(resumed.ok, true, resumed.error);
   assert.equal(resumed.id, 'abcdef12');
@@ -91,12 +103,12 @@ for (const change of ['transcript', 'cwd', 'session', 'live', 'gate']) test('145
   assert.equal(f.calls.some(call => call.argv[0] === '--bg'), false);
 });
 
-for (const [message, code] of [['permission denied', 1], ['job not found: ' + ID, null], ['bash: claude: command not found', 127]]) {
-  test('1454 unrelated or uncertain CLI errors never offer resume: ' + message, async t => {
+for (const [message, code] of [["No job matching '00000000'. Run 'claude agents' to list running sessions.", 1], ["Couldn't read logs for e1bec713 — job not found — it may have already exited", 1], ['permission denied', 1], ['arbitrary respawn failure', null], ['bash: claude: command not found', 127]]) {
+  test('1454 eligible failed job offers resume regardless of stderr: ' + message, async t => {
     const f = fixture(t, { message, code });
-    assert.equal((await f.verb('respawn')).resume, undefined);
-    assert.equal((await f.verb('resume-background')).ok, false);
-    assert.equal(f.calls.some(call => call.argv[0] === '--bg'), false);
+    const result = await f.verb('respawn');
+    assert.deepEqual(result.resume, { sessionId: SID, cwd: f.cwd }, 'state must authorize the offer regardless of stderr');
+    assert.ok(result.error.includes(message), 'original CLI error remains visible');
   });
 }
 
@@ -113,13 +125,13 @@ test('1454 fallback puts the failed jobs own transcript before older same-name p
   let question;
   const session = { sessionId: SID, name: 'harness-dev', mergedMemberIds: [OLD],
     conversationParts: [{ sessionId: OLD, name: 'harness-dev', modified: '2026-12-13' }] };
-  const answer = await h.window.chooseRefusedBackground(session, SID, { jobId: ID, code: 'job-not-found',
+  const answer = await h.window.chooseRefusedBackground(session, SID, { jobId: ID, code: 'background-resume-available',
     resume: { sessionId: SID, cwd: '/project' }, reason: 'job not found' },
   { choose: async value => { question = value; return { choice: value.options[0].id }; } });
   assert.equal(question.options[0].label, 'Resume in background');
   assert.match(question.options[0].detail, /this job.s own transcript/i);
   assert.equal(question.options[1].session.sessionId, OLD);
-  assert.match(question.message.join(' '), /new background job.*same conversation/i);
+  assert.match(question.message.join(' '), /continues from this job.s transcript in a new background session/i);
   assert.equal(answer.background, true);
 });
 
@@ -150,7 +162,7 @@ test('1454 sidebar failed Respawn offers the same conversation first', async t =
   const calls = [];
   h.ctx.api.bgAgentVerb = async verb => {
     calls.push(verb);
-    return verb === 'respawn' ? { ok: false, code: 'job-not-found', error: 'job not found', resume: { sessionId: SID, cwd: h.root } }
+    return verb === 'respawn' ? { ok: false, code: 'background-resume-available', error: 'job not found', resume: { sessionId: SID, cwd: h.root } }
       : { ok: true, id: 'abcdef12' };
   };
   await h.app.openSession(session);
@@ -180,4 +192,144 @@ test('1454 background resume uses the dispatch launcher login shell and environm
   assert.equal(launch.options.env.LC_ALL, 'C');
   assert.equal(launch.options.env.PATH, '/custom/bin');
   assert.equal(launch.options.env.KEEP, 'yes');
+});
+
+for (const state of ['failed', 'stopped']) test('1454 ' + state + ' row offers resume without first calling respawn', async t => {
+  const f = fixture(t);
+  f.raw.state = state; f.write();
+  await bg.reconcile();
+  const entry = bg.getSnapshot().roster.find(e => e.id === ID);
+  assert.deepEqual(entry.resume, { sessionId: SID, cwd: f.cwd }, 'eligible row must offer its transcript directly');
+  const h = renderer(t);
+  h.window.applyAgentsSnapshot(bg.getSnapshot());
+  assert.match(h.window.renderAgentDetail(entry), /data-verb="resume-background"/, 'Agents row needs an explicit action');
+  const row = { sessionId: SID, identityJobId: ID, identitySessionId: SID, bgJobId: ID, bgSessionId: SID, name: 'harness-dev', projectPath: f.cwd };
+  h.window.sessionMap.set(SID, row);
+  const item = h.sidebar.buildSessionItem(row, { folder: '-project', projectPath: f.cwd, sessions: [row] });
+  assert.ok(item.querySelector('.session-resume-bg-btn'), 'sidebar row needs an explicit action');
+  h.window.api.bgAgentVerb = f.verb;
+  h.window.api.getBgAgents = async () => bg.getSnapshot();
+  h.window.appChoose = async question => ({ choice: question.options[0].id });
+  await h.window.runAgentVerb('resume-background', entry);
+  assert.equal(f.calls.filter(c => c.argv[0] === '--bg').length, 1);
+  assert.equal(f.calls.some(c => c.argv[0] === 'respawn'), false);
+});
+
+test('1454 startup unknown worker refusal offers resume without invoking respawn', async t => {
+  const f = fixture(t);
+  const result = await f.restore();
+  assert.equal(result.reason, 'Job e1bec713 (failed): worker liveness unknown — not respawned');
+  assert.deepEqual(result.resume, { sessionId: SID, cwd: f.cwd }, 'startup refusal must carry the state-based offer');
+  assert.equal(f.calls.some(c => c.argv[0] !== 'agents'), false);
+  const h = setup(t, { [SID]: [], [OLD]: [] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), { sessionId: SID, projectPath: f.cwd, bg: true, attachJobId: ID });
+  assert.match(h.dom.window.document.body.textContent, /Resume in background/, 'startup notice exposes the action');
+});
+
+test('1454 collision names lose only the trailing numeric suffix', async t => {
+  const f = fixture(t, { message: 'job not found: ' + ID });
+  f.raw.nameSource = 'collision';
+  f.raw.respawnFlags[1] = 'harness-dev (2)'; f.write();
+  await f.verb('respawn');
+  const result = await f.verb('resume-background');
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(f.calls.find(c => c.argv[0] === '--bg').argv, ['--bg', '--resume', SID, ...FLAGS], 'collision suffix must not become the next explicit name');
+});
+
+for (const gone of [ID, 'abcdef12']) test('1454 durable resumed link survives restart and is swept when ' + gone + ' disappears', async t => {
+  const f = fixture(t, { message: 'job not found: ' + ID });
+  await f.verb('respawn');
+  await f.verb('resume-background');
+  assert.equal(f.settings()['resumedBgJob:' + ID]?.id, 'abcdef12', 'successful resume must persist the new job ID');
+  f.boot(); await bg.reconcile();
+  const entry = bg.getSnapshot().roster.find(e => e.id === ID);
+  assert.equal(entry.resume, undefined);
+  assert.equal(entry.resumedAs.id, 'abcdef12');
+  assert.equal(entry.detail, null, 'old exit detail must be cleared in the projection');
+  assert.equal((await bg.runVerb('resume-background', ID)).ok, false);
+  const attempts = f.calls.filter(c => c.argv[0] === 'respawn').length;
+  const refused = await bg.runVerb('respawn', ID);
+  assert.equal(refused.code, 'already-resumed');
+  assert.equal(f.calls.filter(c => c.argv[0] === 'respawn').length, attempts, 'repeat respawn requires consent');
+  fs.rmSync(path.join(f.jobsDir, gone), { recursive: true, force: true });
+  await bg.reconcile();
+  assert.equal(f.settings()['resumedBgJob:' + ID], undefined, 'either missing endpoint sweeps the durable link');
+});
+
+test('1454 successful recovery clears the Agents error and shows the new job', async t => {
+  const f = fixture(t);
+  const h = renderer(t);
+  h.window.api.bgAgentVerb = f.verb;
+  h.window.api.getBgAgents = async () => bg.getSnapshot();
+  h.window.appChoose = async question => ({ choice: question.options[0].id });
+  await bg.reconcile(); h.window.applyAgentsSnapshot(bg.getSnapshot());
+  await h.window.runAgentVerb('respawn', bg.getSnapshot().roster.find(e => e.id === ID));
+  const entry = bg.getSnapshot().roster.find(e => e.id === ID);
+  const html = h.window.renderAgentDetail(entry);
+  assert.match(html, /Resumed as .*abcdef12/, 'old row must identify the new job');
+  assert.doesNotMatch(html, /exit 4|job not found|agents-detail-error|data-verb="resume-background"/);
+});
+
+for (const consent of [false, true]) test('1454 repeat Respawn warns before cloning, consent=' + consent, async t => {
+  const h = renderer(t);
+  const entry = { id: ID, kind: 'background', state: 'failed', hosted: false, sessionId: SID, resumedAs: { id: 'abcdef12', name: 'resumed worker' } };
+  const calls = [], questions = [];
+  h.window.api.bgAgentVerb = async (verb, id, options) => {
+    calls.push({ verb, id, options });
+    return options?.confirmResumed ? { ok: true } : { ok: false, code: 'already-resumed', resumedAs: entry.resumedAs, error: 'Already resumed' };
+  };
+  h.window.api.getBgAgents = async () => ({ roster: [entry], daemonReachable: true });
+  h.window.appConfirm = async question => { questions.push(question); return consent; };
+  await h.window.runAgentVerb('respawn', entry);
+  assert.equal(questions.length, 1, 'Respawn must warn about the previous resume');
+  assert.match(questions[0].message, /abcdef12/);
+  assert.equal(calls.length, consent ? 2 : 1);
+  if (consent) assert.equal(calls[1].options.confirmResumed, true);
+});
+
+for (const carrier of ['descriptor', 'cli-pid', 'unknown-processes', 'missing-transcript', 'done']) test('1454 no resume offer with ' + carrier, async t => {
+  const f = fixture(t);
+  if (carrier === 'descriptor') f.descriptors.push({ kind: 'bg', jobId: ID, sessionId: SID, pid: 123 });
+  if (carrier === 'cli-pid') {
+    const runner = f.options.runClaude;
+    f.options.runClaude = async (argv, opts) => argv[0] === 'agents'
+      ? { code: 0, stdout: JSON.stringify([{ kind: 'background', id: ID, sessionId: SID, state: 'failed', pid: 123 }]), stderr: '' } : runner(argv, opts);
+    f.boot();
+  }
+  if (carrier === 'unknown-processes') f.options.cliSessionState.readAllDescriptors = () => { throw new Error('unreadable'); };
+  if (carrier === 'missing-transcript') fs.unlinkSync(f.transcript);
+  if (carrier === 'done') { f.raw.state = 'done'; f.write(); }
+  await bg.reconcile();
+  assert.equal(bg.getSnapshot().roster.find(e => e.id === ID).resume, undefined);
+  assert.equal((await f.verb('resume-background')).ok, false);
+  assert.equal(f.calls.some(c => c.argv[0] === '--bg'), false);
+});
+
+for (const surface of ['Agents', 'sidebar']) test('1454 explicit ' + surface + ' row action and resumed label', t => {
+  const h = renderer(t);
+  const entry = { id: ID, kind: 'background', state: 'failed', hosted: false, sessionId: SID, resume: { sessionId: SID, cwd: '/project' } };
+  h.window.applyAgentsSnapshot({ roster: [entry], daemonReachable: true });
+  const row = { sessionId: SID, identityJobId: ID, identitySessionId: SID, bgJobId: ID, bgSessionId: SID, name: 'harness-dev', projectPath: '/project' };
+  h.window.sessionMap.set(SID, row);
+  const render = () => surface === 'Agents' ? h.window.renderAgentDetail(entry)
+    : h.sidebar.buildSessionItem(row, { folder: '-project', projectPath: '/project', sessions: [row] }).outerHTML;
+  assert.match(render(), /Resume in background/, surface + ' must expose resume directly');
+  delete entry.resume; entry.resumedAs = { id: 'abcdef12', name: 'resumed worker' };
+  h.window.applyAgentsSnapshot({ roster: [entry], daemonReachable: true });
+  assert.match(render(), /Resumed as .*abcdef12/, surface + ' must display the resumed job');
+  assert.doesNotMatch(render(), /Resume in background/);
+});
+
+test('1454 immediate repeat through IPC is refused after successful resume', async t => {
+  const f = fixture(t);
+  await f.verb('respawn');
+  assert.equal((await f.verb('resume-background')).ok, true);
+  const calls = f.calls.length;
+  const result = await f.verb('respawn');
+  assert.equal(result.code, 'already-resumed', 'success hold must not conceal the repeat warning');
+  assert.equal(f.calls.length, calls);
+  const confirmed = await f.verb('respawn', ID, { confirmResumed: true });
+  assert.equal(confirmed.ok, false, 'fixture respawn still fails');
+  assert.equal(f.calls.filter(c => c.argv[0] === 'respawn').length, 2, 'confirmed repeat reaches the CLI port');
 });

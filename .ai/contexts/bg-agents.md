@@ -281,48 +281,52 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   #1090 refusal even for done/stopped/failed. Its UI must not promise Stop then Delete suffices.
   Admission/incarnation ownership must survive composition, and a pinned attachment must detach only after death.
 
-## Resume a job lost by the daemon (#1454)
+## Resume from an unhosted job's transcript (#1454)
 
-- A failed Respawn can return `code: 'job-not-found'` with `resume: {sessionId, cwd}`.
-  The detector requires a completed nonzero integer exit plus a complete English `job not found` / `job not adopted`
-  diagnostic (optional job ID and Error prefix), after stripShellNoise, under LC_ALL=C.
-  Shell launch errors, timeouts, permission failures and arbitrary stderr remain uncertain;
-  IPC retains its existing short hold for those outcomes. A definitive missing-job result
-  bypasses that hold so the explicit recovery can run immediately.
-- **UNVERIFIABLE:** the CLI implementation is not vendored here and the earlier tests do not
-  establish its missing-job exit status. Tests inject exit 1 and the issue's reported English
-  diagnostic; no special meaning is assigned to exit 4 in a persisted job state. Live CLI
-  qualification remains required. Different diagnostics fail closed, leaving the ordinary error
-  visible; null/timeout exits never authorize recovery.
-- `resume-background` uses the existing bg-agent-verb channel and the same conversation,
-  continuation, open-terminal and process checks as Respawn. It reserves all the same project
-  identities through CLI acknowledgement/reconciliation, shares the in-flight/short result hold,
-  and refuses dispatch-incompatible sandbox/preLaunchCmd settings. No renderer-supplied UUID,
-  directory or argv is accepted: the renderer sends only the job ID.
-- Main records an offer only after that failure and a fresh readable job identifies a UUID,
-  an absolute existing cwd directory and its transcript. Identity uses parseJobState's existing
-  linkScanPath, sessionId, resumeSessionId precedence. It checks linkScanPath, the indexed
-  projects-folder resolver, then the job cwd's encoded projects folder; each candidate must be
-  a file naming that UUID. Before launch it rereads the job and transcript and requires the
-  same UUID/cwd as the offer. The offer is consumed before submission and cleared on service stop.
-- The argv is `--bg --resume <sessionId>`, followed only by valid `--name`,
-  `--permission-mode` and `--model` values from respawnFlags (separate or equals form).
-  These preserve the worker's identity label and execution preferences. Everything else is
-  dropped: notably `--reply-on-resume` would replay an old message, and `--resume`,
-  `--session-id`, `--fork-session` or continuation flags would override the selected conversation.
-  Agent/worktree/tool/prompt options are not silently reinterpreted for a fresh resume.
-  It uses the injected runClaudeCommand launcher, like Dispatch, retaining login-shell/native
-  Windows resolution and the environment overlay, with LC_ALL=C as for verbs.
-- Agents and the sidebar share offerBackgroundResume and chooseRefusedBackground. The first
-  option is Resume in background, labelled This job's own transcript, explaining that a new
-  background job continues the same conversation. Other choices are the row's conversation
-  parts, ordered by activity; they are not a name search. The refused part was excluded from
-  that parts list and previously had only a retry/Respawn option. A missing transcript now
-  produces an explicit message without a resume action. Startup restore exposes the action
-  but never submits this fallback automatically. Success directs the user to Attach in Agents.
-- No new renderer state container or IPC channel is introduced. Test coverage is
-  `test/bg-agents-1454.test.js`: real disposable job/transcript files, the shipped IPC/service,
-  jsdom Agents/sidebar behavior and a source-extracted runClaudeCommand with a fake child.
+- Failed and stopped background jobs offer Resume in background when the roster has known
+  descriptor reads, no observed live carrier, no hosting and no local attachment. This reuses
+  #1447's processesKnown/hasLiveProcess signals (descriptor, conversation PID, CLI PID and
+  daemon/process-table worker evidence). Unknown worker liveness alone does not exclude an
+  otherwise eligible failed/stopped row. Running/working/blocked/done jobs do not qualify.
+- Eligibility also requires a readable job record, valid transcript UUID, absolute existing
+  cwd and existing transcript file. backgroundResumePlan checks linkScanPath, the indexed
+  resolver and the cwd's encoded projects folder. The offered UUID/cwd are checked again
+  before submission, alongside fresh carrier evidence and Respawn's existing conversation,
+  continuation and open-terminal guards. Missing transcripts explain the refusal.
+- The action appears in Agents details and the sidebar row, on startup restore's
+  "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
+  The internal code is background-resume-available; stderr is preserved for the error display
+  but never determines eligibility. No particular claude respawn diagnostic is assumed.
+  Startup never submits this fallback automatically.
+- Resume in background **continues from this job's transcript in a new background session**.
+  It creates a new job ID and session ID; the old session is not reused. The chooser puts
+  this transcript first, before older conversation parts. Successful recovery clears the
+  renderer's previous action error and the old row's projected detail; job files are not edited.
+- Successful CLI acknowledgement with a parsed new job ID writes resumedBgJob:<old-id> =
+  {id: <new-id>} through the existing setSetting writer path and awaits it before success.
+  The old row shows Resumed as <name/id> and no longer offers resume, including after restart.
+  Respawn returns already-resumed until the renderer confirms with confirmResumed:true.
+  The confirmation does not bypass conversation or project admission guards. A successful
+  resume bypasses the short Respawn result cache so immediate repeats receive this warning.
+  Concurrent submissions still share the per-job in-flight guard. A writer failure reports
+  the started job ID and keeps an in-memory guard, but persistence across restart is unverified
+  in that failure case. An acknowledgement without a job ID is reported as uncertain.
+- Reconciliation sweeps the durable link when either endpoint is absent from both jobs/ and
+  the roster, using the existing serialized settings deletion path. A CLI omission alone does
+  not mean deletion. Target names are read from the current roster/job cache; IDs are retained.
+- The argv is --bg --resume <sessionId>, followed only by valid --name, --permission-mode
+  and --model values from respawnFlags (separate or equals form). For nameSource:collision,
+  the trailing " (n)" is stripped from --name: the base label remains useful without making
+  a generated collision suffix the next explicit name. No name flag is invented when absent.
+  Reply, fork, session-ID, agent, worktree and other flags are dropped. The existing dispatch
+  launcher and locale/environment overlay remain unchanged.
+- bg-agent-verb reserves the job's known project identities through launch, durable recording
+  and reconciliation. Dispatch-incompatible sandbox/preLaunchCmd settings are refused.
+  No renderer-supplied UUID, cwd or argv is accepted. See project-operation-gate.md.
+- Tests: test/bg-agents-1454.test.js loads the shipped service/IPC and renderer with real
+  disposable job, transcript and settings files and a fake CLI port. Persistence is tested
+  across service reinitialization. Electron, real Claude and live-session continuity are NOT
+  verified by these tests; the launcher test extracts runClaudeCommand without executing main.js.
 
 ## Agents confirmations and detail buttons (#565)
 

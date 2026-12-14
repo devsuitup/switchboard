@@ -26,20 +26,23 @@ stopped job is removed from your open sessions and counted in one notice. The re
 notices, retries and recovery actions are described in
 [Session Restore — Background sessions](session-restore.md#background-sessions).
 
-## When the daemon has lost a job
+## Resume from a failed or stopped job
 
-If **Respawn** reports that the daemon no longer knows a job, Switchboard offers
-**Resume in background** when that job's own transcript and project directory
-still exist. This starts a new background job continuing the same conversation,
-with the saved name, permission mode and model. It does not replay the old
-reply-on-resume message. After it starts, use **Attach** in the Agents view.
+A failed or stopped job with no observed live process and an existing transcript
+has a **Resume in background** action in Agents and on its sidebar row. It is also
+offered when startup restore refuses with "worker liveness unknown — not respawned",
+and after Respawn fails, regardless of the CLI error text.
 
-The recovery choice puts **This job's own transcript** first. Any other parts of
-the conversation follow it; opening an older part continues that separate copy.
-If the transcript is missing or unreadable, Switchboard explains that and offers
-no background resume. The action checks the transcript, directory and running
-processes again when selected. A project operation blocks the action until it
-finishes; retry afterwards. Startup restore offers this recovery for an explicit choice.
+This **continues from this job's transcript in a new background session**. It creates
+new job and session IDs. The chooser puts this transcript before older conversation
+parts. A missing transcript or project directory is explained instead of launching.
+The saved permission mode, model and base name are retained; a generated " (n)"
+collision suffix is removed from the name.
+
+After success, the old row shows **Resumed as <name/id>**, clears its old error detail
+and stops offering another resume. This link survives a Switchboard restart. Respawn
+warns before creating another copy. The link is removed when either job disappears.
+Use Attach on the new job in Agents. Startup never launches this fallback automatically.
 
 ## Opening it
 
