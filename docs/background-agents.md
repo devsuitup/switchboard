@@ -37,12 +37,17 @@ This **continues from this job's transcript in a new background session**. It cr
 new job and session IDs. The chooser puts this transcript before older conversation
 parts. A missing transcript or project directory is explained instead of launching.
 The saved permission mode, model and base name are retained; a generated " (n)"
-collision suffix is removed from the name.
+collision suffix is removed from the name. `--dangerously-skip-permissions`, `--agent`
+and `--add-dir` are not carried into the resumed job.
 
 After success, the old row shows **Resumed as <name/id>**, clears its old error detail
 and stops offering another resume. This link survives a Switchboard restart. Respawn
-warns before creating another copy. The link is removed when either job disappears.
+warns before creating another copy. At startup, the old entry with no live worker is removed
+from your open sessions, with a notice naming the new job, so its old restore refusal does
+not come back. The link is removed when either job disappears.
 Use Attach on the new job in Agents. Startup never launches this fallback automatically.
+A failed background resume reports its own error and does not delay a subsequent Respawn.
+If the job record changes outside Switchboard, its resume offer follows the refreshed record.
 
 ## Opening it
 

@@ -293,6 +293,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   resolver and the cwd's encoded projects folder. The offered UUID/cwd are checked again
   before submission, alongside fresh carrier evidence and Respawn's existing conversation,
   continuation and open-terminal guards. Missing transcripts explain the refusal.
+  Each rebuild replaces the offered UUID/cwd and drops offers for vanished or ineligible jobs.
+  Roster plans (including failures) are memoized by job ID and state mtime; state revisions,
+  transcript notifications, reconciliation and stop invalidate them, and vanished/ineligible
+  rows evict them. Submission always reads an uncached plan and refreshes carrier evidence.
 - The action appears in Agents details and the sidebar row, on startup restore's
   "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
   The internal code is background-resume-available; stderr is preserved for the error display
@@ -305,9 +309,13 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Successful CLI acknowledgement with a parsed new job ID writes resumedBgJob:<old-id> =
   {id: <new-id>} through the existing setSetting writer path and awaits it before success.
   The old row shows Resumed as <name/id> and no longer offers resume, including after restart.
+  Startup restore of the old entry with an unknown or dead worker returns retire with the
+  replacement job name/ID; the renderer removes it from the saved working set and reports
+  the replacement, so the old refusal and older-parts chooser do not recur.
   Respawn returns already-resumed until the renderer confirms with confirmResumed:true.
-  The confirmation does not bypass conversation or project admission guards. A successful
-  resume bypasses the short Respawn result cache so immediate repeats receive this warning.
+  The confirmation does not bypass conversation or project admission guards. Every background
+  resume result bypasses the short Respawn result cache: success keeps the durable warning,
+  and a failure uses resume wording without holding a later Respawn on a stale result.
   Concurrent submissions still share the per-job in-flight guard. A writer failure reports
   the started job ID and keeps an in-memory guard, but persistence across restart is unverified
   in that failure case. An acknowledgement without a job ID is reported as uncertain.
@@ -318,7 +326,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   and --model values from respawnFlags (separate or equals form). For nameSource:collision,
   the trailing " (n)" is stripped from --name: the base label remains useful without making
   a generated collision suffix the next explicit name. No name flag is invented when absent.
-  Reply, fork, session-ID, agent, worktree and other flags are dropped. The existing dispatch
+  --dangerously-skip-permissions, --agent and --add-dir are not carried into the resumed job.
+  Reply, fork, session-ID, worktree and other flags are dropped. The existing dispatch
   launcher and locale/environment overlay remain unchanged.
 - bg-agent-verb reserves the job's known project identities through launch, durable recording
   and reconciliation. Dispatch-incompatible sandbox/preLaunchCmd settings are refused.
@@ -392,7 +401,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Restore and manual Respawn pass per-job classified evidence to liveJobCheck; Delete keeps its conservative
   default. Live continuations prevent duplicate respawn. A per-session promise coalesces restore, a per-job promise
   covers the checked respawn across manual/restore/helper callers.
-- After a non-refused CLI outcome, justRespawned holds success or uncertain failure until a matching background
+- After a non-refused Respawn CLI outcome, justRespawned holds success or uncertain failure until a matching background
   descriptor has a PID absent from all live bg descriptors captured immediately before the CLI call, or
   DESCRIPTOR_WAIT_MS expires. A preexisting PID cannot release it, even after a joiner changes session ID.
 - Descriptor publication during the CLI call can release the marker immediately, even with stopped/failed

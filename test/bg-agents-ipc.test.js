@@ -211,7 +211,7 @@ for (const state of ['working', 'blocked', 'running', 'done', 'failed', 'stopped
       const shouldRespawn = liveness === 'dead' && ['working', 'running', 'done', 'failed'].includes(state);
       const shouldAttach = liveness === 'live' || shouldRespawn;
       assert.equal(result.action, shouldAttach ? 'attach' : 'refuse');
-      assert.deepEqual(h.seen.filter(call => call[0] === 'respawn'), shouldRespawn ? [['respawn', 'aaaaaaaa']] : []);
+      assert.deepEqual(h.seen.filter(call => call[0] === 'respawn'), shouldRespawn ? [['respawn', 'aaaaaaaa', {}]] : []);
       assert.ok(h.seen.some(call => call[0] === 'check' && call[1]?.workerLiveness === 'all'), 'S1a classifies every restore state');
       if (shouldRespawn) {
         assert.equal(h.listeners.size, 1, 'the descriptor present before the CLI call cannot release its marker');
@@ -337,7 +337,7 @@ test('B GUARD overlapping restore requests share one respawn', async t => {
   const results = await Promise.all([h.restore(), h.restore()]);
   assert.equal(results[0].action, 'attach');
   assert.equal(results[1].action, 'attach');
-  assert.deepEqual(h.seen.filter(call => call[0] === 'respawn'), [['respawn', 'aaaaaaaa']]);
+  assert.deepEqual(h.seen.filter(call => call[0] === 'respawn'), [['respawn', 'aaaaaaaa', {}]]);
   assert.equal(h.listeners.size, 1, 'overlapping restores retain the marker for the existing descriptor');
   h.publish([{ kind: 'bg', jobId: 'aaaaaaaa', sessionId: 's1', pid: 4242 }]);
 });
@@ -568,7 +568,7 @@ test('PR6 preload forwards the check-only verb and id without invoking execution
 test('S2 shared checked respawn matches a descriptor without jobId using full job identity', async t => {
   const h = restoreFixture(t, { state: 'stopped', descriptors: [{ kind: 'bg', sessionId: 's1' }] });
   assert.deepEqual(await h.handoff({ id: 'aaaaaaaa', sessionId: 's1' }), { ok: true, attached: true });
-  assert.deepEqual(h.seen.filter(call => call[0] === 'respawn'), [['respawn', 'aaaaaaaa']]);
+  assert.deepEqual(h.seen.filter(call => call[0] === 'respawn'), [['respawn', 'aaaaaaaa', {}]]);
   assert.equal(h.listeners.size, 1, 'a legacy descriptor present at hold start is retained');
   h.publish([{ kind: 'bg', sessionId: 's1', pid: 4242 }]);
 });

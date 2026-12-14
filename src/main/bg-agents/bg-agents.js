@@ -54,6 +54,7 @@ let listSettingKeys = () => [];
 let dismissalWrites = Promise.resolve();
 const failedStops = new Map();
 const resumeOffers = new Map();
+const resumePlanMemo = new Map();
 const resumedJobs = new Map();
 const resumedKey = id => 'resumedBgJob:' + id;
 const invalidDismissals = new Set();
@@ -199,6 +200,8 @@ function rebuild({ onlyIfChanged = false, workerSample: sample } = {}) {
   try { descriptors = liveDescriptors(); } catch { processesKnown = false; }
   if (!sample) { try { sample = readWorkerSample(descriptors); } catch {} }
   const transcriptKeys = new Set();
+  const resumePlanKeys = new Set();
+  resumeOffers.clear();
   roster = mergeRoster({
     cli: daemonReachable ? cliList : null,
     jobs,
@@ -223,10 +226,15 @@ function rebuild({ onlyIfChanged = false, workerSample: sample } = {}) {
     const resumedAs = resumedJob(e.id);
     if (resumedAs) { e.resumedAs = resumedAs; e.detail = null; }
     else if (resumeEligible(e)) {
-      const plan = backgroundResumePlan(e.id);
-      if (!plan.error) {
-        e.resume = { sessionId: plan.sessionId, cwd: plan.cwd };
-        if (!resumeOffers.has(e.id)) resumeOffers.set(e.id, e.resume);
+      resumePlanKeys.add(e.id);
+      let memo = resumePlanMemo.get(e.id);
+      if (!memo || memo.stateMtimeMs !== e.stateMtimeMs) {
+        memo = { stateMtimeMs: e.stateMtimeMs, sessionId: e.sessionId?.toLowerCase(), plan: backgroundResumePlan(e.id) };
+        resumePlanMemo.set(e.id, memo);
+      }
+      if (!memo.plan.error) {
+        e.resume = { sessionId: memo.plan.sessionId, cwd: memo.plan.cwd };
+        resumeOffers.set(e.id, e.resume);
       }
     }
     const key = JSON.stringify([e.sessionId, e.transcriptPath]);
@@ -235,6 +243,7 @@ function rebuild({ onlyIfChanged = false, workerSample: sample } = {}) {
     return { ...e, ...rootsFor(e.cwd), transcriptAvailable: transcriptMemo.get(key).available };
   });
   for (const key of transcriptMemo.keys()) if (!transcriptKeys.has(key)) transcriptMemo.delete(key);
+  for (const key of resumePlanMemo.keys()) if (!resumePlanKeys.has(key)) resumePlanMemo.delete(key);
   if (onlyIfChanged && JSON.stringify(previous) === JSON.stringify(roster)) return;
   emit();
   resolveMissingRoots(roster);
@@ -253,6 +262,11 @@ function invalidateTranscripts(sessionIds, { upsertOnly = false } = {}) {
     if (ids && !ids.has(entry.sessionId)) continue;
     if (ids && upsertOnly && entry.available) continue;
     transcriptMemo.delete(key);
+    changed = true;
+  }
+  for (const [key, entry] of resumePlanMemo) {
+    if (ids && !ids.has(entry.sessionId)) continue;
+    resumePlanMemo.delete(key);
     changed = true;
   }
   if (changed) scheduleRebuild();
@@ -335,6 +349,7 @@ function stop() {
   jobs.clear();
   failedStops.clear();
   resumeOffers.clear();
+  resumePlanMemo.clear();
   resumedJobs.clear();
   invalidDismissals.clear();
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -368,6 +383,7 @@ async function reconcile() {
   if (gen !== generation || !started) return getSnapshot();
   const list = result.code === 0 ? parseCliList(result.stdout) : null;
   transcriptMemo.clear();
+  resumePlanMemo.clear();
   if (list) {
     cliList = list;
     daemonReachable = true;
@@ -683,6 +699,7 @@ async function backgroundResumeOffer(id) {
   const sample = await workerSample(true);
   if (gen !== generation) return {};
   readJob(id);
+  resumePlanMemo.delete(id);
   rebuild({ workerSample: sample });
   const entry = roster.find(entry => entry.id === id);
   if (entry?.resumedAs) return { resumedAs: entry.resumedAs };

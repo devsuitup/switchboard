@@ -18,7 +18,7 @@ const SID = 'e1bec713-31d9-4d7e-af2c-3bbecd4ffaf5';
 const OLD = '01f5f829-1111-4111-8111-111111111111';
 const FLAGS = ['--name', 'harness-dev', '--permission-mode', 'auto', '--model', 'claude-opus-5-5'];
 
-function fixture(t, { missing = false, indexed = false, message = "Couldn't read logs for e1bec713 — job not found — it may have already exited", code = 1 } = {}) {
+function fixture(t, { missing = false, indexed = false, message = "Couldn't read logs for e1bec713 — job not found — it may have already exited", code = 1, resumeResult } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bg-1454-')));
   const jobsDir = path.join(dir, 'jobs');
   const cwd = path.join(dir, 'project');
@@ -29,12 +29,12 @@ function fixture(t, { missing = false, indexed = false, message = "Couldn't read
   if (!missing) fs.writeFileSync(transcript, '{}\n');
   const file = path.join(jobsDir, ID, 'state.json');
   const raw = { id: ID, state: 'failed', sessionId: SID, resumeSessionId: OLD, cwd,
-    name: 'harness-dev (2)', detail: 'exit 4', reapedMidWorkAt: Date.now(), respawnFlags: [...FLAGS, '--reply-on-resume', 'old reply', '--resume', OLD, '--fork-session', '--session-id', OLD, '--agent', 'old-agent'],
+    name: 'harness-dev (2)', detail: 'exit 4', reapedMidWorkAt: Date.now(), respawnFlags: [...FLAGS, '--reply-on-resume', 'old reply', '--resume', OLD, '--fork-session', '--session-id', OLD, '--agent', 'old-agent', '--dangerously-skip-permissions', '--add-dir', cwd],
     ...(indexed ? {} : { linkScanPath: transcript }) };
   const write = () => fs.writeFileSync(file, JSON.stringify(raw));
   write();
-  const calls = [], descriptors = [], activeSessions = new Map(), handlers = new Map();
-  const cliSessionState = { readAllDescriptors: () => descriptors, ensureWatching() {}, onDescriptorsChanged: () => () => {},
+  const calls = [], descriptors = [], activeSessions = new Map(), handlers = new Map(), descriptorListeners = new Set();
+  const cliSessionState = { readAllDescriptors: () => descriptors, ensureWatching() {}, onDescriptorsChanged: fn => { descriptorListeners.add(fn); return () => descriptorListeners.delete(fn); },
     liveElsewhereChecked: async () => ({ known: true, live: descriptors[0] || null }) };
   const settingsFile = path.join(dir, 'settings.json');
   fs.writeFileSync(settingsFile, '{}');
@@ -47,8 +47,9 @@ function fixture(t, { missing = false, indexed = false, message = "Couldn't read
     listSettingKeys: prefix => Object.keys(settings()).filter(key => key.startsWith(prefix)),
     runClaude: async (argv, opts) => {
       calls.push({ argv, opts });
-      if (argv[0] === 'agents') return { code: 0, stdout: JSON.stringify(fs.existsSync(file) ? [{ kind: 'background', id: ID, sessionId: SID, state: raw.state, cwd }] : []), stderr: '' };
+      if (argv[0] === 'agents') return { code: 0, stdout: JSON.stringify(fs.existsSync(file) ? [{ kind: 'background', id: ID, sessionId: raw.sessionId, state: raw.state, cwd: raw.cwd }] : []), stderr: '' };
       if (argv[0] === '--bg') {
+        if (resumeResult) return resumeResult;
         fs.mkdirSync(path.join(jobsDir, 'abcdef12'), { recursive: true });
         fs.writeFileSync(path.join(jobsDir, 'abcdef12', 'state.json'), JSON.stringify({ id: 'abcdef12', state: 'failed', sessionId: 'abcdef12-1111-4111-8111-111111111111', cwd, name: 'resumed worker' }));
         return { code: 0, stdout: 'Started background job abcdef12', stderr: '' };
@@ -61,7 +62,7 @@ function fixture(t, { missing = false, indexed = false, message = "Couldn't read
     cliSessionState, activeSessions, getMainWindow: () => null, log: { warn() {} }, getSetting: () => ({ openWorkingSet: [{ bg: true, sessionId: SID, attachJobId: ID, projectPath: cwd }] }) });
   t.after(() => { ports(); bg.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
   const verb = (action, id = ID, opts) => handlers.get('bg-agent-verb')(null, action, id, opts);
-  return { dir, cwd, transcript, file, raw, write, calls, descriptors, activeSessions, verb, boot, settings, jobsDir, options, restore: () => handlers.get('restore-background-job')(null, SID) };
+  return { notifyDescriptors: () => { for (const fn of descriptorListeners) fn(); }, dir, cwd, transcript, file, raw, write, calls, descriptors, activeSessions, verb, boot, settings, jobsDir, options, restore: () => handlers.get('restore-background-job')(null, SID) };
 }
 
 for (const indexed of [false, true]) test('1454 lost job offers its own transcript and resumes with safe flags, project lookup=' + indexed, async t => {
@@ -332,4 +333,93 @@ test('1454 immediate repeat through IPC is refused after successful resume', asy
   const confirmed = await f.verb('respawn', ID, { confirmResumed: true });
   assert.equal(confirmed.ok, false, 'fixture respawn still fails');
   assert.equal(f.calls.filter(c => c.argv[0] === 'respawn').length, 2, 'confirmed repeat reaches the CLI port');
+});
+
+for (const liveness of ['unknown', 'dead']) test('1454 restart retires the resumed working-set entry with the new job, liveness=' + liveness, async t => {
+  const f = fixture(t);
+  assert.equal((await f.verb('resume-background')).ok, true);
+  f.boot(); await bg.reconcile();
+  if (liveness === 'dead') {
+    const check = bg.conversationCheck;
+    t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  }
+  const result = await f.restore();
+  assert.equal(result.action, 'retire', 'resumed entry must retire instead of repeating the old refusal');
+  assert.match(result.reason, /Resumed as .*abcdef12/, 'restore must identify the replacement job');
+  const item = { sessionId: SID, projectPath: f.cwd, bg: true, attachJobId: ID };
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  h.ctx.savedItem = item;
+  vm.runInContext('skippedWorkingSetEntries.set(savedItem.sessionId, { item: savedItem, index: 0 });', h.ctx, { filename: __filename });
+  let refused = false;
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), item, { onRefused: () => { refused = true; } });
+  await h.app.persistWorkingSet();
+  assert.equal(refused, false, 'retired entry must not open the older-parts chooser');
+  assert.match(h.dom.window.document.body.textContent, /Resumed as .*abcdef12/);
+  assert.deepEqual(h.settings().openWorkingSet, [], 'retired entry must not survive the next restart');
+});
+
+for (const resumeResult of [{ code: 4, stdout: '', stderr: 'resume CLI failed' }, { code: 0, stdout: 'launched', stderr: '' }]) {
+  test('1454 failed background resume uses resume wording, exit=' + resumeResult.code, async t => {
+    const f = fixture(t, { resumeResult });
+    const result = await f.verb('resume-background');
+    assert.equal(result.ok, false);
+    assert.match(result.error, /Background resume/i, 'resume failure must be described as a resume');
+    assert.doesNotMatch(result.error, /Respawn result/);
+  });
+  test('1454 failed background resume does not hold a later Respawn, exit=' + resumeResult.code, async t => {
+    const f = fixture(t, { resumeResult });
+    assert.equal((await f.verb('resume-background')).ok, false);
+    const result = await f.verb('respawn');
+    assert.equal(f.calls.filter(call => call.argv[0] === 'respawn').length, 1, 'Respawn must reach the CLI immediately after failed resume');
+    assert.equal(result.code, 'background-resume-available');
+  });
+}
+
+for (const changed of ['cwd', 'sessionId', 'vanished']) test('1454 rebuilt resume offers follow changed jobs: ' + changed, async t => {
+  const f = fixture(t);
+  await bg.reconcile();
+  assert.ok(bg.getSnapshot().roster.find(entry => entry.id === ID).resume);
+  if (changed === 'vanished') {
+    fs.rmSync(path.dirname(f.file), { recursive: true, force: true });
+    await bg.reconcile();
+    assert.equal(bg.getSnapshot().roster.some(entry => entry.id === ID), false);
+    fs.mkdirSync(path.dirname(f.file));
+  }
+  if (changed === 'sessionId') {
+    f.raw.sessionId = '12345678-1111-4111-8111-111111111111';
+    f.raw.linkScanPath = path.join(path.dirname(f.transcript), f.raw.sessionId + '.jsonl');
+    fs.writeFileSync(f.raw.linkScanPath, '{}\n');
+  } else f.raw.cwd = f.dir;
+  f.write();
+  await bg.reconcile();
+  assert.deepEqual(bg.getSnapshot().roster.find(entry => entry.id === ID).resume, { sessionId: f.raw.sessionId, cwd: f.raw.cwd });
+  const result = await f.verb('resume-background');
+  assert.equal(result.ok, true, 'the latest displayed offer must be usable: ' + result.error);
+  const launch = f.calls.find(call => call.argv[0] === '--bg');
+  assert.equal(launch.argv[2], f.raw.sessionId);
+  assert.equal(launch.opts.cwd, f.raw.cwd);
+});
+
+for (const missing of [false, true]) test('1454 unchanged rebuilds reuse the resume plan, missing=' + missing, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { missing });
+  await bg.reconcile();
+  bg.onChange(() => {});
+  t.mock.timers.tick(bg.FLUSH_MS);
+  const readFile = fs.readFileSync, stat = fs.statSync;
+  let reads = 0, stats = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => { if (file === f.file) reads++; return readFile(file, ...args); });
+  t.mock.method(fs, 'statSync', (file, ...args) => { if ([f.cwd, f.transcript].includes(file)) stats++; return stat(file, ...args); });
+  for (let i = 0; i < 3; i++) { f.notifyDescriptors(); t.mock.timers.tick(bg.FLUSH_MS); }
+  assert.equal(reads, 0, 'unchanged rebuilds must not reread the resume state');
+  assert.equal(stats, 0, 'unchanged rebuilds must not restat the resume cwd/transcript');
+  if (missing) fs.writeFileSync(f.transcript, '{}\n');
+  else fs.unlinkSync(f.transcript);
+  bg.invalidateTranscripts([SID]);
+  t.mock.timers.tick(bg.FLUSH_MS);
+  assert.equal(!!bg.getSnapshot().roster.find(entry => entry.id === ID).resume, missing, 'transcript notifications must invalidate the plan');
+  f.raw.cwd = path.join(f.dir, 'missing-project'); f.write();
+  await bg.reconcile();
+  assert.equal(bg.getSnapshot().roster.find(entry => entry.id === ID).resume, undefined, 'new state revision must invalidate the plan');
 });
