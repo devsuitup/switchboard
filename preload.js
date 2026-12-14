@@ -56,7 +56,7 @@ contextBridge.exposeInMainWorld('api', {
   onBgHandoffNotice: (callback) => ipcRenderer.on('bg-handoff-notice', (_event, sessionId, message) => callback(sessionId, message)),
   // see .ai/contexts/bg-agents.md
   getBgAgents: () => ipcRenderer.invoke('get-bg-agents'),
-  bgAgentVerb: (verb, id) => ipcRenderer.invoke('bg-agent-verb', verb, id),
+  bgAgentVerb: (verb, id, options) => ipcRenderer.invoke('bg-agent-verb', verb, id, options),
   checkBgAgentVerb: (verb, id) => ipcRenderer.invoke('check-bg-agent-verb', verb, id),
   dispatchBgAgent: (fields) => ipcRenderer.invoke('dispatch-bg-agent', fields),
   bgAgentLiveJob: (sessionId) => ipcRenderer.invoke('bg-agent-live-job', sessionId),

@@ -327,6 +327,7 @@ function agentVerbAvailability(entry, daemonReachable) {
     attach: live && reachable,
     stop: bg && (live || !!entry.stale) && reachable,
     dismiss: bg && entry.canDismiss === true,
+    'resume-background': bg && !!entry.resume && !entry.resumedAs && !live && !entry.conversationPid,
     respawn: bg && !entry.stale && !live && !entry.conversationPid && reachable,
     rm: bg && !entry.stale && !live && !entry.conversationPid && reachable,
   };
@@ -358,12 +359,15 @@ function applyAgentsSnapshot(snapshot) {
   agentsSnapshotRevision++;
   const activityFields = entries => JSON.stringify([...entries].map(([id, entry]) =>
     [id, entry.sessionId, entry.state, entry.taskEvidence?.valid, entry.taskEvidence?.at, entry.taskEvidence?.tasks, entry.taskEvidence?.inFlight,
-      entry.hosted, entry.attachedHere, entry.conversationOwn, entry.status, entry.waitingFor, entry.stale, entry.dismissed, entry.canDismiss]).sort(([a], [b]) => a.localeCompare(b)));
+      entry.hosted, entry.attachedHere, entry.conversationOwn, entry.status, entry.waitingFor, entry.stale, entry.dismissed, entry.canDismiss, entry.resume, entry.resumedAs]).sort(([a], [b]) => a.localeCompare(b)));
   const previous = activityFields(bgActivityEntries);
   const previousJobs = new Map(bgActivityEntries);
   const selected = agentsSelectedEntry();
   const entries = Array.isArray(snapshot && snapshot.roster) ? snapshot.roster : [];
   agentsRoster = entries.filter(entry => !entry.dismissed);
+  for (const entry of agentsRoster) {
+    if (entry.resumedAs && !previousJobs.get(String(entry.id).toLowerCase())?.resumedAs) agentsVerbErrors.delete(agentsEntryKey(entry));
+  }
   if (selected && !selected.id && !agentsRoster.some(e => agentsEntryKey(e) === agentsSelectedKey)) {
     const matches = agentsRoster.filter(e => e.id && e.sessionId?.toLowerCase() === selected.sessionId?.toLowerCase());
     if (matches.length === 1) agentsSelectedKey = agentsEntryKey(matches[0]);
@@ -546,9 +550,10 @@ function renderAgentDetail(entry) {
     <div class="agents-detail-head">
       <span class="agents-detail-name">${escapeHtml(agentDisplayName(entry))}</span>
       <span class="agents-detail-actions">
-        ${entry.kind === 'interactive' ? btn('resume', 'Resume', v.resume) : ''}${btn('attach', entry.attachedHere ? 'Go to tab' : 'Attach', v.attach)}${btn('transcript', 'Transcript', v.transcript)}${btn('stop', 'Stop', v.stop)}${btn('respawn', 'Respawn', v.respawn)}${btn('rm', 'Delete', v.rm)}${v.dismiss ? btn('dismiss', 'Dismiss', true) : ''}
+        ${entry.kind === 'interactive' ? btn('resume', 'Resume', v.resume) : ''}${btn('attach', entry.attachedHere ? 'Go to tab' : 'Attach', v.attach)}${btn('transcript', 'Transcript', v.transcript)}${btn('stop', 'Stop', v.stop)}${v['resume-background'] ? btn('resume-background', 'Resume in background', true) : ''}${btn('respawn', 'Respawn', v.respawn)}${btn('rm', 'Delete', v.rm)}${v.dismiss ? btn('dismiss', 'Dismiss', true) : ''}
       </span>
     </div>
+    ${entry.resumedAs ? `<div class="agents-detail-line">Resumed as ${escapeHtml(entry.resumedAs.name || '')} (${escapeHtml(entry.resumedAs.id)})</div>` : ''}
     ${entry.detail ? `<div class="agents-detail-line">${escapeHtml(entry.detail)}</div>` : ''}
     ${entry.transcriptSource === 'live-session' ? `<div class="agents-detail-line">Transcript opens the live session, not the job's pre-compaction file.</div>` : ''}
     ${meta.length ? `<div class="agents-detail-meta">${escapeHtml(meta.join(' · '))}</div>` : ''}
@@ -661,6 +666,11 @@ async function runAgentVerb(verb, entry) {
     attachBgAgent(entry);
     return;
   }
+  if (verb === 'resume-background') {
+    if (!entry.resume || entry.resumedAs) return;
+    await window.offerBackgroundResume(entry, entry, entry.id);
+    return;
+  }
   if (agentsInFlightVerbs.has(key)) return;
   agentsInFlightVerbs.add(key);
   agentsVerbErrors.delete(key);
@@ -684,9 +694,11 @@ async function runAgentVerb(verb, entry) {
     if (agentsViewActive) renderAgentsView();
     const result = entry.attachedHere && (verb === 'stop' || verb === 'rm')
       ? await runAttachedJobVerb(verb, entry.id, entry.sessionId)
-      : await window.api.bgAgentVerb(verb, entry.id);
-    if (!result || result.ok === false) agentsVerbErrors.set(key, (result && result.error) || 'unknown error');
-    else if (entry.attachedHere && (verb === 'stop' || verb === 'rm')) {
+      : verb === 'respawn' ? await window.respawnBackgroundJob(entry.id) : await window.api.bgAgentVerb(verb, entry.id);
+    if (!result || result.ok === false) {
+      agentsVerbErrors.set(key, (result && result.error) || 'unknown error');
+      if (verb === 'respawn' && result?.code === 'background-resume-available') await window.offerBackgroundResume(result, entry, entry.id);
+    } else if (entry.attachedHere && (verb === 'stop' || verb === 'rm')) {
       try { await window.api.stopSession(entry.sessionId); } catch {}
     }
   } catch (err) {
@@ -835,6 +847,9 @@ function initAgentsView() {
         const key = agentsEntryKey(entry);
         const actions = [];
         const busy = agentsPendingVerbs.has(key) || agentsInFlightVerbs.has(key);
+        if (availability['resume-background'] && !busy) {
+          actions.push({ label: 'Resume in background', onAction: () => runEndedAgentVerb('resume-background', key) });
+        }
         if (availability.respawn && !busy) {
           actions.push({ label: 'Respawn', onAction: () => runEndedAgentVerb('respawn', key) });
         }

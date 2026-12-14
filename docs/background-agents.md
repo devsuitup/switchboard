@@ -26,6 +26,29 @@ stopped job is removed from your open sessions and counted in one notice. The re
 notices, retries and recovery actions are described in
 [Session Restore — Background sessions](session-restore.md#background-sessions).
 
+## Resume from a failed or stopped job
+
+A failed or stopped job with no observed live process and an existing transcript
+has a **Resume in background** action in Agents and on its sidebar row. It is also
+offered when startup restore refuses with "worker liveness unknown — not respawned",
+and after Respawn fails, regardless of the CLI error text.
+
+This **continues from this job's transcript in a new background session**. It creates
+new job and session IDs. The chooser puts this transcript before older conversation
+parts. A missing transcript or project directory is explained instead of launching.
+The saved permission mode, model and base name are retained; a generated " (n)"
+collision suffix is removed from the name. `--dangerously-skip-permissions`, `--agent`
+and `--add-dir` are not carried into the resumed job.
+
+After success, the old row shows **Resumed as <name/id>**, clears its old error detail
+and stops offering another resume. This link survives a Switchboard restart. Respawn
+warns before creating another copy. At startup, the old entry with no live worker is removed
+from your open sessions, with a notice naming the new job, so its old restore refusal does
+not come back. The link is removed when either job disappears.
+Use Attach on the new job in Agents. Startup never launches this fallback automatically.
+A failed background resume reports its own error and does not delay a subsequent Respawn.
+If the job record changes outside Switchboard, its resume offer follows the refreshed record.
+
 ## Opening it
 
 The people icon in the sidebar's filter row, or `Ctrl+Shift+A` (`Cmd+Shift+A`

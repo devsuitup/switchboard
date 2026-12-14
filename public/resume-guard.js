@@ -105,19 +105,55 @@ async function chooseRefusedBackground(session, heldId, refused, { choose, descr
     Number.isFinite(value.messageCount) && value.messageCount >= 0 ? value.messageCount + (value.messageCount === 1 ? ' message' : ' messages') : null,
     time(value) < time(held) && 'older than the background session'].filter(Boolean).join(' · ');
   const reason = 'The background session was not restored. ' + String(refused.reason || 'No reason was given').replace(/\.$/, '') + '.';
-  const note = (refused.recovery === 'respawn' ? 'Respawn restarts that job and attaches to it. ' : '')
+  const lost = refused.code === 'background-resume-available' || !!refused.resume;
+  const note = (lost && refused.resume ? "Resume in background continues from this job's transcript in a new background session. " : refused.recovery === 'respawn' ? 'Respawn restarts that job and attaches to it. ' : '')
     + 'Opening another part resumes that copy: it does not hold the background session\'s work, and new work there stays separate.';
   const options = [
-    { id: 'background', label: refused.recovery === 'respawn' ? 'Respawn the background session' : 'Try the background session again',
-      detail: [refused.jobId && 'job ' + refused.jobId, active(held)].filter(Boolean).join(' · ') },
+    ...(!lost || refused.resume ? [{ id: 'background', label: lost ? 'Resume in background' : refused.recovery === 'respawn' ? 'Respawn the background session' : 'Try the background session again',
+      session: held, detail: ["This job's own transcript", refused.jobId && 'job ' + refused.jobId, active(held)].filter(Boolean).join(' · ') }] : []),
     ...parts.map(value => ({ id: 'part:' + value.sessionId, label: 'Open "' + value.label + '" instead', session: value, detail: detail(value) })),
   ];
   const answer = await choose({ title: 'Background session not restored',
     message: ['"' + held.label + '" continued in a background session.', reason, note],
     messageParts: [['"', { session: held, label: held.label }, '" continued in a background session.'], reason, note],
-    options, selectedId: 'background', confirmLabel: 'Continue', sessions: [held, ...parts] });
+    options, selectedId: options[0]?.id, confirmLabel: 'Continue', sessions: [held, ...parts] });
   const selected = options.find(option => option.id === answer?.choice);
   return !selected ? null : selected.id === 'background' ? { background: true } : { sessionId: selected.session.sessionId };
+}
+
+async function offerBackgroundResume(result, session, jobId) {
+  if (!result?.resume && result?.code !== 'background-resume-available') return false;
+  if (!result.resume) {
+    showAppNotice({ id: 'background-resume:' + jobId, message: result.error || result.reason, sessions: [session] });
+    return true;
+  }
+  const choice = await chooseRefusedBackground(session, result.resume.sessionId,
+    { ...result, jobId, reason: result.error || result.reason }, { choose: question => appChoose(question) });
+  if (!choice) return true;
+  if (!choice.background) {
+    await openSession(rowHeadSession(session, choice.sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId });
+    return true;
+  }
+  let resumed;
+  try { resumed = await window.api.bgAgentVerb('resume-background', jobId); }
+  catch (error) { resumed = { ok: false, error: error.message || String(error) }; }
+  showAppNotice({ id: 'background-resume:' + jobId, sessions: [session],
+    message: resumed?.ok ? "This continues from this job's transcript in a new background session. Use Attach in the Agents view."
+      : resumed?.error || 'Background resume returned no result. Check the Agents view before retrying.' });
+  if (resumed?.ok) {
+    if (typeof refreshAgentsRoster === 'function') await refreshAgentsRoster();
+  }
+  return true;
+}
+
+async function respawnBackgroundJob(jobId) {
+  const result = await window.api.bgAgentVerb('respawn', jobId);
+  if (result?.code !== 'already-resumed') return result;
+  const target = result.resumedAs;
+  if (!await appConfirm({ title: 'Respawn again?',
+    message: 'Resumed as ' + (target?.name || '') + ' (' + target?.id + '). Respawning again may create another copy. Continue?',
+    confirmLabel: 'Respawn again' })) return result;
+  return window.api.bgAgentVerb('respawn', jobId, { confirmResumed: true });
 }
 
 async function resolveResumeSession(session, { automatic = false, api, confirm, choose, describe = () => ({}),
