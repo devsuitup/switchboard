@@ -281,6 +281,49 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   #1090 refusal even for done/stopped/failed. Its UI must not promise Stop then Delete suffices.
   Admission/incarnation ownership must survive composition, and a pinned attachment must detach only after death.
 
+## Resume a job lost by the daemon (#1454)
+
+- A failed Respawn can return `code: 'job-not-found'` with `resume: {sessionId, cwd}`.
+  The detector requires a completed nonzero integer exit plus a complete English `job not found` / `job not adopted`
+  diagnostic (optional job ID and Error prefix), after stripShellNoise, under LC_ALL=C.
+  Shell launch errors, timeouts, permission failures and arbitrary stderr remain uncertain;
+  IPC retains its existing short hold for those outcomes. A definitive missing-job result
+  bypasses that hold so the explicit recovery can run immediately.
+- **UNVERIFIABLE:** the CLI implementation is not vendored here and the earlier tests do not
+  establish its missing-job exit status. Tests inject exit 1 and the issue's reported English
+  diagnostic; no special meaning is assigned to exit 4 in a persisted job state. Live CLI
+  qualification remains required. Different diagnostics fail closed, leaving the ordinary error
+  visible; null/timeout exits never authorize recovery.
+- `resume-background` uses the existing bg-agent-verb channel and the same conversation,
+  continuation, open-terminal and process checks as Respawn. It reserves all the same project
+  identities through CLI acknowledgement/reconciliation, shares the in-flight/short result hold,
+  and refuses dispatch-incompatible sandbox/preLaunchCmd settings. No renderer-supplied UUID,
+  directory or argv is accepted: the renderer sends only the job ID.
+- Main records an offer only after that failure and a fresh readable job identifies a UUID,
+  an absolute existing cwd directory and its transcript. Identity uses parseJobState's existing
+  linkScanPath, sessionId, resumeSessionId precedence. It checks linkScanPath, the indexed
+  projects-folder resolver, then the job cwd's encoded projects folder; each candidate must be
+  a file naming that UUID. Before launch it rereads the job and transcript and requires the
+  same UUID/cwd as the offer. The offer is consumed before submission and cleared on service stop.
+- The argv is `--bg --resume <sessionId>`, followed only by valid `--name`,
+  `--permission-mode` and `--model` values from respawnFlags (separate or equals form).
+  These preserve the worker's identity label and execution preferences. Everything else is
+  dropped: notably `--reply-on-resume` would replay an old message, and `--resume`,
+  `--session-id`, `--fork-session` or continuation flags would override the selected conversation.
+  Agent/worktree/tool/prompt options are not silently reinterpreted for a fresh resume.
+  It uses the injected runClaudeCommand launcher, like Dispatch, retaining login-shell/native
+  Windows resolution and the environment overlay, with LC_ALL=C as for verbs.
+- Agents and the sidebar share offerBackgroundResume and chooseRefusedBackground. The first
+  option is Resume in background, labelled This job's own transcript, explaining that a new
+  background job continues the same conversation. Other choices are the row's conversation
+  parts, ordered by activity; they are not a name search. The refused part was excluded from
+  that parts list and previously had only a retry/Respawn option. A missing transcript now
+  produces an explicit message without a resume action. Startup restore exposes the action
+  but never submits this fallback automatically. Success directs the user to Attach in Agents.
+- No new renderer state container or IPC channel is introduced. Test coverage is
+  `test/bg-agents-1454.test.js`: real disposable job/transcript files, the shipped IPC/service,
+  jsdom Agents/sidebar behavior and a source-extracted runClaudeCommand with a fake child.
+
 ## Agents confirmations and detail buttons (#565)
 
 - Stop/Delete await checkBgAgentVerb before appConfirm; refused/rejected checks set agentsVerbErrors without a

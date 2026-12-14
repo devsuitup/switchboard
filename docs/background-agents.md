@@ -26,6 +26,21 @@ stopped job is removed from your open sessions and counted in one notice. The re
 notices, retries and recovery actions are described in
 [Session Restore — Background sessions](session-restore.md#background-sessions).
 
+## When the daemon has lost a job
+
+If **Respawn** reports that the daemon no longer knows a job, Switchboard offers
+**Resume in background** when that job's own transcript and project directory
+still exist. This starts a new background job continuing the same conversation,
+with the saved name, permission mode and model. It does not replay the old
+reply-on-resume message. After it starts, use **Attach** in the Agents view.
+
+The recovery choice puts **This job's own transcript** first. Any other parts of
+the conversation follow it; opening an older part continues that separate copy.
+If the transcript is missing or unreadable, Switchboard explains that and offers
+no background resume. The action checks the transcript, directory and running
+processes again when selected. A project operation blocks the action until it
+finishes; retry afterwards. Startup restore offers this recovery for an explicit choice.
+
 ## Opening it
 
 The people icon in the sidebar's filter row, or `Ctrl+Shift+A` (`Cmd+Shift+A`

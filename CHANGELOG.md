@@ -5,6 +5,7 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 ## Unreleased
 
 ### Fixed
+- When Respawn reports that the daemon has lost a job, Resume in background continues that job's own conversation with its saved name, permission mode and model. Its transcript comes before older alternatives; a missing transcript is explained. (#1454)
 - Background jobs with no observed process and no state change for 24 hours show Stale in Agents and the sidebar. After a failed Stop, Dismiss hides the row across restarts without stopping or deleting the job; new activity makes it reappear, and localized shell startup noise no longer obscures Stop errors. (#1447)
 
 ## v0.1.0-beta.7 — 2026-12-10

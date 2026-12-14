@@ -685,8 +685,10 @@ async function runAgentVerb(verb, entry) {
     const result = entry.attachedHere && (verb === 'stop' || verb === 'rm')
       ? await runAttachedJobVerb(verb, entry.id, entry.sessionId)
       : await window.api.bgAgentVerb(verb, entry.id);
-    if (!result || result.ok === false) agentsVerbErrors.set(key, (result && result.error) || 'unknown error');
-    else if (entry.attachedHere && (verb === 'stop' || verb === 'rm')) {
+    if (!result || result.ok === false) {
+      agentsVerbErrors.set(key, (result && result.error) || 'unknown error');
+      if (verb === 'respawn' && result?.code === 'job-not-found') await window.offerBackgroundResume(result, entry, entry.id);
+    } else if (entry.attachedHere && (verb === 'stop' || verb === 'rm')) {
       try { await window.api.stopSession(entry.sessionId); } catch {}
     }
   } catch (err) {

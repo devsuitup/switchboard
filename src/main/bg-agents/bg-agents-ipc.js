@@ -99,7 +99,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     try { unsubscribe = cliSessionState.onDescriptorsChanged(check); } catch {}
     check();
   };
-  const runRespawn = (id, restoring = false, extraSessionIds = [], job = { id }) => {
+  const runRespawn = (id, restoring = false, extraSessionIds = [], job = { id }, verb = 'respawn') => {
     const key = String(id).toLowerCase();
     const recent = justRespawned.get(key);
     if (recent) {
@@ -112,7 +112,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     if (flight) {
       Object.assign(flight.job, job);
       if (flight.restoring === restoring && [...extraIds].every(sid => flight.extraIds.has(sid))) return flight.pending;
-      const retry = () => runRespawn(id, restoring, extraSessionIds, job);
+      const retry = () => runRespawn(id, restoring, extraSessionIds, job, verb);
       return flight.pending.then(value => !value.refused ? value : retry(), retry);
     }
     const pending = (async () => {
@@ -124,9 +124,9 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           .filter(d => d?.kind === 'bg').map(d => d.pid));
       } catch {}
       let result;
-      try { result = await bgAgents.runVerb('respawn', id); }
+      try { result = await bgAgents.runVerb(verb, id); }
       catch (err) { result = { ok: false, error: err?.message || String(err) }; }
-      if (result?.refused) return { result, refused: true };
+      if (result?.refused || result?.code === 'job-not-found') return { result, refused: true };
       const value = { result: result?.ok ? result : { ok: false,
         error: `Respawn result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
       holdRespawn(key, value, job, previousPids);
@@ -201,7 +201,8 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
   };
   ipcMain.handle('bg-agent-verb', async (_event, verb, id) => {
     if (verb === 'stop') return runStop(id);
-    if (verb === 'respawn') {
+    if (verb === 'respawn' || verb === 'resume-background') {
+      if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, error: 'invalid background session id' };
       const global = await getSetting?.('global');
       const item = global?.openWorkingSet?.find(item => item.bg === true && (item.attachJobId
         ? item.attachJobId === id : bgAgents.findRestoreJob(item.sessionId)?.job?.id === id));
@@ -213,7 +214,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       if (!projects.length) return { ok: false, error: 'the project of this background session is unknown — not respawned. Check the Agents view, then retry.' };
       const admission = projectOperationGate.tryAdmitAll(projects);
       if (!admission) return { ok: false, error: PROJECT_OPERATION_ERROR };
-      try { return (await runRespawn(id)).result; }
+      try { return (await runRespawn(id, false, [], { id }, verb)).result; }
       finally { admission.release(); }
     }
     const check = await checkVerb(verb, id);
@@ -249,7 +250,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
   const respawnForHandoff = async (job, extraSessionIds = []) => {
     try {
       const { result, refused } = await runRespawn(job.id, true, extraSessionIds, { ...job });
-      if (!result?.ok) return { ok: false, ...(refused ? { refused: true } : {}), error: result?.error || 'respawn returned no result' };
+      if (!result?.ok) return { ...result, ok: false, ...(refused ? { refused: true } : {}), error: result?.error || 'respawn returned no result' };
       return { ok: true, attached: await waitForDescriptor(job) };
     } catch (err) { return { ok: false, error: err.message || String(err) }; }
   };
@@ -299,7 +300,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
             return { action: 'retire', jobId: job.id, reason: 'The background session ended; its queued tasks can no longer run after recovery failed' };
           }
         }
-        if (!result.ok) return refuse(result.error);
+        if (!result.ok) return { ...refuse(result.error), ...(result.code === 'job-not-found' ? { code: result.code, resume: result.resume } : {}) };
         return result.attached ? { action: 'attach', sessionId, jobId: job.id }
           : { action: 'respawned-not-attached', jobId: job.id };
       }

@@ -11,13 +11,14 @@ const {
 const { resolveProjectRoots, projectRootFromPattern, worktreeRootFromPattern } = require('../../../project-root');
 const { classifyWorkerLiveness, liveWorkerIdentity, workerIdentityEnded, workerTimestamp } = require('./bg-worker-liveness');
 const { createContinuationReader } = require('./bg-handoff');
+const { encodeProjectPath } = require('../../../encode-project-path');
 
 const DEFAULT_JOBS_DIR = path.join(os.homedir(), '.claude', 'jobs');
 const FLUSH_MS = 250;
 const MAX_JOBS = 200;
 const LIST_TIMEOUT_MS = 20000;
 const VERB_TIMEOUT_MS = 60000;
-const VERBS = new Set(['stop', 'respawn', 'rm', 'transcript', 'dismiss']);
+const VERBS = new Set(['stop', 'respawn', 'rm', 'transcript', 'dismiss', 'resume-background']);
 const ROOT_CACHE_MAX = 500;
 const ROOT_CONCURRENCY = 4;
 const TRANSITIONAL_JOB_STATES = new Set(['starting', 'resuming', 'adopted', 'crashed']);
@@ -52,6 +53,7 @@ let deleteSetting = null;
 let listSettingKeys = () => [];
 let dismissalWrites = Promise.resolve();
 const failedStops = new Map();
+const lostJobs = new Map();
 const invalidDismissals = new Set();
 const dismissalKey = id => 'dismissedBgJob:' + id;
 const jobRevision = job => Number.isFinite(job?.stateMtimeMs) ? JSON.stringify([sessionIdField(job.sessionId), job.stateMtimeMs]) : null;
@@ -321,6 +323,7 @@ function stop() {
   jobWatchers.clear();
   jobs.clear();
   failedStops.clear();
+  lostJobs.clear();
   invalidDismissals.clear();
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   if (jobsFlushTimer) { clearTimeout(jobsFlushTimer); jobsFlushTimer = null; }
@@ -621,6 +624,34 @@ function findRestoreJob(sessionId, attachJobId, { ignoreUnrelatedInvalid = false
   }
 }
 
+function backgroundResumePlan(id) {
+  try {
+    const text = fs.readFileSync(path.join(jobsDir, id, 'state.json'), 'utf8');
+    const raw = JSON.parse(text), job = parseJobState(text);
+    if (stateFileFault(raw, job, id) || !SESSION_ID_RE.test(job?.sessionId || '')) {
+      return { error: 'The job no longer identifies a valid conversation. Retry Respawn.' };
+    }
+    if (typeof raw.cwd !== 'string' || !path.isAbsolute(raw.cwd) || !fs.statSync(raw.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      return { error: 'The job project directory does not exist or is not a directory.' };
+    }
+    const candidates = [job.transcriptPath];
+    try { candidates.push(resolveTranscriptPath?.(job.sessionId)); } catch {}
+    candidates.push(path.join(homeDir, '.claude', 'projects', encodeProjectPath(raw.cwd), job.sessionId + '.jsonl'));
+    if (!candidates.some(file => {
+      if (!file || sessionIdFromLinkScanPath(file) !== job.sessionId) return false;
+      try { return fs.statSync(file, { throwIfNoEntry: false })?.isFile(); } catch { return false; }
+    })) return { error: 'This job\'s transcript is missing or unreadable. Resume in background is unavailable.' };
+    const args = ['--bg', '--resume', job.sessionId];
+    const flags = Array.isArray(raw.respawnFlags) ? raw.respawnFlags : [];
+    for (const flag of ['--name', '--permission-mode', '--model']) {
+      const index = flags.indexOf(flag);
+      const value = index >= 0 ? flags[index + 1] : flags.find(value => typeof value === 'string' && value.startsWith(flag + '='))?.slice(flag.length + 1);
+      if (typeof value === 'string' && value && !value.startsWith('-') && !value.includes('\0')) args.push(flag, value);
+    }
+    return { sessionId: job.sessionId, cwd: raw.cwd, args };
+  } catch { return { error: 'The background job could not be read. Retry Respawn.' }; }
+}
+
 async function runVerb(verb, id) {
   if (!VERBS.has(verb)) return { ok: false, refused: true, error: `unknown verb: ${String(verb)}` };
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, refused: true, error: 'invalid background session id' };
@@ -645,6 +676,22 @@ async function runVerb(verb, id) {
   if (verb !== 'stop' && isHostedJob(job, liveDescriptors(), evidence)) {
     return { ok: false, refused: true, error: `cannot ${verb === 'rm' ? 'delete' : verb} a ${fresh?.state || live?.state || 'hosted'} session; stop it first` };
   }
+  if (verb === 'resume-background') {
+    const offered = lostJobs.get(id);
+    const plan = backgroundResumePlan(id);
+    if (!offered || plan.error || plan.sessionId !== offered.sessionId || plan.cwd !== offered.cwd) {
+      return { ok: false, refused: true, error: plan.error || 'The job changed or has no background resume offer. Retry Respawn.' };
+    }
+    const refusal = dispatchRefusal(dispatchSettings(plan.cwd) || {});
+    if (refusal) return { ok: false, refused: true, error: refusal };
+    lostJobs.delete(id);
+    const result = await run(plan.args, { cwd: plan.cwd, timeout: VERB_TIMEOUT_MS, env: { LC_ALL: 'C' } });
+    if (gen !== generation) return { ok: false, error: 'background agent service changed; check the Agents view' };
+    await reconcile();
+    return result.code === 0 ? { ok: true, id: parseDispatchOutput(result.stdout), sessionId: plan.sessionId }
+      : { ok: false, error: stripShellNoise(result.stderr) || 'Background resume result is unknown. Check the Agents view before retrying.' };
+  }
+  lostJobs.delete(id);
   const result = await run([verb, id], { cwd: verb === 'rm' ? homeDir : cwdFor(id), timeout: VERB_TIMEOUT_MS, env: { LC_ALL: 'C' } });
   const ok = result.code === 0;
   const error = ok ? null : (stripShellNoise(result.stderr) || `claude ${verb} exited with ${result.code}`);
@@ -655,6 +702,13 @@ async function runVerb(verb, id) {
     else failedStops.delete(id);
   }
   await reconcile();
+  if (verb === 'respawn' && Number.isInteger(result.code) && result.code > 0 && /^(?:error: )?job (?:[0-9a-f]{8} )?(?:not found|not adopted)(?:: [0-9a-f]{8})?\.?$/i.test(error || '')) {
+    const plan = backgroundResumePlan(id);
+    if (plan.error) return { ok: false, code: 'job-not-found', error: error + '. ' + plan.error };
+    const resume = { sessionId: plan.sessionId, cwd: plan.cwd };
+    lostJobs.set(id, resume);
+    return { ok: false, code: 'job-not-found', error, resume };
+  }
   return ok ? { ok: true } : { ok: false, error };
 }
 
