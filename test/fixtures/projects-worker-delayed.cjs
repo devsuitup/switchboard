@@ -14,4 +14,5 @@ cache.reconcileCacheFromFilesystemAsync = options => reconcile({
   },
 });
 
-require('../../workers/projects-query');
+if (workerData.nodeSqlite) require('./projects-worker-query-node.cjs');
+else require('../../workers/projects-query');

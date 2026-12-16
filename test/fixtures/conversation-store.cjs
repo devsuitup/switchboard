@@ -5,9 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 
-module.exports = function openStore({ readonly = false, onPinChange } = {}) {
-  const filename = path.join(__dirname, '../../session-index-store.js');
-  const nativeRequire = createRequire(filename);
+function getDatabase() {
+  const nativeRequire = createRequire(path.join(__dirname, '../../session-index-store.js'));
   let Database;
   try { Database = nativeRequire('better-sqlite3'); new Database(':memory:').close(); }
   catch (error) {
@@ -41,6 +40,13 @@ module.exports = function openStore({ readonly = false, onPinChange } = {}) {
       }
     };
   }
+  return Database;
+}
+
+module.exports = function openStore({ readonly = false, onPinChange } = {}) {
+  const filename = path.join(__dirname, '../../session-index-store.js');
+  const nativeRequire = createRequire(filename);
+  const Database = getDatabase();
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     process, performance, Buffer, console, module, exports: module.exports,
@@ -53,3 +59,5 @@ module.exports.supported = (() => {
   try { const Database = require('better-sqlite3'); new Database(':memory:').close(); return true; }
   catch { return Number(process.versions.node.split('.')[0]) >= 22; }
 })();
+
+module.exports.getDatabase = getDatabase;

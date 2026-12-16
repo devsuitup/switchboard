@@ -96,6 +96,7 @@ test('edge: first Enter absorbed, the recovery Enter starts the turn -> confirme
   const v = await settle(t, submitWithVerify(s.handle, 'sid', 'hello', s.ctx));
   assert.deepEqual(s.writes, ['hello', '\r', '\r']);
   assert.equal(v.confirmed, true);
+  assert.equal(v.composerConfirmed, true);
   assert.equal(v.submit_retries, 1);
 });
 

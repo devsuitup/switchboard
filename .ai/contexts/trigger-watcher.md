@@ -1303,6 +1303,11 @@ reports `submitted: "confirmed"`; the probe cannot say whether the first or the 
 mode (no usable descriptor) the retry never sets `composerConfirmed`, so its strongest claim is `activity` (busy
 seen) or `assumed`: the busy-level fallback needs `preBusy`, `midBusy` and an empty read-back from the first attempt.
 
+The `edge: first Enter absorbed, the recovery Enter starts the turn -> confirmed after one retry` case in
+`test/trigger-descriptor-proof.test.js` checks both `confirmed` and `composerConfirmed`. The
+`chain "activity" fold: a step observed only through its retry still counts as "activity"` case in
+`test/trigger-watcher.test.js` pins the busy-level fallback.
+
 ### What `confirmed` still does not claim
 
 These transport-only limits apply to commands other than `/compact`. For `/compact`, `confirmed` additionally

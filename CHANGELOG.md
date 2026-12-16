@@ -4,6 +4,10 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+### Fixed
+- Failed or stopped background jobs with no live carrier offer Resume in background from Agents, the sidebar and refused startup restore, regardless of Respawn's error text. This continues from the job's transcript in a new background session, retaining its base name, permission mode and model. The old row records the new job and warns before another Respawn; startup removes its obsolete open entry so the old restore error does not return. (#1454)
+- Background jobs with no observed process and no state change for 24 hours show Stale in Agents and the sidebar. After a failed Stop, Dismiss hides the row across restarts without stopping or deleting the job; new activity makes it reappear, and localized shell startup noise no longer obscures Stop errors. (#1447)
+
 ## v0.1.0 — 2026-12-16
 
 ### New

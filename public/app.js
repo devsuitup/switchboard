@@ -817,7 +817,8 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   const recover = async respawn => {
     if (respawn) {
       try {
-        const verb = await window.api.bgAgentVerb('respawn', result.jobId);
+        const verb = await window.respawnBackgroundJob(result.jobId);
+        if (verb?.code === 'background-resume-available') { await window.offerBackgroundResume(verb, session, result.jobId); return null; }
         if (!verb?.ok) { report(verb?.error || 'Respawn returned no result', 'Respawn', () => retry(true)); return null; }
       } catch (err) { report(err.message || String(err), 'Respawn', () => retry(true)); return null; }
     }
@@ -833,6 +834,12 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
       onOpenError: error => { clearAppNotice(id); report(error); logFailure('attach-failed'); } };
   }
   logFailure(result?.action === 'respawned-not-attached' ? 'respawned-not-attached' : 'refuse');
+  if (result?.code === 'background-resume-available') {
+    if (interactive) await window.offerBackgroundResume(result, session, result.jobId);
+    else report(result.reason, result.resume ? 'Resume in background' : undefined,
+      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId) : undefined);
+    return null;
+  }
   if (onRefused && result?.action === 'refuse' && result.missing !== true) {
     const respawnable = result.recovery === 'respawn' || recovery === 'respawn';
     onRefused({ jobId: result.jobId || item.attachJobId, reason: result.reason, recovery: respawnable ? 'respawn' : undefined,
@@ -3136,7 +3143,8 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
       if (choice.background) {
         let error;
         try {
-          const verb = await window.api.bgAgentVerb('respawn', jobId);
+          const verb = await window.respawnBackgroundJob(jobId);
+          if (verb?.code === 'background-resume-available') { await window.offerBackgroundResume(verb, session, jobId); return false; }
           if (!verb?.ok) error = verb?.error || 'Respawn returned no result';
         } catch (err) { error = err.message || String(err); }
         for (let waited = 0; !error && waited <= 15000; waited += 500) {

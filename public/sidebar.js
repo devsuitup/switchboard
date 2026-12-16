@@ -1479,7 +1479,7 @@ function renderProjects(projects, resort, { keepFocus = false } = {}) {
     // Separate subagents from top-level sessions
     const allSessions = project.sessions;
     const subagentIndex = buildSubagentIndex(allSessions);
-    let filtered = allSessions.filter(s => !s.parentSessionId);
+    let filtered = allSessions.filter(s => !s.parentSessionId && !window.backgroundRowDismissed?.(s));
     if (showStarredOnly) filtered = filtered.filter(s => s.starred);
     if (showRunningOnly) filtered = filtered.filter(s => rowIsRunning(s, false));
     if (showTodayOnly) {
@@ -2555,6 +2555,20 @@ function rebindSidebarEvents(projects) {
       };
     }
 
+    const resumeBgBtn = item.querySelector('.session-resume-bg-btn');
+    if (resumeBgBtn) resumeBgBtn.onclick = (e) => {
+      e.stopPropagation();
+      const entry = window.backgroundRowEntry(session);
+      if (entry?.resume && !entry.resumedAs) return runAgentVerb('resume-background', entry);
+    };
+
+    const dismissBgBtn = item.querySelector('.session-dismiss-bg-btn');
+    if (dismissBgBtn) dismissBgBtn.onclick = (e) => {
+      e.stopPropagation();
+      const entry = window.backgroundRowEntry(session);
+      if (entry?.canDismiss) return runAgentVerb('dismiss', entry);
+    };
+
     const detachBtn = item.querySelector('.session-detach-btn');
     if (detachBtn) {
       detachBtn.onclick = (e) => {
@@ -2934,6 +2948,7 @@ function isDormantSession(sessionId) {
 }
 
 function buildSessionItem(session) {
+  const bgEntry = window.backgroundRowEntry?.(session);
   const item = document.createElement('div');
   item.className = 'session-item js-stateful';
   item.id = 'si-' + session.sessionId;
@@ -3038,7 +3053,7 @@ function buildSessionItem(session) {
     const badge = document.createElement('span');
     badge.className = 'bg-badge';
     const jobName = typeof session.bgJobName === 'string' && session.bgJobName.trim() ? session.bgJobName.trim() : null;
-    badge.title = 'Background session run by the claude daemon' + (jobName ? ' — job ' + jobName : '') + (session.bgJobId ? ' (' + session.bgJobId + ')' : '') + ' — click to attach';
+    badge.title = (bgEntry?.stale ? 'Stale background job' : 'Background session run by the claude daemon') + (jobName ? ' — job ' + jobName : '') + (session.bgJobId ? ' (' + session.bgJobId + ')' : '') + (bgEntry?.stale ? ' — no live process observed' : ' — click to attach');
     const launchName = name => (name || '').replace(/\s\(\d+\)$/, '');
     badge.textContent = jobName && launchName(jobName) !== launchName(displayName) ? 'bg · ' + jobName : 'bg';
     summaryEl.prepend(badge);
@@ -3066,6 +3081,24 @@ function buildSessionItem(session) {
   // Action buttons container
   const actions = document.createElement('div');
   actions.className = 'session-actions';
+  if (bgEntry?.resumedAs) {
+    const resumed = document.createElement('span');
+    resumed.textContent = 'Resumed as ' + (bgEntry.resumedAs.name || '') + ' (' + bgEntry.resumedAs.id + ')';
+    info.appendChild(resumed);
+  } else if (bgEntry?.resume) {
+    const resume = document.createElement('button');
+    resume.className = 'session-resume-bg-btn';
+    resume.textContent = 'Resume in background';
+    resume.title = "Continues from this job's transcript in a new background session";
+    actions.appendChild(resume);
+  }
+  if (bgEntry?.canDismiss) {
+    const dismiss = document.createElement('button');
+    dismiss.className = 'session-dismiss-bg-btn';
+    dismiss.textContent = 'Dismiss';
+    dismiss.title = 'Hide this row in Switchboard. This does not stop or delete the job.';
+    actions.appendChild(dismiss);
+  }
 
   const stopBtn = document.createElement('button');
   stopBtn.className = 'session-stop-btn';

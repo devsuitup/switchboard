@@ -128,6 +128,41 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   projectBackgroundActivity sets doneIdle and suppresses waitingForInput. Waiting/busy/attention overrides remain
   separate.
 
+## Stale jobs and dismissal
+
+- ORPHANED_JOB_MS is 24 * 60 * 60 * 1000 (24 hours), inclusive. A running/working/blocked
+  job with a readable state mtime older than that threshold and no observed carrier is stale.
+  The roster reuses liveWorkerDescriptor, conversationPid, the CLI PID and daemon roster.json worker evidence.
+  A fresh process-table PID/creation-time match keyed by daemonShort (or job ID) prevents stale classification
+  and keeps Attach available even without a descriptor; a reused PID does not count.
+  Reconciliation and Dismiss refresh the process table; watcher rebuilds read its cached evidence.
+  Failed descriptor reads leave this classification unknown. Stale describes observation, not proven worker death.
+- readJob retains stateMtimeMs from the state file; unreadable state clears that freshness evidence.
+  Reconciliation rereads cached jobs, including mtime-only changes. Ordinary polling/watcher rebuilds update the label.
+- Agents and the sidebar show Stale without a live activity glyph. Stale jobs retain Stop and Transcript;
+  the label grants no permission to Respawn or Delete and changes no main-side hosting guard.
+- A failed CLI Stop records the current job revision. With no carrier or attach client, canDismiss offers Dismiss
+  in both views, including while the daemon is unreachable. The confirmation says it hides the row and does not
+  stop or delete the job. Dismiss rereads state, descriptors and daemon worker evidence before saving through the settings writer.
+- main passes getSetting, listSettingKeys, setSetting and deleteSetting from the existing settings/read and writer paths.
+  Each dismissedBgJob:<id> setting stores the lowercased session UUID and state mtime revision;
+  failed Stop uses the same normalization. No job file is edited. Reconciliation sweeps orphan dismissal
+  keys through the writer, retaining jobs present in the full directory listing or roster. An unreadable
+  jobs directory defers the sweep; the watcher limit does not remove existing jobs from this check.
+  Writes and invalidations serialize. A new state mtime or observed carrier invalidates the setting, so the row
+  reappears and stays visible after the carrier exits. Failed writes surface an error.
+- Snapshots retain dismissed entries for identity matching; Agents filters its visible roster and sidebar filters
+  matching local rows. Local PTYs and another visible job on the conversation prevent sidebar hiding.
+  backgroundRowEntry uses a session index rebuilt once per snapshot; ambiguous session matches remain null.
+  The sidebar Dismiss button shares the session-button geometry and Archive color tokens.
+- Verb child environments overlay LC_ALL=C while retaining the other environment fields. The shell's login and
+  interactive flags still initialize PATH. stripShellNoise removes only recognized leading English job-control
+  diagnostics, plus the two French job-control lines from #1447 as a fallback. Unknown diagnostics and real
+  shell errors such as command not found remain visible even when followed by more output. The shared filter
+  also preserves launch errors in schedule-background.js.
+- test/bg-agents-1447.test.js covers disposable job files, settings reopen, French diagnostics, the extracted
+  command launcher and both rendered surfaces through jsdom. Live Claude/shell and Electron behavior remain external.
+
 ## Transcript availability
 
 - Roster transcriptAvailable memo keys are session UUID plus transcript-path input. On misses main resolves the
@@ -246,6 +281,69 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   #1090 refusal even for done/stopped/failed. Its UI must not promise Stop then Delete suffices.
   Admission/incarnation ownership must survive composition, and a pinned attachment must detach only after death.
 
+## Resume from an unhosted job's transcript (#1454)
+
+- Failed and stopped background jobs offer Resume in background when the roster has known
+  descriptor reads, no observed live carrier, no hosting and no local attachment. This reuses
+  #1447's processesKnown/hasLiveProcess signals (descriptor, conversation PID, CLI PID and
+  daemon/process-table worker evidence). Unknown worker liveness alone does not exclude an
+  otherwise eligible failed/stopped row. Running/working/blocked/done jobs do not qualify.
+- Eligibility also requires a readable job record, valid transcript UUID, absolute existing
+  cwd and existing transcript file. backgroundResumePlan checks linkScanPath, the indexed
+  resolver and the cwd's encoded projects folder. The offered UUID/cwd are checked again
+  before submission, alongside fresh carrier evidence and Respawn's existing conversation,
+  continuation and open-terminal guards. Missing transcripts explain the refusal.
+  Each rebuild replaces the offered UUID/cwd and drops offers for vanished or ineligible jobs.
+  Roster plans (including failures) are memoized by job ID and state mtime; state revisions,
+  transcript notifications, reconciliation and stop invalidate them, and vanished/ineligible
+  rows evict them. Submission always reads an uncached plan and refreshes carrier evidence.
+  Startup restore reuses the bounded jobs snapshot (state bytes and mtime) for its offer,
+  then reuses that plan during the roster rebuild and refusal result. Snapshot expiry or a
+  different jobs directory prevents reuse; process evidence is still refreshed.
+- The action appears in Agents details and the sidebar row, on startup restore's
+  "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
+  The internal code is background-resume-available; stderr is preserved for the error display
+  but never determines eligibility. No particular claude respawn diagnostic is assumed.
+  Startup never submits this fallback automatically. The pure verb availability map always
+  includes resume-background: false without a valid offer, true with an offer on an unhosted
+  background row without a conversation PID or a replacement job. Daemon reachability is
+  not required for this transcript-based action.
+- Resume in background **continues from this job's transcript in a new background session**.
+  It creates a new job ID and session ID; the old session is not reused. The chooser puts
+  this transcript first, before older conversation parts. Successful recovery clears the
+  renderer's previous action error and the old row's projected detail; job files are not edited.
+- Successful CLI acknowledgement with a parsed new job ID writes resumedBgJob:<old-id> =
+  {id: <new-id>} through the existing setSetting writer path and awaits it before success.
+  The old row shows Resumed as <name/id> and no longer offers resume, including after restart.
+  Startup restore of the old entry with an unknown or dead worker returns retire with the
+  replacement job name/ID; the renderer removes it from the saved working set and reports
+  the replacement, so the old refusal and older-parts chooser do not recur.
+  Respawn returns already-resumed until the renderer confirms with confirmResumed:true.
+  The confirmation does not bypass conversation or project admission guards. Plain Respawn
+  keeps the two-argument service call; only confirmResumed:true adds an options argument. Every background
+  resume result bypasses the short Respawn result cache: success keeps the durable warning,
+  and a failure uses resume wording without holding a later Respawn on a stale result.
+  Concurrent submissions still share the per-job in-flight guard. A writer failure reports
+  the started job ID and keeps an in-memory guard, but persistence across restart is unverified
+  in that failure case. An acknowledgement without a job ID is reported as uncertain.
+- Reconciliation sweeps the durable link when either endpoint is absent from both jobs/ and
+  the roster, using the existing serialized settings deletion path. A CLI omission alone does
+  not mean deletion. Target names are read from the current roster/job cache; IDs are retained.
+- The argv is --bg --resume <sessionId>, followed only by valid --name, --permission-mode
+  and --model values from respawnFlags (separate or equals form). For nameSource:collision,
+  the trailing " (n)" is stripped from --name: the base label remains useful without making
+  a generated collision suffix the next explicit name. No name flag is invented when absent.
+  --dangerously-skip-permissions, --agent and --add-dir are not carried into the resumed job.
+  Reply, fork, session-ID, worktree and other flags are dropped. The existing dispatch
+  launcher and locale/environment overlay remain unchanged.
+- bg-agent-verb reserves the job's known project identities through launch, durable recording
+  and reconciliation. Dispatch-incompatible sandbox/preLaunchCmd settings are refused.
+  No renderer-supplied UUID, cwd or argv is accepted. See project-operation-gate.md.
+- Tests: test/bg-agents-1454.test.js loads the shipped service/IPC and renderer with real
+  disposable job, transcript and settings files and a fake CLI port. Persistence is tested
+  across service reinitialization. Electron, real Claude and live-session continuity are NOT
+  verified by these tests; the launcher test extracts runClaudeCommand without executing main.js.
+
 ## Agents confirmations and detail buttons (#565)
 
 - Stop/Delete await checkBgAgentVerb before appConfirm; refused/rejected checks set agentsVerbErrors without a
@@ -310,7 +408,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Restore and manual Respawn pass per-job classified evidence to liveJobCheck; Delete keeps its conservative
   default. Live continuations prevent duplicate respawn. A per-session promise coalesces restore, a per-job promise
   covers the checked respawn across manual/restore/helper callers.
-- After a non-refused CLI outcome, justRespawned holds success or uncertain failure until a matching background
+- After a non-refused Respawn CLI outcome, justRespawned holds success or uncertain failure until a matching background
   descriptor has a PID absent from all live bg descriptors captured immediately before the CLI call, or
   DESCRIPTOR_WAIT_MS expires. A preexisting PID cannot release it, even after a joiner changes session ID.
 - Descriptor publication during the CLI call can release the marker immediately, even with stopped/failed

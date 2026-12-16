@@ -130,6 +130,7 @@ function setup({ storage = { agentsGroupBy: 'none' }, settingsPanel = false } = 
   evalFile(dom, path.join(PUBLIC, 'stop-session-ui.js'));
   evalFile(dom, path.join(PUBLIC, 'memory-workfiles-view.js'));
   evalFile(dom, path.join(PUBLIC, 'app-notices.js'));
+  evalFile(dom, path.join(PUBLIC, 'resume-guard.js'));
   evalFile(dom, path.join(PUBLIC, 'agents-view.js'));
   if (settingsPanel) {
     evalFile(dom, path.join(PUBLIC, 'setting-defaults.js'));
@@ -369,13 +370,14 @@ for (const [state, hosted, expected] of [
 test('#563 every AGENT_STATE_META key reads its exact Title Case word', async t => {
   const h = setup();
   t.after(() => h.destroy());
-  const words = { working: 'Active', blocked: 'Blocked', idle: 'Idle', running: 'Idle', done: 'Done', stopped: 'Stopped', failed: 'Failed', external: 'External', unknown: 'Unknown' };
+  const words = { working: 'Active', blocked: 'Blocked', idle: 'Idle', running: 'Idle', done: 'Done', stopped: 'Stopped', failed: 'Failed', external: 'External', unknown: 'Unknown', stale: 'Stale' };
   assert.deepEqual(Object.keys(words).sort(), Object.keys(h.read('AGENT_STATE_META')).sort());
   const fixtures = {
     working: { state: 'working', hosted: true }, blocked: { state: 'blocked', hosted: true },
     idle: { state: 'done', hosted: true }, running: { state: 'running', hosted: true }, done: { state: 'done', hosted: false },
     stopped: { state: 'stopped', hosted: false }, failed: { state: 'failed', hosted: false },
     external: { kind: 'interactive', state: null, status: 'busy' }, unknown: { state: null, hosted: false },
+    stale: { state: 'blocked', hosted: true, stale: true },
   };
   for (const [key, word] of Object.entries(words)) {
     h.setSnapshot({ daemonReachable: true, roster: [{ id: key, sessionId: 's-' + key, kind: 'background', ...fixtures[key] }] });
@@ -1647,7 +1649,6 @@ for (const { merged, liveId, accept } of [
       getSessionsLiveElsewhere: async ids => { liveChecks.push(...ids); return { [liveId]: live }; },
       openTerminal: async (...args) => { spawned.push(args); return { notLive: true }; },
     });
-    evalFile({ getInternalVMContext: () => h.ctx }, path.join(PUBLIC, 'resume-guard.js'));
     loadAppFunctions(h.ctx, {
       functions: ['rowSessionIds', 'rowHeadId', 'rowOpenId'], sourcePath: path.join(PUBLIC, 'session-activity-dom.js'),
     });
