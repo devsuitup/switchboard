@@ -16,7 +16,7 @@ const OLD_SID = '305bc432-d92e-4cb0-a9a2-82f13d1a7639';
 const NEW_JOB = '42b5b83f';
 const NEW_SID = '42b5b83f-a695-416b-b111-9c2d42c97f64';
 
-function fixture(t, { oldState = 'failed', copied = true, carry, extraJobs = {} } = {}) {
+function fixture(t, { oldState = 'failed', copied = true, carry, extraJobs = {}, oldExtra = {} } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bg-1460-')));
   const jobsDir = path.join(dir, 'jobs');
   const cwd = path.join(dir, 'project');
@@ -29,7 +29,7 @@ function fixture(t, { oldState = 'failed', copied = true, carry, extraJobs = {} 
     fs.writeFileSync(path.join(jobsDir, id, 'state.json'), JSON.stringify(raw));
   };
   const oldRaw = { state: oldState, detail: 'before restart', sessionId: OLD_SID, cwd, name: 'supervision-locale',
-    linkScanPath: transcript, respawnFlags: ['--name', 'supervision-locale'], updatedAt: '2026-12-25T18:00:00.000Z' };
+    linkScanPath: transcript, respawnFlags: ['--name', 'supervision-locale'], updatedAt: '2026-12-25T18:00:00.000Z', ...oldExtra };
   const newRaw = { state: 'working', detail: '(idle — send a prompt to start)', sessionId: NEW_SID, resumeSessionId: NEW_SID,
     cwd, name: 'supervision-locale', nameSource: 'user', updatedAt: '2026-12-25T18:29:31.868Z',
     ...(copied ? { copiedFromSessionId: OLD_SID.toUpperCase() } : {}) };
@@ -331,4 +331,22 @@ test('1460 a copy of a copy inherits the root metadata whatever the read order, 
   await bg.reconcile();
   await settle();
   assert.equal(db.getMeta(CHILD_SID)?.starred, 1, 'the chain stays converged after restart');
+});
+
+const settled = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+const THIRD_JOB = '0c0c0c0c', THIRD_SID = '0c0c0c0c-1111-4111-8111-111111111111';
+
+for (const size of [2, 3]) test('1460 a ' + size + '-session copy cycle settles and carries once the cycle is repaired', async t => {
+  const f = fixture(t, size === 2
+    ? { oldExtra: { copiedFromSessionId: NEW_SID } }
+    : { oldExtra: { copiedFromSessionId: THIRD_SID }, extraJobs: { [THIRD_JOB]: { state: 'working', sessionId: THIRD_SID, copiedFromSessionId: NEW_SID, createdAt: '2026-12-25T18:40:00.000Z' } } });
+  await bg.reconcile();
+  await settled();
+  assert.deepEqual(f.carried, [], 'a cycle has no root to carry from');
+  f.write(OLD_JOB, f.oldRaw.copiedFromSessionId ? Object.fromEntries(Object.entries(f.oldRaw).filter(([key]) => key !== 'copiedFromSessionId')) : f.oldRaw);
+  await bg.reconcile();
+  await settled();
+  const expected = size === 2 ? [[OLD_SID, NEW_SID]] : [[OLD_SID, NEW_SID], [NEW_SID, THIRD_SID]];
+  assert.deepEqual([...f.carried].sort(), expected.sort(), 'after the repair, reads must carry without a restart');
+  assert.ok(f.settings['carriedBgCopy:' + NEW_JOB], 'the repaired carry is recorded');
 });

@@ -702,7 +702,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   let pollStarted = false;
   let cancelled = false;
   const polls = prepareBackgroundRestore.polls ||= new Map();
-  const startedFrom = activeSessionId;
+  const startedFrom = typeof activeSessionId === 'undefined' ? undefined : activeSessionId;
   const token = {};
   polls.set(item.sessionId, token);
   const firstAt = Date.now();

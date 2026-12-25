@@ -365,7 +365,12 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   copying from>to, the run awaits the carry of the cached job whose sessionId is `from` and that is
   itself a copy, so C is never recorded done before B holds A's metadata, whatever the read order
   (syncJobWatchers reads job directories sorted by ID). The parent lookup runs after the synchronous
-  directory sweep; a parent job directory that appears only later is not waited for. Without the record a restart would re-copy later edits of the old
+  directory sweep; a parent job directory that appears only later is not waited for.
+- Before awaiting its parent, a run walks the ancestors synchronously (copyCycle, visited session
+  set). Malformed state where copies form a cycle (A from B, B from A, or longer) fails the run
+  instead of awaiting: two in-flight runs would otherwise wait on each other forever. A failed
+  run leaves the map, so a later read (a state change or reconcile) retries and carries once the
+  cycle is repaired, without a restart. Without the record a restart would re-copy later edits of the old
   session over the new one.
 - main wires it to writer.copySessionMeta (session-index-store copySessionMeta), not #639's
   rekeySessionMeta. Per field (name, starred, archived): copied when the source holds a value

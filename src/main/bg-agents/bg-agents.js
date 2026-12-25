@@ -297,9 +297,23 @@ function readJob(id, record) {
 }
 
 // see .ai/contexts/bg-agents.md ("Sessions copied by the daemon (#1460)")
-function carryCopiedSession(id, job, chain = new Set()) {
+function copySource(id, sessionId) {
+  return [...jobs].find(([otherId, other]) => otherId !== id && other.sessionId?.toLowerCase() === sessionId && other.copiedFromSessionId) || null;
+}
+
+function copyCycle(id, job) {
+  const seen = new Set([job.sessionId?.toLowerCase()]);
+  for (let parent = copySource(id, job.copiedFromSessionId); parent; parent = copySource(parent[0], parent[1].copiedFromSessionId)) {
+    const sessionId = parent[1].sessionId.toLowerCase();
+    if (seen.has(sessionId)) return true;
+    seen.add(sessionId);
+  }
+  return false;
+}
+
+function carryCopiedSession(id, job) {
   const from = job.copiedFromSessionId, to = job.sessionId?.toLowerCase();
-  if (!carrySessionMeta || !from || !to || from === to || chain.has(to)) return Promise.resolve();
+  if (!carrySessionMeta || !from || !to || from === to) return Promise.resolve();
   const key = from + '>' + to;
   if (carryRuns.has(key)) return carryRuns.get(key);
   const done = getSetting(carriedKey(id));
@@ -309,8 +323,9 @@ function carryCopiedSession(id, job, chain = new Set()) {
   }
   const carry = carrySessionMeta, save = setSetting, gen = generation;
   const run = Promise.resolve().then(() => {
-    const parent = [...jobs].find(([otherId, other]) => otherId !== id && other.sessionId?.toLowerCase() === from && other.copiedFromSessionId);
-    return parent && carryCopiedSession(parent[0], parent[1], new Set([...chain, to]));
+    if (copyCycle(id, job)) throw new Error('the copies of ' + to + ' form a cycle');
+    const parent = copySource(id, from);
+    return parent && carryCopiedSession(parent[0], parent[1]);
   }).then(() => carry(from, to)).then(() => {
     if (save) {
       dismissalWrites = dismissalWrites.catch(() => {}).then(() => save(carriedKey(id), { from, to }));
@@ -319,7 +334,7 @@ function carryCopiedSession(id, job, chain = new Set()) {
     if (gen === generation && started) emitJobsChanged();
   });
   run.catch(error => {
-    if (gen === generation && carryRuns.get(key) === run) carryRuns.delete(key);
+    if (carryRuns.get(key) === run) carryRuns.delete(key);
     log.warn('[bg-agents] cannot carry metadata of ' + from + ' to ' + to + ': ' + error.message);
   });
   carryRuns.set(key, run);
