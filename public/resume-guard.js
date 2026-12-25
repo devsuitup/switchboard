@@ -126,7 +126,8 @@ async function chooseRefusedBackground(session, heldId, refused, { choose, descr
     : selected.id === 'background' ? { background: true } : { sessionId: selected.session.sessionId };
 }
 
-async function offerBackgroundResume(result, session, jobId, onRespawn = () => respawnBackgroundJob(jobId)) {
+async function offerBackgroundResume(result, session, jobId, onRespawn = () => respawnBackgroundJob(jobId),
+  onPart = sessionId => openSession(rowHeadSession(session, sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId })) {
   if (!result?.resume && result?.code !== 'background-resume-available') return false;
   if (!result.resume) {
     showAppNotice({ id: 'background-resume:' + jobId, message: result.error || result.reason, sessions: [session] });
@@ -137,7 +138,7 @@ async function offerBackgroundResume(result, session, jobId, onRespawn = () => r
   if (!choice) return true;
   if (choice.respawn) { await onRespawn(); return true; }
   if (!choice.background) {
-    await openSession(rowHeadSession(session, choice.sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId });
+    await onPart(choice.sessionId);
     return true;
   }
   let resumed;

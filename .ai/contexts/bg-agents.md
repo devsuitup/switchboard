@@ -305,13 +305,21 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   A dead stopped worker also returns the offer or retires with its replacement name/ID.
   The offer is merged only with resume or resumedAs; an unusable plan cannot intercept onRefused.
   Stopped/dead retains recovery: respawn, ended and workerGone. Startup removes the saved entry
-  and puts the resume action on its single informational Restore:ended notice. The chooser
+  and groups ended jobs in one informational Restore:ended notice. Only a single actionable
+  job gets a Resume button; two or more members say "Resume them from the Agents view" without
+  a button, even if only one member has an action. dismissOnAction: false keeps the notice
+  and its action available after chooser cancellation. The chooser
   keeps both Resume in background and Respawn, plus other parts; Respawn uses the existing
   checked retry/attachment path. After a successful explicit Respawn, recovery re-saves a
   removed entry before asking the saved-entry-only restore backend to attach it. Failed
   Respawn does not re-save it. Without a successful user retry, the notice does not recur.
-  Done/stopped with unknown liveness and no usable offer retain the refusal with explicit
-  Respawn recovery; every actual Respawn still rechecks worker liveness.
+  Stopped with unknown liveness and no usable offer retains explicit Respawn recovery;
+  done/unknown keeps the base refusal and "Try the background session again" in the multi-part
+  chooser. Every actual Respawn still rechecks worker liveness. After failed automatic Respawn,
+  only resume or resumedAs can replace the refusal; a code without either must reach onRefused.
+  During a clicked openSession, the chooser returns recovery attachment or alternativeSessionId
+  to the outer openSessionNow. Its callbacks must not re-enter openSession for an in-flight row.
+  Notice actions still use retry/openSession after the original preparation has settled.
   Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
   Respawn can offer transcript recovery. Completed/superseded retirement stays before the offer:
   done/unknown with valid terminal evidence, zero in-flight/queued tasks and all fan tasks

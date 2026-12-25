@@ -782,15 +782,16 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
         ...(result.resume ? { actionLabel: 'Resume in background',
           onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) } : {}) }],
       memberOptions: members => {
-        const actionable = members.filter(value => value.onAction);
+        const actionable = members.length === 1 ? members.filter(value => value.onAction) : [];
         return { actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
           onAction: actionable.length === 1 ? actionable[0].onAction : undefined };
       },
       message: current => current.length === 1
         ? '1 ended background job was removed from your open sessions.\nIts conversation stays in the sidebar.'
-        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar.`,
+        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar. Resume them from the Agents view.`,
       details: current => current.map(value => value.text).join('\n'),
-      logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.` });
+      logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.`,
+      dismissOnAction: false });
   };
   const release = () => {
     skippedWorkingSetEntries.delete(item.sessionId);
@@ -846,8 +847,14 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   }
   logFailure(result?.action === 'respawned-not-attached' ? 'respawned-not-attached' : 'refuse');
   if (result?.code === 'background-resume-available') {
-    if (interactive) await window.offerBackgroundResume(result, session, result.jobId, () => retry(true));
-    else report(result.reason, result.resume ? 'Resume in background' : undefined,
+    if (interactive) {
+      let background = null;
+      await window.offerBackgroundResume(result, session, result.jobId,
+        async () => { background = await recover(true); },
+        sessionId => { background = { alternativeSessionId: sessionId }; });
+      return background;
+    }
+    report(result.reason, result.resume ? 'Resume in background' : undefined,
       result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) : undefined, refusalKind);
     return null;
   }
@@ -3114,6 +3121,10 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
         } });
       if (choice?.background) background = await refused.recover();
       else if (choice) chosenOver = heldSession;
+    }
+    if (background?.alternativeSessionId) {
+      choice = { sessionId: background.alternativeSessionId };
+      chosenOver = heldSession;
     }
     if (!background && !chosenOver) return false;
     const target = chosenOver ? choice.sessionId : background.retired ? session.sessionId : heldId;

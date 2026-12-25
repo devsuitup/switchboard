@@ -519,7 +519,9 @@ for (const state of ['stopped', 'done']) test('1459 missing transcript preserves
   let question;
   await h.ctx.chooseRefusedBackground({ ...h.rows.get(SID), mergedMemberIds: [OLD] }, SID, refused,
     { choose: async value => { question = value; return null; } });
-  assert.equal(question.options[0].label, 'Respawn the background session');
+  assert.equal(question.options[0].label, state === 'stopped' ? 'Respawn the background session' : 'Try the background session again',
+    'R6 done with unknown liveness must retain the ordinary retry choice');
+  if (state === 'done') assert.equal(result.recovery, undefined, 'R6 done/unknown cannot authorize Respawn');
   assert.ok(question.options.some(option => option.session.sessionId === OLD), 'other conversation parts remain available');
 });
 
@@ -603,4 +605,111 @@ test('1459 ordinary finished row resume uses neutral wording', async t => {
   assert.doesNotMatch([question.title, ...question.message].join(' '), /not restored|no reason was given/i,
     'ordinary row resume must not claim a restore failure');
   assert.equal(question.options[0].label, 'Resume in background');
+});
+
+function hold1459(h, item) {
+  h.ctx.savedItem = item;
+  vm.runInContext('skippedWorkingSetEntries.set(savedItem.sessionId, { item: savedItem, index: 0 });', h.ctx, { filename: __filename });
+}
+
+async function settles1459(pending, message) {
+  let timer;
+  try {
+    const settled = await Promise.race([pending.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), 500); })]);
+    assert.equal(settled, true, message);
+  } finally { clearTimeout(timer); }
+}
+
+for (const selected of ['respawn', 'part:' + OLD]) test('1459 R1/R5 clicked row settles and opens once: ' + selected, async t => {
+  const f = fixture1459(t);
+  f.raw.state = 'stopped'; f.write();
+  const check = bg.conversationCheck;
+  t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  const result = await f.restore();
+  const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: f.cwd };
+  const live = {};
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item], live, choice: selected });
+  const clickedId = selected === 'respawn' ? SID : OLD;
+  const session = h.rows.get(clickedId);
+  Object.assign(session, { headSessionId: clickedId, mergedMemberIds: [clickedId === SID ? OLD : SID] });
+  hold1459(h, item);
+  const verbs = [], restores = [];
+  h.ctx.api.restoreBackgroundJob = async (id, options) => {
+    restores.push({ id, options });
+    return options?.attachOnly && live[SID] ? { action: 'attach', sessionId: SID, jobId: ID } : result;
+  };
+  h.ctx.api.bgAgentVerb = async verb => {
+    verbs.push(verb);
+    live[SID] = { kind: 'bg', jobId: ID, cwd: f.cwd };
+    return { ok: true };
+  };
+  const pending = h.app.openSession(session);
+  await settles1459(pending, selected === 'respawn' ? 'R1 openSession must settle after chooser Respawn' : 'R5 openSession must settle after choosing the clicked alternative part');
+  assert.equal(h.prompts.length, 1, 'one chooser per click');
+  assert.equal(h.spawned.length, 1, 'the outer open must launch exactly one tab');
+  assert.equal(h.spawned[0].id, clickedId);
+  assert.deepEqual(verbs, selected === 'respawn' ? ['respawn'] : []);
+  if (selected === 'respawn') {
+    assert.equal(h.spawned[0].options.type, 'attach');
+    assert.equal(h.spawned[0].options.jobId, ID);
+    assert.equal(restores.at(-1).options.attachOnly, true);
+  } else {
+    assert.notEqual(h.spawned[0].options.type, 'attach');
+    assert.equal(vm.runInContext('openSessions.get(' + JSON.stringify(OLD) + ').chosenPart', h.ctx), SID);
+  }
+  assert.equal(vm.runInContext('openingSessions.size', h.ctx), 0, 'the row must be released after opening');
+});
+
+test('1459 R2 done/dead failed auto-Respawn with no transcript reaches refusal chooser', async t => {
+  const f = fixture1459(t, { missing: true });
+  const check = bg.conversationCheck;
+  t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  const result = await f.restore();
+  assert.equal(f.calls.filter(call => call.argv[0] === 'respawn').length, 1, 'exercise failed automatic Respawn');
+  const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: f.cwd };
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  let refused;
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), item, { interactive: true, onRefused: value => { refused = value; } });
+  assert.ok(refused, 'R2 failed auto-Respawn without a usable offer must reach onRefused');
+  assert.equal(result.code, undefined);
+  assert.equal(result.resume, undefined);
+  Object.assign(h.rows.get(SID), { mergedMemberIds: [OLD] });
+  hold1459(h, item);
+  await h.app.openSession(h.rows.get(SID));
+  assert.equal(h.prompts.length, 1, 'R2 the clicked multi-part row must ask its chooser');
+  assert.equal(h.prompts[0].options[0].label, 'Try the background session again');
+  assert.deepEqual(h.spawned, []);
+});
+
+test('1459 R4 cancelling the startup resume chooser keeps its notice and action', async t => {
+  const f = fixture1459(t);
+  f.raw.state = 'stopped'; f.write();
+  const check = bg.conversationCheck;
+  t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  const result = await f.restore();
+  const h = setup(t, { [SID]: [] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), { sessionId: SID, bg: true, attachJobId: ID, projectPath: f.cwd });
+  const notice = h.dom.window.document.querySelector('.app-notice');
+  notice.querySelector('.app-notice-action').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.prompts.length, 1, 'the real notice button must open the chooser');
+  assert.equal(notice.isConnected, true, 'R4 cancelling the chooser must retain the startup notice');
+  notice.querySelector('.app-notice-action').click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.prompts.length, 2, 'the notice action must remain usable after cancellation');
+  assert.deepEqual(h.spawned, []);
+});
+
+for (const secondActionable of [false, true]) test('1459 R3 merged startup notice directs both jobs to Agents: actionable=' + secondActionable, async t => {
+  const h = setup(t, { [SID]: [], [OLD]: [] });
+  h.ctx.api.restoreBackgroundJob = async id => ({ action: 'refuse', jobId: id === SID ? ID : '01f5f829',
+    reason: 'stopped job was not respawned automatically', ended: true, workerGone: true,
+    ...(id === SID || secondActionable ? { code: 'background-resume-available', resume: { sessionId: id, cwd: h.root } } : {}) });
+  for (const id of [SID, OLD]) await h.app.prepareBackgroundRestore(h.rows.get(id), { sessionId: id, bg: true, projectPath: h.root });
+  const notices = h.dom.window.document.querySelectorAll('.app-notice');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].querySelector('.app-notice-action'), null, 'R3 two merged jobs must not expose a single-job action');
+  assert.match(notices[0].textContent, /Resume them from the Agents view/);
 });

@@ -299,7 +299,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
         const reason = 'worker liveness unknown — not respawned';
         const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
         return offer?.resume || offer?.resumedAs ? recoveryResult(reason, offer)
-          : refuse(reason, ['stopped', 'done'].includes(check.state) ? 'respawn' : undefined);
+          : refuse(reason, check.state === 'stopped' ? 'respawn' : undefined);
       }
       if (check.workerLiveness === 'dead') {
         const gone = { workerGone: true, ...(['stopped', 'done'].includes(check.state) ? { ended: true } : {}) };
@@ -317,7 +317,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           }
         }
         if (!result.ok) return recoveryResult(result.error, result.resumedAs ? { resumedAs: result.resumedAs }
-          : result.code === 'background-resume-available' ? { code: result.code, resume: result.resume } : undefined);
+          : result.resume ? { code: result.code, resume: result.resume } : undefined);
         return result.attached ? { action: 'attach', sessionId, jobId: job.id }
           : { action: 'respawned-not-attached', jobId: job.id };
       }
