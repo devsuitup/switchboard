@@ -57,8 +57,11 @@ resumed itself:
 
 - the old job's row shows **Resumed as <name/id>**, stops offering another resume and
   warns before Respawn;
-- the old session's pin, name and archive state are copied to the new session once.
-  Unpinning or renaming the new session afterwards is kept; the old session keeps its own;
+- the old session's pin, name and archive state are copied to the new session once,
+  except a pin, name or archive state you already set on the new session. Later changes on
+  either session stay on that session, across restarts;
+- when the same session was resumed more than once, the most recently created copy is the one
+  shown;
 - while the new job has a live worker, the old row has an **Attach** button that opens
   it, even before its first prompt, when it has no row of its own yet;
 - at startup, an open tab of the old job is replaced by an attach to the new job when that

@@ -231,9 +231,9 @@ function producerTargets(command, args) {
     } else if (['setCachedEntrypoints', 'setCachedCustomTitles'].includes(name)) for (const row of values[0]) sessions.push({ id: row.sessionId });
     else if (name === 'deriveCachedNames') for (const row of values[0]) sessions.push({ id: row.sessionId });
     else if (['invalidateFullRead', 'deriveCachedName', 'certifyNameDerivation'].includes(name)) sessions.push({ id: values[0] });
-    else if (['setName', 'renameSession', 'toggleStar', 'setStarred', 'setArchived', 'replaceSessionMetrics', 'deleteCachedSession', 'deleteSearchSession', 'touchCachedModified', 'setCachedContinuationIndex', 'setCachedFileSize', 'rekeySessionMeta'].includes(name)) {
+    else if (['setName', 'renameSession', 'toggleStar', 'setStarred', 'setArchived', 'replaceSessionMetrics', 'deleteCachedSession', 'deleteSearchSession', 'touchCachedModified', 'setCachedContinuationIndex', 'setCachedFileSize', 'rekeySessionMeta', 'copySessionMeta'].includes(name)) {
       sessions.push({ id: values[0] });
-      if (name === 'rekeySessionMeta') sessions.push({ id: values[1] });
+      if (['rekeySessionMeta', 'copySessionMeta'].includes(name)) sessions.push({ id: values[1] });
     } else if (['setFolderMeta', 'deleteCachedFolder', 'deleteSearchFolder', 'dropRemoteFolder', 'completeRepairFolders', 'addRepairFolders',
       'beginFullIndex', 'sealFullIndex', 'invalidateFullIndex', 'certifyFullReads'].includes(name)) {
       for (const folder of ['completeRepairFolders', 'addRepairFolders'].includes(name) ? values[0] : [values[0]]) folders.push(folder);

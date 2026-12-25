@@ -16,7 +16,7 @@ const OLD_SID = '305bc432-d92e-4cb0-a9a2-82f13d1a7639';
 const NEW_JOB = '42b5b83f';
 const NEW_SID = '42b5b83f-a695-416b-b111-9c2d42c97f64';
 
-function fixture(t, { oldState = 'failed', copied = true, carry } = {}) {
+function fixture(t, { oldState = 'failed', copied = true, carry, extraJobs = {} } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bg-1460-')));
   const jobsDir = path.join(dir, 'jobs');
   const cwd = path.join(dir, 'project');
@@ -35,6 +35,7 @@ function fixture(t, { oldState = 'failed', copied = true, carry } = {}) {
     ...(copied ? { copiedFromSessionId: OLD_SID.toUpperCase() } : {}) };
   write(OLD_JOB, oldRaw);
   write(NEW_JOB, newRaw);
+  for (const [id, raw] of Object.entries(extraJobs)) write(id, { cwd, ...raw });
   const descriptors = [{ kind: 'bg', jobId: NEW_JOB, sessionId: NEW_SID, pid: 4242, cwd }];
   const cliSessionState = { readAllDescriptors: () => descriptors, ensureWatching() {}, onDescriptorsChanged: () => () => {} };
   const settings = {};
@@ -45,6 +46,7 @@ function fixture(t, { oldState = 'failed', copied = true, carry } = {}) {
     carrySessionMeta: async (from, to) => { carried.push([from, to]); if (carry) await carry(from, to); },
     runClaude: async argv => argv[0] === 'agents'
       ? { code: 0, stdout: JSON.stringify([
+        ...Object.entries(extraJobs).map(([id, raw]) => ({ kind: 'background', id, sessionId: raw.sessionId, state: raw.state, cwd })),
         { kind: 'background', id: OLD_JOB, sessionId: OLD_SID, state: oldState, cwd },
         { kind: 'background', id: NEW_JOB, sessionId: NEW_SID, state: 'working', cwd, pid: 4242 }]), stderr: '' }
       : { code: 1, stdout: '', stderr: 'job not found' } };
@@ -102,10 +104,10 @@ test('1460 a failed carry-over is retried on the next read', async t => {
   assert.deepEqual(f.carried, [[OLD_SID, NEW_SID], [OLD_SID, NEW_SID]]);
 });
 
-test('1460 main wires the carry-over to the metadata re-key', () => {
+test('1460 main wires the carry-over to the one-time metadata copy', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const init = main.slice(main.indexOf('bgAgents.init({'), main.indexOf('\n});', main.indexOf('bgAgents.init({')));
-  assert.match(init, /carrySessionMeta: \(fromId, toId\) => writer\.rekeySessionMeta\(fromId, toId\)/);
+  assert.match(init, /carrySessionMeta: \(fromId, toId\) => writer\.copySessionMeta\(fromId, toId\)/);
 });
 
 function renderer(t) {
@@ -176,10 +178,9 @@ test('1460 restore attach of the replacement opens it without switching views', 
 
 const openStore = require('./fixtures/conversation-store.cjs');
 const { createWriterCommands } = require('../session-index-commands');
+const storeSupported = { skip: !openStore.supported && 'native SQLite ABI differs; node:sqlite requires Node 22' };
 
-test('1460 the carried pin is idempotent and never undoes a later unpin of the new session', {
-  skip: !openStore.supported && 'native SQLite ABI differs; node:sqlite requires Node 22',
-}, t => {
+function store(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pin-1460-'));
   const prior = process.env.SWITCHBOARD_DATA_DIR;
   process.env.SWITCHBOARD_DATA_DIR = root;
@@ -191,13 +192,124 @@ test('1460 the carried pin is idempotent and never undoes a later unpin of the n
     fs.rmSync(root, { recursive: true, force: true });
   });
   const commands = createWriterCommands(db);
+  const carry = (from, to) => (commands.copySessionMeta || commands.rekeySessionMeta)(from, to);
+  return { db, commands, carry };
+}
+
+test('1460 the carried pin is idempotent and never undoes a later unpin of the new session', storeSupported, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pin-1460-'));
+  const prior = process.env.SWITCHBOARD_DATA_DIR;
+  process.env.SWITCHBOARD_DATA_DIR = root;
+  const db = openStore();
+  t.after(() => {
+    db.closeDb();
+    if (prior === undefined) delete process.env.SWITCHBOARD_DATA_DIR;
+    else process.env.SWITCHBOARD_DATA_DIR = prior;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const commands = createWriterCommands(db);
+  const carry = (from, to) => (commands.copySessionMeta || commands.rekeySessionMeta)(from, to);
   db.setStarred([OLD_SID], true);
-  commands.rekeySessionMeta(OLD_SID, NEW_SID);
+  carry(OLD_SID, NEW_SID);
   assert.equal(db.getMeta(NEW_SID).starred, 1, 'the pin must follow the copy');
-  commands.rekeySessionMeta(OLD_SID, NEW_SID);
+  carry(OLD_SID, NEW_SID);
   assert.equal(db.getMeta(NEW_SID).starred, 1, 'a repeated carry-over changes nothing');
   db.setStarred([NEW_SID], false);
-  commands.rekeySessionMeta(OLD_SID, NEW_SID);
+  carry(OLD_SID, NEW_SID);
   assert.equal(db.getMeta(NEW_SID).starred, 0, 'a later unpin of the new session survives a repeated carry-over');
   assert.equal(db.getMeta(OLD_SID).starred, 1, 'the old session keeps its own pin');
+});
+
+test('1460 R2 a legacy pin follows the copy even when the new session already has a title row', storeSupported, t => {
+  const { db, carry } = store(t);
+  db.connection.prepare('INSERT INTO session_meta (sessionId, name, starred) VALUES (?, ?, ?)').run(OLD_SID, null, 1);
+  db.setName(NEW_SID, 'title from transcript', 'transcript');
+  assert.equal(db.getMeta(NEW_SID).starred, 0);
+  carry(OLD_SID, NEW_SID);
+  assert.equal(db.getMeta(NEW_SID).starred, 1, 'an untouched target field must take the source pin');
+  assert.equal(db.getMeta(NEW_SID).name, 'title from transcript', 'no user rename on the source: the target title stays');
+});
+
+test('1460 R2 an explicit edit of the new session wins over the copy', storeSupported, t => {
+  const { db, carry } = store(t);
+  db.setStarred([OLD_SID], true);
+  db.setStarred([NEW_SID], false);
+  db.setName([NEW_SID], 'chosen here', 'user');
+  db.setName([OLD_SID], 'older name', 'user');
+  carry(OLD_SID, NEW_SID);
+  assert.equal(db.getMeta(NEW_SID).starred, 0);
+  assert.equal(db.getMeta(NEW_SID).name, 'chosen here');
+});
+
+test('1460 R3 a restart never repeats a completed carry over later edits', storeSupported, async t => {
+  const { db, carry } = store(t);
+  db.setStarred([OLD_SID], true);
+  db.setName([OLD_SID], 'first name', 'user');
+  const f = fixture(t, { carry: async (from, to) => carry(from, to) });
+  await bg.reconcile();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(db.getMeta(NEW_SID).starred, 1, 'the initial carry must happen');
+  db.setStarred([NEW_SID], false);
+  db.setName([NEW_SID], 'my new session', 'user');
+  db.setStarred([OLD_SID], true);
+  db.setName([OLD_SID], 'old record', 'user');
+  db.setArchived([OLD_SID], true);
+  bg.stop(); bg.init(f.options); bg.start();
+  await bg.reconcile();
+  await new Promise(resolve => setImmediate(resolve));
+  const meta = db.getMeta(NEW_SID);
+  assert.deepEqual({ starred: meta.starred, name: meta.name, archived: meta.archived }, { starred: 0, name: 'my new session', archived: 0 });
+  assert.equal(f.carried.length, 1, 'a completed copy is never carried again');
+});
+
+test('1460 R1 the newest copy stays the successor when an older copy changes state', async t => {
+  const OTHER_JOB = 'bbbbbbbb', OTHER_SID = 'bbbbbbbb-1111-4111-8111-111111111111';
+  const f = fixture(t, { extraJobs: { [OTHER_JOB]: { state: 'working', sessionId: OTHER_SID, copiedFromSessionId: OLD_SID,
+    createdAt: '2026-12-25T18:10:00.000Z', updatedAt: '2026-12-25T18:10:05.000Z' } } });
+  f.write(NEW_JOB, { ...f.newRaw, createdAt: '2026-12-25T18:20:00.000Z' });
+  await bg.reconcile();
+  assert.equal(bg.getSnapshot().roster.find(e => e.id === OLD_JOB).resumedAs.id, NEW_JOB);
+  f.write(OTHER_JOB, { cwd: f.cwd, state: 'stopped', sessionId: OTHER_SID, copiedFromSessionId: OLD_SID,
+    createdAt: '2026-12-25T18:10:00.000Z', updatedAt: '2026-12-25T18:30:00.000Z' });
+  await bg.reconcile();
+  assert.equal(bg.getSnapshot().roster.find(e => e.id === OLD_JOB).resumedAs.id, NEW_JOB, 'stopping an older copy must not replace the newer successor');
+});
+
+test('1460 R1 copies without a creation time are ambiguous and link nothing', async t => {
+  const OTHER_JOB = 'bbbbbbbb', OTHER_SID = 'bbbbbbbb-1111-4111-8111-111111111111';
+  fixture(t, { extraJobs: { [OTHER_JOB]: { state: 'working', sessionId: OTHER_SID, copiedFromSessionId: OLD_SID, updatedAt: '2026-12-25T18:40:00.000Z' } } });
+  await bg.reconcile();
+  assert.equal(bg.getSnapshot().roster.find(e => e.id === OLD_JOB).resumedAs, undefined);
+});
+
+test('1460 R4 a late replacement attach keeps the tab the user selected meanwhile', async t => {
+  const item = { sessionId: OLD_SID, projectPath: '/project', bg: true, attachJobId: OLD_JOB, active: true };
+  const h = setup(t, { [OLD_SID]: [] }, { savedEntries: [item] });
+  const attached = [];
+  h.dom.window.attachResumedJob = (target, flags) => { attached.push(flags); return true; };
+  h.ctx.savedItem = item;
+  vm.runInContext('skippedWorkingSetEntries.set(savedItem.sessionId, { item: savedItem, index: 0 });', h.ctx, { filename: __filename });
+  let reply;
+  h.ctx.api.restoreBackgroundJob = () => new Promise(resolve => { reply = resolve; });
+  const pending = h.app.prepareBackgroundRestore(h.rows.get(OLD_SID), item);
+  await new Promise(resolve => setImmediate(resolve));
+  vm.runInContext("activeSessionId = 'user-tab';", h.ctx, { filename: __filename });
+  reply({ action: 'retire', jobId: OLD_JOB, resumedAs: { id: NEW_JOB } });
+  await pending;
+  assert.equal(attached.length, 1);
+  const shows = attached[0].activate !== false && (attached[0].activeFrom === undefined || attached[0].activeFrom === 'user-tab');
+  assert.equal(shows, false, 'the replacement must not take focus from the tab the user selected');
+});
+
+test('1460 R4 a replacement still takes focus when nothing changed since restore started', async t => {
+  const item = { sessionId: OLD_SID, projectPath: '/project', bg: true, attachJobId: OLD_JOB, active: true };
+  const h = setup(t, { [OLD_SID]: [] }, { savedEntries: [item] });
+  const attached = [];
+  h.dom.window.attachResumedJob = (target, flags) => { attached.push(flags); return true; };
+  h.ctx.savedItem = item;
+  vm.runInContext('skippedWorkingSetEntries.set(savedItem.sessionId, { item: savedItem, index: 0 });', h.ctx, { filename: __filename });
+  h.ctx.api.restoreBackgroundJob = async () => ({ action: 'retire', jobId: OLD_JOB, resumedAs: { id: NEW_JOB } });
+  await h.app.prepareBackgroundRestore(h.rows.get(OLD_SID), item);
+  assert.equal(attached[0].activate, true);
+  assert.equal(attached[0].activeFrom, vm.runInContext('activeSessionId', h.ctx));
 });

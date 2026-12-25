@@ -581,6 +581,26 @@ const rekeySessionMeta = db.transaction((oldId, newId, title) => {
   recordPinChange([oldId, newId], target?.starred ? 1 : 0, values.starred ? 1 : 0, 'rekey');
 });
 
+const copySessionMeta = db.transaction((oldId, newId, title) => {
+  if (oldId === newId) return;
+  const original = stmts.get.get(oldId);
+  if (!original) return;
+  const target = stmts.get.get(newId);
+  const values = {};
+  for (const field of ['name', 'starred', 'archived']) {
+    const from = metaFieldGet.get(oldId, field), to = metaFieldGet.get(newId, field);
+    const sourceSet = field === 'name' ? (from ? from.source === 'user' : !!original.name && original.name !== title) : !!(from || original[field]);
+    const targetSet = to?.source === 'user' && (to.revision || 0) > 0;
+    const copy = sourceSet && !targetSet;
+    values[field] = copy ? original[field] : target?.[field] ?? (field === 'name' ? null : 0);
+    if (copy) setMetaField(newId, field, from?.revision ?? 0, from?.source || 'user', from?.transcriptTitle ?? null, from?.updatedAt ?? null);
+  }
+  db.prepare(`INSERT INTO session_meta (sessionId, name, starred, archived) VALUES (?, ?, ?, ?)
+    ON CONFLICT(sessionId) DO UPDATE SET name = excluded.name, starred = excluded.starred, archived = excluded.archived`)
+    .run(newId, values.name, values.starred, values.archived);
+  recordPinChange([oldId, newId], target?.starred ? 1 : 0, values.starred ? 1 : 0, 'copy');
+});
+
 function getMeta(sessionId, withNameSource = false) {
   if (withNameSource) return metaGetWithNameSource.get(sessionId) || null;
   return stmts.get.get(sessionId) || null;
@@ -1248,7 +1268,7 @@ return {
   projectDeletion,
   beginSearchEntry, appendSearchBody, publishSearchEntry,
   connection: db, transact, chunkUnit, changeCount: totalChanges, measurements: () => measured.slice(), nextChunkSize: () => chunkSize,
-  rekeySessionMeta,
+  rekeySessionMeta, copySessionMeta,
   getMeta, getAllMeta, setName, toggleStar, setStarred, setArchived,
   isCachePopulated, getAllCached, getCachedByFolder, getCachedMissingEntrypoint, setCachedEntrypoints, getCachedByParent, getCachedFolder, getCachedSession, upsertCachedSessions,
   touchCachedModified: (sessionId, modified, fileMtime = modified) => stmts.cacheTouchModified.run(modified, fileMtime, sessionId),

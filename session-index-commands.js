@@ -240,6 +240,10 @@ function createWriterCommands(db) {
       const row = db.getCachedSession(from);
       db.rekeySessionMeta(from, to, row?.customTitle || row?.aiTitle || row?.summary);
     },
+    copySessionMeta(from, to) {
+      const row = db.getCachedSession(from);
+      db.copySessionMeta(from, to, row?.customTitle || row?.aiTitle || row?.summary);
+    },
     hideProject(entry, kind, scope, proof) {
       guard([scope ? { alias: scope.alias, projectPath: entryProject(entry).projectPath } : entryProject(entry)], proof);
       const global = db.getSetting('global') || {};

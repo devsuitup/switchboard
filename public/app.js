@@ -702,6 +702,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   let pollStarted = false;
   let cancelled = false;
   const polls = prepareBackgroundRestore.polls ||= new Map();
+  const startedFrom = activeSessionId;
   const token = {};
   polls.set(item.sessionId, token);
   const firstAt = Date.now();
@@ -804,7 +805,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     clearAppNotice(id);
     if (result.reason) reportEnded(result.reason);
     const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
-    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active });
+    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active, activeFrom: startedFrom });
     schedulePersistWorkingSet();
     return interactive ? { retired: true } : null;
   }

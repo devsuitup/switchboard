@@ -350,32 +350,41 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   `copiedFromSessionId` = the copied session. parseJobState exposes it as `copiedFromSessionId`
   (UUID-validated, lowercased). The new session has no transcript until its first prompt
   (`detail: "(idle — send a prompt to start)"`, no linkScanPath), measured 2026-12-25.
-- Supersession reuses #1455's link: resumedJob(id) falls back to copiedSuccessor(id) — the newest
-  (updatedAt) other cached job whose copiedFromSessionId equals this job's sessionId and whose own
-  sessionId differs. The saved resumedBgJob:<id> record still wins. Consequences are #1455's: Resumed
+- Supersession reuses #1455's link: resumedJob(id) falls back to copiedSuccessor(id) — among other
+  cached jobs whose copiedFromSessionId equals this job's sessionId (and whose own sessionId differs),
+  the one with the newest `createdAt`. updatedAt is not used: stopping an older copy bumps it and
+  would retarget the link. Several copies where any lacks a parsable createdAt are ambiguous and
+  derive no link. The saved resumedBgJob:<id> record still wins. Consequences are #1455's: Resumed
   as, no resume offer, cleared detail, already-resumed before Respawn, restore retire with resumedAs.
-  It is derived from the job cache, so it holds only while both job directories exist; nothing is
-  persisted for it.
-- Metadata carry-over: readJob calls ctx.carrySessionMeta(from, to) once per from>to pair per
-  service generation (failures are retried on the next read). main wires it to
-  writer.rekeySessionMeta, the #639 copy: name/star/archive with per-field revisions, so a repeat
-  is a no-op and a later unpin or rename of the new session wins. A legacy target row (no field
-  revision) that already exists keeps its values on ties. A successful carry calls the jobs
-  listeners directly (the jobs projection did not change) so main sends projects-changed.
+  It is derived from the job cache, so it holds only while the job directories exist.
+- Metadata carry-over happens once per copy, durably: readJob calls ctx.carrySessionMeta(from, to)
+  unless settings hold carriedBgCopy:<new job id> = {from, to}; on success that record is written
+  through the serialized settings writer (swept like resumedBgJob when the job directory and roster
+  entry are gone). An in-memory from>to set prevents repeats within a generation; a failure is
+  retried on the next read. Without the record a restart would re-copy later edits of the old
+  session over the new one.
+- main wires it to writer.copySessionMeta (session-index-store copySessionMeta), not #639's
+  rekeySessionMeta. Per field (name, starred, archived): copied when the source holds a value
+  (a user rename, or a star/archive value or field row) and the target has no user edit (no
+  session_meta_fields row with source user and revision > 0). Row existence alone is not intent:
+  indexing can create the target's row with default starred=0 and a transcript name. Copied fields
+  keep the source revision/source; the pin log records source=copy. A successful carry calls the
+  jobs listeners directly (the jobs projection did not change) so main sends projects-changed.
 - Sidebar: the old row keeps its own row and pin; with a live (hosted, not stale) replacement in the
   roster, the row gets a session-resumed-attach-btn that calls attachResumedJob(resumedAs)
   (agents-view.js), i.e. attachBgAgent on the new entry. This is the route to the new job before
   its first prompt. The old row is not merged into the new conversation: no continued-in record
   links them, and #639's graph is not extended.
 - Restore: a retire result attaches the replacement through attachResumedJob with
-  {automatic, fromRestore, activate: item.active}; the replacement comes from result.resumedAs or
-  the roster entry of result.jobId. attachBgAgent(entry, flags) skips view switching when flags are
-  given. Not attached when the roster is not loaded yet or the worker is not live; the old entry
-  is still removed.
+  {automatic, fromRestore, activate: item.active, activeFrom: <active tab when
+  prepareBackgroundRestore started>}, so openSessionNow's mayShow keeps a tab the user selected
+  meanwhile. The replacement comes from result.resumedAs or the roster entry of result.jobId.
+  attachBgAgent(entry, flags) skips view switching when flags are given. Not attached when the
+  roster is not loaded yet or the worker is not live; the old entry is still removed.
 - Not covered: an interactive (non-job) source session gets the metadata carry-over but no
   Resumed as row, since there is no old job row.
 - Tests: test/bg-agents-1460.test.js (service with real job files, main wiring source check,
-  sidebar and restore renderer, SQLite rekey contract).
+  sidebar and restore renderer, SQLite copy contract, restart with the real store).
 
 ## Agents confirmations and detail buttons (#565)
 
