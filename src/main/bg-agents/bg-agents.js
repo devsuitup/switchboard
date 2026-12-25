@@ -52,7 +52,7 @@ let setSetting = null;
 let deleteSetting = null;
 let listSettingKeys = () => [];
 let carrySessionMeta = null;
-const carriedCopies = new Set();
+const carryRuns = new Map();
 const carriedKey = id => 'carriedBgCopy:' + id;
 let dismissalWrites = Promise.resolve();
 const failedStops = new Map();
@@ -297,23 +297,33 @@ function readJob(id, record) {
 }
 
 // see .ai/contexts/bg-agents.md ("Sessions copied by the daemon (#1460)")
-function carryCopiedSession(id, job) {
+function carryCopiedSession(id, job, chain = new Set()) {
   const from = job.copiedFromSessionId, to = job.sessionId?.toLowerCase();
-  if (!carrySessionMeta || !from || !to || from === to || carriedCopies.has(from + '>' + to)) return;
-  const key = from + '>' + to, carry = carrySessionMeta, save = setSetting, gen = generation;
-  carriedCopies.add(key);
+  if (!carrySessionMeta || !from || !to || from === to || chain.has(to)) return Promise.resolve();
+  const key = from + '>' + to;
+  if (carryRuns.has(key)) return carryRuns.get(key);
   const done = getSetting(carriedKey(id));
-  if (done?.from === from && done?.to === to) return;
-  Promise.resolve().then(() => carry(from, to)).then(() => {
+  if (done?.from === from && done?.to === to) {
+    carryRuns.set(key, Promise.resolve());
+    return carryRuns.get(key);
+  }
+  const carry = carrySessionMeta, save = setSetting, gen = generation;
+  const run = Promise.resolve().then(() => {
+    const parent = [...jobs].find(([otherId, other]) => otherId !== id && other.sessionId?.toLowerCase() === from && other.copiedFromSessionId);
+    return parent && carryCopiedSession(parent[0], parent[1], new Set([...chain, to]));
+  }).then(() => carry(from, to)).then(() => {
     if (save) {
       dismissalWrites = dismissalWrites.catch(() => {}).then(() => save(carriedKey(id), { from, to }));
       dismissalWrites.catch(error => log.warn('[bg-agents] cannot record carried metadata: ' + error.message));
     }
     if (gen === generation && started) emitJobsChanged();
-  }, error => {
-    if (gen === generation) carriedCopies.delete(key);
+  });
+  run.catch(error => {
+    if (gen === generation && carryRuns.get(key) === run) carryRuns.delete(key);
     log.warn('[bg-agents] cannot carry metadata of ' + from + ' to ' + to + ': ' + error.message);
   });
+  carryRuns.set(key, run);
+  return run;
 }
 
 function watchJob(id) {
@@ -378,7 +388,7 @@ function stop() {
   resumeOffers.clear();
   resumePlanMemo.clear();
   resumedJobs.clear();
-  carriedCopies.clear();
+  carryRuns.clear();
   invalidDismissals.clear();
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   if (jobsFlushTimer) { clearTimeout(jobsFlushTimer); jobsFlushTimer = null; }

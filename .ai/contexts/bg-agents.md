@@ -360,8 +360,12 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Metadata carry-over happens once per copy, durably: readJob calls ctx.carrySessionMeta(from, to)
   unless settings hold carriedBgCopy:<new job id> = {from, to}; on success that record is written
   through the serialized settings writer (swept like resumedBgJob when the job directory and roster
-  entry are gone). An in-memory from>to set prevents repeats within a generation; a failure is
-  retried on the next read. Without the record a restart would re-copy later edits of the old
+  entry are gone). An in-memory map of from>to runs prevents repeats within a generation; a failure
+  is retried on the next read. Chains (C copied from B, B copied from A) carry from the root: before
+  copying from>to, the run awaits the carry of the cached job whose sessionId is `from` and that is
+  itself a copy, so C is never recorded done before B holds A's metadata, whatever the read order
+  (syncJobWatchers reads job directories sorted by ID). The parent lookup runs after the synchronous
+  directory sweep; a parent job directory that appears only later is not waited for. Without the record a restart would re-copy later edits of the old
   session over the new one.
 - main wires it to writer.copySessionMeta (session-index-store copySessionMeta), not #639's
   rekeySessionMeta. Per field (name, starred, archived): copied when the source holds a value

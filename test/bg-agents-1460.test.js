@@ -313,3 +313,22 @@ test('1460 R4 a replacement still takes focus when nothing changed since restore
   assert.equal(attached[0].activate, true);
   assert.equal(attached[0].activeFrom, vm.runInContext('activeSessionId', h.ctx));
 });
+
+test('1460 a copy of a copy inherits the root metadata whatever the read order, across restarts', storeSupported, async t => {
+  const { db, carry } = store(t);
+  const CHILD_JOB = '11111111', CHILD_SID = '11111111-2222-4333-8444-555555555555';
+  db.setStarred([OLD_SID], true);
+  db.setName([OLD_SID], 'root name', 'user');
+  const f = fixture(t, { carry: async (from, to) => carry(from, to),
+    extraJobs: { [CHILD_JOB]: { state: 'working', sessionId: CHILD_SID, copiedFromSessionId: NEW_SID, createdAt: '2026-12-25T18:40:00.000Z' } } });
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+  await bg.reconcile();
+  await settle();
+  assert.equal(db.getMeta(NEW_SID)?.starred, 1, 'the intermediate copy inherits the root pin');
+  assert.equal(db.getMeta(CHILD_SID)?.starred, 1, 'the copy of the copy inherits the root pin');
+  assert.equal(db.getMeta(CHILD_SID)?.name, 'root name');
+  bg.stop(); bg.init(f.options); bg.start();
+  await bg.reconcile();
+  await settle();
+  assert.equal(db.getMeta(CHILD_SID)?.starred, 1, 'the chain stays converged after restart');
+});
