@@ -195,7 +195,7 @@ test('1454 background resume uses the dispatch launcher login shell and environm
   assert.equal(launch.options.env.KEEP, 'yes');
 });
 
-for (const state of ['failed', 'stopped']) test('1454 ' + state + ' row offers resume without first calling respawn', async t => {
+for (const state of ['failed', 'stopped', 'done']) test('1454 ' + state + ' row offers resume without first calling respawn', async t => {
   const f = fixture(t);
   f.raw.state = state; f.write();
   await bg.reconcile();
@@ -289,7 +289,7 @@ for (const consent of [false, true]) test('1454 repeat Respawn warns before clon
   if (consent) assert.equal(calls[1].options.confirmResumed, true);
 });
 
-for (const carrier of ['descriptor', 'cli-pid', 'unknown-processes', 'missing-transcript', 'done']) test('1454 no resume offer with ' + carrier, async t => {
+for (const carrier of ['descriptor', 'cli-pid', 'unknown-processes', 'missing-transcript', 'running']) test('1454 no resume offer with ' + carrier, async t => {
   const f = fixture(t);
   if (carrier === 'descriptor') f.descriptors.push({ kind: 'bg', jobId: ID, sessionId: SID, pid: 123 });
   if (carrier === 'cli-pid') {
@@ -300,7 +300,7 @@ for (const carrier of ['descriptor', 'cli-pid', 'unknown-processes', 'missing-tr
   }
   if (carrier === 'unknown-processes') f.options.cliSessionState.readAllDescriptors = () => { throw new Error('unreadable'); };
   if (carrier === 'missing-transcript') fs.unlinkSync(f.transcript);
-  if (carrier === 'done') { f.raw.state = 'done'; f.write(); }
+  if (carrier === 'running') { f.raw.state = 'running'; f.write(); }
   await bg.reconcile();
   assert.equal(bg.getSnapshot().roster.find(e => e.id === ID).resume, undefined);
   assert.equal((await f.verb('resume-background')).ok, false);
@@ -423,3 +423,63 @@ for (const missing of [false, true]) test('1454 unchanged rebuilds reuse the res
   await bg.reconcile();
   assert.equal(bg.getSnapshot().roster.find(entry => entry.id === ID).resume, undefined, 'new state revision must invalidate the plan');
 });
+
+for (const state of ['done', 'stopped']) {
+  for (const liveness of ['unknown', 'dead']) test('1459 startup offers own transcript for ' + state + '/' + liveness, async t => {
+    const f = fixture(t);
+    f.raw.state = state; f.write();
+    if (liveness === 'dead') {
+      const check = bg.conversationCheck;
+      t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+    }
+    const result = await f.restore();
+    assert.deepEqual(result.resume, { sessionId: SID, cwd: f.cwd }, 'startup must offer the ended jobs own transcript');
+    assert.equal(result.action, 'refuse');
+    assert.equal(result.code, 'background-resume-available');
+    assert.equal(f.calls.filter(c => c.argv[0] === 'respawn').length, state === 'done' && liveness === 'dead' ? 1 : 0);
+    assert.equal(f.calls.some(c => c.argv[0] === '--bg'), false, 'startup must not submit transcript recovery');
+    const h = setup(t, { [SID]: [], [OLD]: [] });
+    h.ctx.api.restoreBackgroundJob = async () => result;
+    await h.app.prepareBackgroundRestore(h.rows.get(SID), { sessionId: SID, projectPath: f.cwd, bg: true, attachJobId: ID });
+    assert.match(h.dom.window.document.body.textContent, /Resume in background/);
+  });
+  for (const liveness of ['unknown', 'dead']) test('1459 startup names replacement for resumed ' + state + '/' + liveness, async t => {
+    const f = fixture(t);
+    assert.equal((await f.verb('resume-background')).ok, true);
+    f.raw.state = state; f.write();
+    f.boot(); await bg.reconcile();
+    if (liveness === 'dead') {
+      const check = bg.conversationCheck;
+      t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+    }
+    const result = await f.restore();
+    assert.equal(result.action, 'retire', 'resumed ended entry must retire');
+    assert.match(result.reason, /Resumed as resumed worker \(abcdef12\)/);
+    assert.equal(f.calls.some(c => c.argv[0] === 'respawn'), false, 'replacement must prevent another launch');
+  });
+}
+
+for (const guard of ['bg-descriptor', 'interactive-descriptor', 'cli-pid', 'attached', 'unknown-processes', 'missing-transcript', 'invalid-session', 'relative-cwd', 'missing-cwd', 'file-cwd']) {
+  test('1459 done resume stays unavailable with ' + guard, async t => {
+    const f = fixture(t);
+    f.raw.state = 'done';
+    if (guard === 'bg-descriptor') f.descriptors.push({ kind: 'bg', jobId: ID, sessionId: SID, pid: 123 });
+    if (guard === 'interactive-descriptor') f.descriptors.push({ kind: 'interactive', sessionId: SID, pid: 123 });
+    if (guard === 'cli-pid') {
+      const runner = f.options.runClaude;
+      f.options.runClaude = async (argv, opts) => argv[0] === 'agents'
+        ? { code: 0, stdout: JSON.stringify([{ kind: 'background', id: ID, sessionId: SID, state: 'done', pid: 123 }]), stderr: '' } : runner(argv, opts);
+    }
+    if (guard === 'attached') f.options.isAttachedHere = id => id === ID;
+    if (guard === 'unknown-processes') f.options.cliSessionState.readAllDescriptors = () => { throw new Error('unreadable'); };
+    if (guard === 'missing-transcript') fs.unlinkSync(f.transcript);
+    if (guard === 'invalid-session') { f.raw.sessionId = 'invalid'; delete f.raw.linkScanPath; delete f.raw.resumeSessionId; }
+    if (guard === 'relative-cwd') f.raw.cwd = 'relative-project';
+    if (guard === 'missing-cwd') f.raw.cwd = path.join(f.dir, 'missing');
+    if (guard === 'file-cwd') f.raw.cwd = f.transcript;
+    f.write(); f.boot(); await bg.reconcile();
+    assert.equal(bg.getSnapshot().roster.find(e => e.id === ID).resume, undefined);
+    assert.equal((await f.verb('resume-background')).ok, false);
+    assert.equal(f.calls.some(c => c.argv[0] === '--bg'), false);
+  });
+}

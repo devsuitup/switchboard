@@ -22,16 +22,19 @@ attach tabs were saved, including tabs opened from the Agents view: a live
 worker is attached, a dead working, done, running or failed job is respawned as
 the same job and then attached, and a dead blocked or stopped job is never
 restarted automatically: a blocked job's notice offers **Respawn**, and a
-stopped job is removed from your open sessions and counted in one notice. The restore modes,
+stopped job offers **Resume in background** when its transcript is available and no
+process holds it. Otherwise it is removed from your open sessions and counted in one notice. The restore modes,
 notices, retries and recovery actions are described in
 [Session Restore — Background sessions](session-restore.md#background-sessions).
 
-## Resume from a failed or stopped job
+## Resume from a failed, stopped or done job
 
-A failed or stopped job with no observed live process and an existing transcript
+A failed, stopped or done job with no observed live process and an existing transcript
 has a **Resume in background** action in Agents and on its sidebar row. It is also
 offered when startup restore refuses with "worker liveness unknown — not respawned",
-and after Respawn fails, regardless of the CLI error text.
+and after Respawn fails, regardless of the CLI error text. A stopped job whose worker
+is confirmed dead also offers recovery at startup. Done jobs with a dead worker keep
+their automatic Respawn behavior; if that fails, the transcript recovery is offered.
 
 This **continues from this job's transcript in a new background session**. It creates
 new job and session IDs. The chooser puts this transcript before older conversation

@@ -300,7 +300,11 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       if (check.workerLiveness === 'dead') {
         const gone = { workerGone: true, ...(['stopped', 'done'].includes(check.state) ? { ended: true } : {}) };
         if (attachOnly) return { ...refuse('worker is not live — not attached'), ...gone };
-        if (!['working', 'done', 'running', 'failed'].includes(check.state)) return { ...refuse(check.state + ' job was not respawned automatically', 'respawn'), ...gone };
+        if (!['working', 'done', 'running', 'failed'].includes(check.state)) {
+          const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+          return { ...recoveryResult(check.state + ' job was not respawned automatically', offer), recovery: 'respawn',
+            ...gone, ...(offer?.resume ? { ended: false } : {}) };
+        }
         const result = await respawnForHandoff(job);
         if (result.ok && !result.attached && job.state === 'done' && tasks?.valid && tasks.queued > 0) {
           const after = await bgAgents.conversationCheck(job.id, { workerLiveness: 'all' });

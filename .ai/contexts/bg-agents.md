@@ -281,13 +281,13 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   #1090 refusal even for done/stopped/failed. Its UI must not promise Stop then Delete suffices.
   Admission/incarnation ownership must survive composition, and a pinned attachment must detach only after death.
 
-## Resume from an unhosted job's transcript (#1454)
+## Resume from an unhosted job's transcript (#1454, #1459)
 
-- Failed and stopped background jobs offer Resume in background when the roster has known
+- Failed, stopped and done background jobs offer Resume in background when the roster has known
   descriptor reads, no observed live carrier, no hosting and no local attachment. This reuses
   #1447's processesKnown/hasLiveProcess signals (descriptor, conversation PID, CLI PID and
   daemon/process-table worker evidence). Unknown worker liveness alone does not exclude an
-  otherwise eligible failed/stopped row. Running/working/blocked/done jobs do not qualify.
+  otherwise eligible failed/stopped/done row. Running/working/blocked jobs do not qualify.
 - Eligibility also requires a readable job record, valid transcript UUID, absolute existing
   cwd and existing transcript file. backgroundResumePlan checks linkScanPath, the indexed
   resolver and the cwd's encoded projects folder. The offered UUID/cwd are checked again
@@ -302,6 +302,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   different jobs directory prevents reuse; process evidence is still refreshed.
 - The action appears in Agents details and the sidebar row, on startup restore's
   "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
+  A dead stopped worker also returns the offer or retires with its replacement name/ID.
+  An offered resume clears ended so startup keeps the actionable notice instead of removing
+  the saved entry as finished. Without an offer, stopped jobs retain their ended behavior.
+  Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
+  Respawn can offer transcript recovery. Existing completed/superseded retirement is unchanged.
   The internal code is background-resume-available; stderr is preserved for the error display
   but never determines eligibility. No particular claude respawn diagnostic is assumed.
   Startup never submits this fallback automatically. The pure verb availability map always
@@ -437,7 +442,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Restore outcomes share Restore:background with one Dismiss and per-member session name/ID, cwd, job ID and final
   reason in Details. Success removes only that member; an empty group disappears. workerGone is
   informational/expiring unless this preparation respawned.
-- Main marks dead stopped/done refusals ended. Automatic preparation releases them only without
+- Main marks dead stopped/done refusals ended, except when a stopped job offers transcript recovery.
+  Automatic preparation releases ended entries only without
   interactive/onRefused/attachOnly/respawn/unusable-first-state conditions; reports Restore:ended alongside missing
   jobs and reasoned queued retirement. Dead done still tries automatic recovery first; other retirement is silent.
 - A sole failed member retains Attach after descriptor loss/failed attach, or explicit Respawn recovery; strongest
