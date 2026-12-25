@@ -104,24 +104,30 @@ async function chooseRefusedBackground(session, heldId, refused, { choose, descr
   const detail = value => [active(value),
     Number.isFinite(value.messageCount) && value.messageCount >= 0 ? value.messageCount + (value.messageCount === 1 ? ' message' : ' messages') : null,
     time(value) < time(held) && 'older than the background session'].filter(Boolean).join(' · ');
-  const reason = 'The background session was not restored. ' + String(refused.reason || 'No reason was given').replace(/\.$/, '') + '.';
+  const reason = refused.reason ? 'The background session was not restored. ' + String(refused.reason).replace(/\.$/, '') + '.'
+    : 'Choose how to continue this background session.';
   const lost = refused.code === 'background-resume-available' || !!refused.resume;
-  const note = (lost && refused.resume ? "Resume in background continues from this job's transcript in a new background session. " : refused.recovery === 'respawn' ? 'Respawn restarts that job and attaches to it. ' : '')
+  const note = (lost && refused.resume ? "Resume in background continues from this job's transcript in a new background session. " : '')
+    + (refused.recovery === 'respawn' ? 'Respawn restarts that job and attaches to it. ' : '')
     + 'Opening another part resumes that copy: it does not hold the background session\'s work, and new work there stays separate.';
   const options = [
     ...(!lost || refused.resume ? [{ id: 'background', label: lost ? 'Resume in background' : refused.recovery === 'respawn' ? 'Respawn the background session' : 'Try the background session again',
       session: held, detail: ["This job's own transcript", refused.jobId && 'job ' + refused.jobId, active(held)].filter(Boolean).join(' · ') }] : []),
+    ...(lost && refused.resume && refused.recovery === 'respawn' ? [{ id: 'respawn', label: 'Respawn the background session',
+      session: held, detail: 'Restart this job and attach to it' }] : []),
     ...parts.map(value => ({ id: 'part:' + value.sessionId, label: 'Open "' + value.label + '" instead', session: value, detail: detail(value) })),
   ];
-  const answer = await choose({ title: 'Background session not restored',
+  const answer = await choose({ title: refused.reason ? 'Background session not restored' : 'Continue background session',
     message: ['"' + held.label + '" continued in a background session.', reason, note],
     messageParts: [['"', { session: held, label: held.label }, '" continued in a background session.'], reason, note],
     options, selectedId: options[0]?.id, confirmLabel: 'Continue', sessions: [held, ...parts] });
   const selected = options.find(option => option.id === answer?.choice);
-  return !selected ? null : selected.id === 'background' ? { background: true } : { sessionId: selected.session.sessionId };
+  return !selected ? null : selected.id === 'respawn' ? { background: true, respawn: true }
+    : selected.id === 'background' ? { background: true } : { sessionId: selected.session.sessionId };
 }
 
-async function offerBackgroundResume(result, session, jobId) {
+async function offerBackgroundResume(result, session, jobId, onRespawn = () => respawnBackgroundJob(jobId),
+  onPart = sessionId => openSession(rowHeadSession(session, sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId })) {
   if (!result?.resume && result?.code !== 'background-resume-available') return false;
   if (!result.resume) {
     showAppNotice({ id: 'background-resume:' + jobId, message: result.error || result.reason, sessions: [session] });
@@ -130,8 +136,9 @@ async function offerBackgroundResume(result, session, jobId) {
   const choice = await chooseRefusedBackground(session, result.resume.sessionId,
     { ...result, jobId, reason: result.error || result.reason }, { choose: question => appChoose(question) });
   if (!choice) return true;
+  if (choice.respawn) { await onRespawn(); return true; }
   if (!choice.background) {
-    await openSession(rowHeadSession(session, choice.sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId });
+    await onPart(choice.sessionId);
     return true;
   }
   let resumed;

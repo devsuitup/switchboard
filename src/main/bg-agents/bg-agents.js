@@ -690,7 +690,7 @@ function resumedJob(id) {
 }
 
 function resumeEligible(entry) {
-  return entry?.kind === 'background' && ['failed', 'stopped'].includes(entry.state)
+  return entry?.kind === 'background' && ['failed', 'stopped', 'done'].includes(entry.state)
     && entry.processesKnown && !entry.hasLiveProcess && !entry.hosted && !entry.attachedHere;
 }
 
