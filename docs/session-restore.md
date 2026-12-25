@@ -50,7 +50,12 @@ A live worker is attached. A working, done, running or failed job proven dead is
 with the same conversation and name, then attached, unless a live continuation holds it. Background restore never
 opens an interactive `--resume` tab or sends `/bg`. A stopped job is not
 respawned automatically: at startup it is removed from your open sessions, and one notice says how many
-ended jobs were removed, with their names under **Details**. Its conversation stays in the sidebar. A dead
+ended jobs were removed, with their names under **Details**. For a single job whose transcript is available
+and no process holds it, that informational notice offers **Resume in background**;
+the chooser also keeps **Respawn**, and cancelling it keeps the notice available.
+When the notice groups two or more jobs, it has no Resume button and says
+**Resume them from the Agents view**. The entry stays removed, so the notice does not
+return on the next launch. Its conversation stays in the sidebar. A dead
 blocked job is not respawned either: a notice that goes away by itself offers **Respawn**, which checks
 worker liveness and continuations again before restarting it; a deleted, unowned continuation does not prevent
 recovery.
@@ -100,9 +105,13 @@ be restored: only your choice opens the other part. Nothing is asked at launch.
 
 Opening the row asks **Background session not restored**, once, with:
 
+- **Resume in background**, when the job has a usable transcript and no observed
+  live process: continues from that transcript in a new background session.
 - **Respawn the background session**: restarts that job and attaches to it.
+  A stopped job with a dead worker keeps this choice alongside **Resume in background**.
   When it cannot be respawned, the choice reads **Try the background session
-  again**.
+  again**. A done job with unknown worker liveness and no usable transcript offer
+  keeps this retry choice; it is not offered Respawn.
 - **Open "name" instead**, for each other part, with its last activity and
   whether it is older than the background session. The part is resumed as it
   is, without the background session's work. The background tab leaves the
@@ -111,7 +120,8 @@ Opening the row asks **Background session not restored**, once, with:
 
 The opened part is remembered (`chosenPart` in its saved entry, the id it was chosen over) and restored
 directly at later launches. The same question appears when the background session was not in the saved
-set. A part chosen this way still follows its own later continuations. A row with a single part keeps the notice and its
+set. Clicking Resume on an ordinary finished row instead asks **Continue background
+session**, without reporting a restore failure. A part chosen this way still follows its own later continuations. A row with a single part keeps the notice and its
 **Respawn** button. A reload reattaches a part that is still running here, and
 otherwise leaves these rows to the saved set.
 

@@ -295,12 +295,20 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
         admission = projectOperationGate.tryAdmit(item.projectPath);
         if (!admission) return refuse(PROJECT_OPERATION_ERROR);
       }
-      if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') return recoveryResult(
-        'worker liveness unknown — not respawned', await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan }));
+      if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') {
+        const reason = 'worker liveness unknown — not respawned';
+        const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+        return offer?.resume || offer?.resumedAs ? recoveryResult(reason, offer)
+          : refuse(reason, check.state === 'stopped' ? 'respawn' : undefined);
+      }
       if (check.workerLiveness === 'dead') {
         const gone = { workerGone: true, ...(['stopped', 'done'].includes(check.state) ? { ended: true } : {}) };
         if (attachOnly) return { ...refuse('worker is not live — not attached'), ...gone };
-        if (!['working', 'done', 'running', 'failed'].includes(check.state)) return { ...refuse(check.state + ' job was not respawned automatically', 'respawn'), ...gone };
+        if (!['working', 'done', 'running', 'failed'].includes(check.state)) {
+          const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+          const reason = check.state + ' job was not respawned automatically';
+          return { ...(offer?.resume || offer?.resumedAs ? recoveryResult(reason, offer) : refuse(reason)), recovery: 'respawn', ...gone };
+        }
         const result = await respawnForHandoff(job);
         if (result.ok && !result.attached && job.state === 'done' && tasks?.valid && tasks.queued > 0) {
           const after = await bgAgents.conversationCheck(job.id, { workerLiveness: 'all' });
@@ -309,7 +317,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           }
         }
         if (!result.ok) return recoveryResult(result.error, result.resumedAs ? { resumedAs: result.resumedAs }
-          : result.code === 'background-resume-available' ? { code: result.code, resume: result.resume } : undefined);
+          : result.resume ? { code: result.code, resume: result.resume } : undefined);
         return result.attached ? { action: 'attach', sessionId, jobId: job.id }
           : { action: 'respawned-not-attached', jobId: job.id };
       }
