@@ -51,6 +51,8 @@ let getSetting = () => null;
 let setSetting = null;
 let deleteSetting = null;
 let listSettingKeys = () => [];
+let carrySessionMeta = null;
+const carriedCopies = new Set();
 let dismissalWrites = Promise.resolve();
 const failedStops = new Map();
 const resumeOffers = new Map();
@@ -98,6 +100,7 @@ function init(ctx) {
   setSetting = ctx.setSetting || null;
   deleteSetting = ctx.deleteSetting || null;
   listSettingKeys = ctx.listSettingKeys || (() => []);
+  carrySessionMeta = ctx.carrySessionMeta || null;
 }
 
 function onChange(listener) {
@@ -124,12 +127,15 @@ function scheduleJobsChanged() {
       return !previous || ['state', 'name', 'nameSource', 'sessionId', 'transcriptPath'].some(field => previous[field] !== job[field]);
     });
     jobsProjection = next;
-    if (!changed) return;
-    for (const listener of jobsListeners) {
-      try { listener(); } catch (err) { log.warn(`[bg-agents] jobs listener failed: ${err.message}`); }
-    }
+    if (changed) emitJobsChanged();
   }, FLUSH_MS);
   if (typeof jobsFlushTimer.unref === 'function') jobsFlushTimer.unref();
+}
+
+function emitJobsChanged() {
+  for (const listener of jobsListeners) {
+    try { listener(); } catch (err) { log.warn(`[bg-agents] jobs listener failed: ${err.message}`); }
+  }
 }
 
 function getSnapshot() {
@@ -281,12 +287,24 @@ function readJob(id, record) {
     stateMtimeMs = record ? record.stateMtimeMs : fs.statSync(file).mtimeMs;
   } catch {}
   const job = parseJobState(text);
-  if (job) { jobs.set(id, { ...job, stateMtimeMs }); scheduleJobsChanged(); }
+  if (job) { jobs.set(id, { ...job, stateMtimeMs }); scheduleJobsChanged(); carryCopiedSession(job); }
   else {
     const previous = jobs.get(id);
     if (previous) jobs.set(id, { ...previous, stateMtimeMs: null, taskEvidence: { valid: false, at: null, tasks: [], inFlight: null, terminal: false } });
     log.debug(`[bg-agents] ${id}/state.json unreadable, retaining lifecycle with degraded activity`);
   }
+}
+
+// see .ai/contexts/bg-agents.md ("Sessions copied by the daemon (#1460)")
+function carryCopiedSession(job) {
+  const from = job.copiedFromSessionId, to = job.sessionId?.toLowerCase();
+  if (!carrySessionMeta || !from || !to || from === to || carriedCopies.has(from + '>' + to)) return;
+  const key = from + '>' + to, carry = carrySessionMeta, gen = generation;
+  carriedCopies.add(key);
+  Promise.resolve().then(() => carry(from, to)).then(() => { if (gen === generation && started) emitJobsChanged(); }, error => {
+    if (gen === generation) carriedCopies.delete(key);
+    log.warn('[bg-agents] cannot carry metadata of ' + from + ' to ' + to + ': ' + error.message);
+  });
 }
 
 function watchJob(id) {
@@ -351,6 +369,7 @@ function stop() {
   resumeOffers.clear();
   resumePlanMemo.clear();
   resumedJobs.clear();
+  carriedCopies.clear();
   invalidDismissals.clear();
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   if (jobsFlushTimer) { clearTimeout(jobsFlushTimer); jobsFlushTimer = null; }
@@ -683,10 +702,21 @@ function backgroundResumePlan(id, record) {
 }
 
 function resumedJob(id) {
-  const saved = resumedJobs.get(id) || getSetting(resumedKey(id));
+  const saved = resumedJobs.get(id) || getSetting(resumedKey(id)) || copiedSuccessor(id);
   if (!saved || !JOB_ID_RE.test(saved.id || '')) return null;
   const target = roster.find(entry => entry.id === saved.id) || jobs.get(saved.id);
   return { id: saved.id, name: target?.name || saved.name || null };
+}
+
+function copiedSuccessor(id) {
+  const sessionId = jobs.get(id)?.sessionId?.toLowerCase();
+  if (!sessionId) return null;
+  let successor = null;
+  for (const [otherId, job] of jobs) {
+    if (otherId === id || job.copiedFromSessionId !== sessionId || job.sessionId?.toLowerCase() === sessionId) continue;
+    if (!successor || workerTimestamp(job.updatedAt) > workerTimestamp(successor.job.updatedAt)) successor = { id: otherId, job };
+  }
+  return successor && { id: successor.id };
 }
 
 function resumeEligible(entry) {

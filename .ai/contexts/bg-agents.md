@@ -344,6 +344,39 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   across service reinitialization. Electron, real Claude and live-session continuity are NOT
   verified by these tests; the launcher test extracts runClaudeCommand without executing main.js.
 
+## Sessions copied by the daemon (#1460)
+
+- Any `--bg --resume` (CLI or #1454's offer) creates a new job and session whose state.json carries
+  `copiedFromSessionId` = the copied session. parseJobState exposes it as `copiedFromSessionId`
+  (UUID-validated, lowercased). The new session has no transcript until its first prompt
+  (`detail: "(idle — send a prompt to start)"`, no linkScanPath), measured 2026-12-25.
+- Supersession reuses #1455's link: resumedJob(id) falls back to copiedSuccessor(id) — the newest
+  (updatedAt) other cached job whose copiedFromSessionId equals this job's sessionId and whose own
+  sessionId differs. The saved resumedBgJob:<id> record still wins. Consequences are #1455's: Resumed
+  as, no resume offer, cleared detail, already-resumed before Respawn, restore retire with resumedAs.
+  It is derived from the job cache, so it holds only while both job directories exist; nothing is
+  persisted for it.
+- Metadata carry-over: readJob calls ctx.carrySessionMeta(from, to) once per from>to pair per
+  service generation (failures are retried on the next read). main wires it to
+  writer.rekeySessionMeta, the #639 copy: name/star/archive with per-field revisions, so a repeat
+  is a no-op and a later unpin or rename of the new session wins. A legacy target row (no field
+  revision) that already exists keeps its values on ties. A successful carry calls the jobs
+  listeners directly (the jobs projection did not change) so main sends projects-changed.
+- Sidebar: the old row keeps its own row and pin; with a live (hosted, not stale) replacement in the
+  roster, the row gets a session-resumed-attach-btn that calls attachResumedJob(resumedAs)
+  (agents-view.js), i.e. attachBgAgent on the new entry. This is the route to the new job before
+  its first prompt. The old row is not merged into the new conversation: no continued-in record
+  links them, and #639's graph is not extended.
+- Restore: a retire result attaches the replacement through attachResumedJob with
+  {automatic, fromRestore, activate: item.active}; the replacement comes from result.resumedAs or
+  the roster entry of result.jobId. attachBgAgent(entry, flags) skips view switching when flags are
+  given. Not attached when the roster is not loaded yet or the worker is not live; the old entry
+  is still removed.
+- Not covered: an interactive (non-job) source session gets the metadata carry-over but no
+  Resumed as row, since there is no old job row.
+- Tests: test/bg-agents-1460.test.js (service with real job files, main wiring source check,
+  sidebar and restore renderer, SQLite rekey contract).
+
 ## Agents confirmations and detail buttons (#565)
 
 - Stop/Delete await checkBgAgentVerb before appConfirm; refused/rejected checks set agentsVerbErrors without a

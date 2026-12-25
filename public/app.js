@@ -803,6 +803,8 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     release();
     clearAppNotice(id);
     if (result.reason) reportEnded(result.reason);
+    const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
+    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active });
     schedulePersistWorkingSet();
     return interactive ? { retired: true } : null;
   }

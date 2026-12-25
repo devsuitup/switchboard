@@ -4148,6 +4148,7 @@ bgAgents.init({
   log,
   runClaude: runClaudeCommand,
   getSetting, setSetting, deleteSetting, listSettingKeys,
+  carrySessionMeta: (fromId, toId) => writer.rekeySessionMeta(fromId, toId),
   cliSessionState,
   resolveTranscriptPath: (sessionId) => {
     const folder = getCachedFolder(sessionId);
