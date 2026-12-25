@@ -61,6 +61,24 @@ Use Attach on the new job in Agents. Startup never launches this fallback automa
 A failed background resume reports its own error and does not delay a subsequent Respawn.
 If the job record changes outside Switchboard, its resume offer follows the refreshed record.
 
+### A session resumed outside Switchboard
+
+`claude --bg --resume <session> --name <name>` also starts a new job and session; the
+daemon records the session it copied. Switchboard treats that new job like one it
+resumed itself:
+
+- the old job's row shows **Resumed as <name/id>**, stops offering another resume and
+  warns before Respawn;
+- the old session's pin, name and archive state are copied to the new session once,
+  except a pin, name or archive state you already set on the new session. Later changes on
+  either session stay on that session, across restarts;
+- when the same session was resumed more than once, the most recently created copy is the one
+  shown;
+- while the new job has a live worker, the old row has an **Attach** button that opens
+  it, even before its first prompt, when it has no row of its own yet;
+- at startup, an open tab of the old job is replaced by an attach to the new job when that
+  job's worker is live.
+
 ## Opening it
 
 The people icon in the sidebar's filter row, or `Ctrl+Shift+A` (`Cmd+Shift+A`

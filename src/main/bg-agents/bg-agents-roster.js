@@ -63,6 +63,8 @@ function parseJobState(text) {
     nameSource: str(raw.nameSource),
     sessionId: sessionIdFromLinkScanPath(raw.linkScanPath) || sessionIdField(raw.sessionId) || sessionIdField(raw.resumeSessionId),
     transcriptPath: str(raw.linkScanPath),
+    copiedFromSessionId: sessionIdField(raw.copiedFromSessionId),
+    createdAt: str(raw.createdAt) || num(raw.createdAt),
     bridgeSessionId: str(raw.bridgeSessionId),
     taskEvidence: normalizeTaskEvidence(raw),
   };

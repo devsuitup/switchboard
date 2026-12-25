@@ -598,13 +598,15 @@ function renderAgentsView() {
   morphdom(detailEl, nextDetail);
 }
 
-function attachBgAgent(entry) {
-  if (!entry || !agentJobIsLive(entry) || !entry.sessionId) return;
+function attachBgAgent(entry, flags) {
+  if (!entry || !agentJobIsLive(entry) || !entry.sessionId) return false;
   for (const [id, opened] of openSessions) {
     if (opened.attach && !opened.closed && opened.attachJobId === entry.id) {
-      hideAgentsView({ restore: gridViewActive });
-      showSession(id);
-      return;
+      if (!flags) {
+        hideAgentsView({ restore: gridViewActive });
+        showSession(id);
+      }
+      return true;
     }
   }
   let session = sessionMap.get(entry.sessionId);
@@ -612,8 +614,19 @@ function attachBgAgent(entry) {
     session = { sessionId: entry.sessionId, projectPath: entry.cwd, name: entry.name, summary: entry.name || entry.id, firstPrompt: '' };
     sessionMap.set(entry.sessionId, session);
   }
-  if (agentsViewActive && gridViewActive) hideAgentsView();
-  openSession(session, { type: 'attach', jobId: entry.id, cwd: entry.cwd });
+  if (!flags && agentsViewActive && gridViewActive) hideAgentsView();
+  openSession(session, { type: 'attach', jobId: entry.id, cwd: entry.cwd }, flags);
+  return true;
+}
+
+// see .ai/contexts/bg-agents.md ("Sessions copied by the daemon (#1460)")
+function resumedJobEntry(resumedAs) {
+  const entry = resumedAs?.id && bgActivityEntries.get(String(resumedAs.id).toLowerCase());
+  return entry && agentJobIsLive(entry) && entry.sessionId ? entry : null;
+}
+
+function attachResumedJob(resumedAs, flags) {
+  return attachBgAgent(resumedJobEntry(resumedAs), flags);
 }
 
 async function runEndedAgentVerb(verb, key) {

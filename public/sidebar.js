@@ -2562,6 +2562,13 @@ function rebindSidebarEvents(projects) {
       if (entry?.resume && !entry.resumedAs) return runAgentVerb('resume-background', entry);
     };
 
+    const resumedAttachBtn = item.querySelector('.session-resumed-attach-btn');
+    if (resumedAttachBtn) resumedAttachBtn.onclick = (e) => {
+      e.stopPropagation();
+      const entry = window.backgroundRowEntry(session);
+      if (entry?.resumedAs) window.attachResumedJob(entry.resumedAs);
+    };
+
     const dismissBgBtn = item.querySelector('.session-dismiss-bg-btn');
     if (dismissBgBtn) dismissBgBtn.onclick = (e) => {
       e.stopPropagation();
@@ -3085,6 +3092,13 @@ function buildSessionItem(session) {
     const resumed = document.createElement('span');
     resumed.textContent = 'Resumed as ' + (bgEntry.resumedAs.name || '') + ' (' + bgEntry.resumedAs.id + ')';
     info.appendChild(resumed);
+    if (window.resumedJobEntry?.(bgEntry.resumedAs)) {
+      const attach = document.createElement('button');
+      attach.className = 'session-resumed-attach-btn';
+      attach.textContent = 'Attach';
+      attach.title = 'Attach ' + (bgEntry.resumedAs.name ? bgEntry.resumedAs.name + ' (' + bgEntry.resumedAs.id + ')' : bgEntry.resumedAs.id) + ', the background job that continues this session';
+      actions.appendChild(attach);
+    }
   } else if (bgEntry?.resume) {
     const resume = document.createElement('button');
     resume.className = 'session-resume-bg-btn';
