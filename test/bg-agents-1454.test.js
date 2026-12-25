@@ -426,7 +426,7 @@ for (const missing of [false, true]) test('1454 unchanged rebuilds reuse the res
 
 for (const state of ['done', 'stopped']) {
   for (const liveness of ['unknown', 'dead']) test('1459 startup offers own transcript for ' + state + '/' + liveness, async t => {
-    const f = fixture(t);
+    const f = fixture1459(t);
     f.raw.state = state; f.write();
     if (liveness === 'dead') {
       const check = bg.conversationCheck;
@@ -444,7 +444,7 @@ for (const state of ['done', 'stopped']) {
     assert.match(h.dom.window.document.body.textContent, /Resume in background/);
   });
   for (const liveness of ['unknown', 'dead']) test('1459 startup names replacement for resumed ' + state + '/' + liveness, async t => {
-    const f = fixture(t);
+    const f = fixture1459(t);
     assert.equal((await f.verb('resume-background')).ok, true);
     f.raw.state = state; f.write();
     f.boot(); await bg.reconcile();
@@ -461,7 +461,7 @@ for (const state of ['done', 'stopped']) {
 
 for (const guard of ['bg-descriptor', 'interactive-descriptor', 'cli-pid', 'attached', 'unknown-processes', 'missing-transcript', 'invalid-session', 'relative-cwd', 'missing-cwd', 'file-cwd']) {
   test('1459 done resume stays unavailable with ' + guard, async t => {
-    const f = fixture(t);
+    const f = fixture1459(t);
     f.raw.state = 'done';
     if (guard === 'bg-descriptor') f.descriptors.push({ kind: 'bg', jobId: ID, sessionId: SID, pid: 123 });
     if (guard === 'interactive-descriptor') f.descriptors.push({ kind: 'interactive', sessionId: SID, pid: 123 });
@@ -483,3 +483,124 @@ for (const guard of ['bg-descriptor', 'interactive-descriptor', 'cli-pid', 'atta
     assert.equal(f.calls.some(c => c.argv[0] === '--bg'), false);
   });
 }
+
+function fixture1459(t, options) {
+  const f = fixture(t, options);
+  Object.assign(f.raw, { state: 'done', updatedAt: new Date().toISOString(),
+    inFlight: { tasks: 2, queued: 0, kinds: ['session_cron'] }, fan: [] });
+  f.write();
+  return f;
+}
+
+for (const state of ['stopped', 'done']) test('1459 missing transcript preserves refusal chooser for ' + state, async t => {
+  const f = fixture1459(t, { missing: true });
+  f.raw.state = state; f.write();
+  if (state === 'stopped') {
+    const check = bg.conversationCheck;
+    t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  }
+  const result = await f.restore();
+  const h = setup(t, { [SID]: [], [OLD]: [] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  let refused;
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), { sessionId: SID, bg: true, attachJobId: ID, projectPath: f.cwd },
+    { interactive: true, onRefused: value => { refused = value; } });
+  assert.ok(refused, 'missing transcript must reach onRefused');
+  assert.equal(result.code, undefined, 'an unusable offer must not replace the original refusal');
+  assert.equal(result.resume, undefined);
+  assert.equal(result.missing, undefined, 'missing transcript is not a missing job');
+  assert.equal(result.reason, state === 'stopped' ? 'Job e1bec713 (stopped): stopped job was not respawned automatically'
+    : 'Job e1bec713 (done): worker liveness unknown — not respawned');
+  if (state === 'stopped') {
+    assert.equal(result.recovery, 'respawn');
+    assert.equal(result.ended, true);
+    assert.equal(result.workerGone, true);
+  }
+  let question;
+  await h.ctx.chooseRefusedBackground({ ...h.rows.get(SID), mergedMemberIds: [OLD] }, SID, refused,
+    { choose: async value => { question = value; return null; } });
+  assert.equal(question.options[0].label, 'Respawn the background session');
+  assert.ok(question.options.some(option => option.session.sessionId === OLD), 'other conversation parts remain available');
+});
+
+for (const selected of ['background', 'respawn']) test('1459 stopped dead chooser keeps resume and respawn: ' + selected, async t => {
+  const f = fixture1459(t);
+  f.raw.state = 'stopped'; f.write();
+  const check = bg.conversationCheck;
+  t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  const result = await f.restore();
+  const h = setup(t, { [SID]: [], [OLD]: [] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  const verbs = [];
+  h.ctx.api.bgAgentVerb = async verb => { verbs.push(verb); return { ok: false, error: 'fixture command refused' }; };
+  let question;
+  h.ctx.appChoose = async value => { question = value; return { choice: selected }; };
+  await h.app.prepareBackgroundRestore({ ...h.rows.get(SID), mergedMemberIds: [OLD] },
+    { sessionId: SID, bg: true, attachJobId: ID, projectPath: f.cwd }, { interactive: true });
+  assert.ok(question.options.some(option => option.label === 'Resume in background'));
+  assert.ok(question.options.some(option => option.label === 'Respawn the background session'), 'stopped dead chooser must retain Respawn beside Resume');
+  assert.ok(question.options.some(option => option.session.sessionId === OLD));
+  assert.deepEqual(verbs, [selected === 'respawn' ? 'respawn' : 'resume-background']);
+});
+
+test('1459 stopped dead startup removes saved entry with one informational resume notice', async t => {
+  const f = fixture1459(t);
+  f.raw.state = 'stopped'; f.write();
+  const check = bg.conversationCheck;
+  t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  const result = await f.restore();
+  const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: f.cwd };
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+  h.ctx.api.restoreBackgroundJob = async () => result;
+  h.ctx.savedItem = item;
+  vm.runInContext('skippedWorkingSetEntries.set(savedItem.sessionId, { item: savedItem, index: 0 });', h.ctx, { filename: __filename });
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), item);
+  await h.app.persistWorkingSet();
+  const notices = h.dom.window.document.querySelectorAll('.app-notice');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].dataset.kind, 'info', 'workerGone resume notice must remain informational');
+  assert.match(notices[0].textContent, /ended background job.*removed/s);
+  assert.match(notices[0].textContent, /Resume in background/);
+  assert.deepEqual(h.settings().openWorkingSet, [], 'stopped job must leave the saved open set');
+  const notice = vm.runInContext("appNoticeEntries.get('Restore:ended').options", h.ctx, { filename: __filename });
+  let question;
+  h.ctx.appChoose = async value => { question = value; return { choice: 'respawn' }; };
+  const verbs = [];
+  h.ctx.api.bgAgentVerb = async verb => { verbs.push(verb); return { ok: false, error: 'fixture command refused' }; };
+  await notice.onAction();
+  assert.ok(question.options.some(option => option.label === 'Resume in background'));
+  assert.ok(question.options.some(option => option.label === 'Respawn the background session'));
+  assert.deepEqual(verbs, ['respawn'], 'ended notice retains a working recovery callback after preparation returns');
+  assert.equal(result.ended, true);
+  assert.equal(result.workerGone, true);
+  const next = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: h.settings().openWorkingSet });
+  let calls = 0;
+  next.ctx.api.restoreBackgroundJob = async () => { calls++; return result; };
+  await next.restore();
+  assert.equal(calls, 0, 'next startup must not restore the removed entry');
+  assert.equal(next.dom.window.document.querySelectorAll('.app-notice').length, 0);
+});
+
+test('1459 terminal task evidence silently retires before a resume offer', async t => {
+  const f = fixture1459(t);
+  f.raw.inFlight = { tasks: 0, queued: 0, kinds: [] };
+  f.raw.fan = [{ id: 'completed', kind: 'bash', startedAt: Date.now() - 2000, doneAt: Date.now() - 1000 }];
+  f.write();
+  let offers = 0;
+  const offer = bg.backgroundResumeOffer;
+  t.mock.method(bg, 'backgroundResumeOffer', async (...args) => { offers++; return offer(...args); });
+  const result = await f.restore();
+  assert.deepEqual(result, { action: 'retire', jobId: ID }, 'terminal done evidence must retire before offering recovery');
+  assert.equal(offers, 0);
+  assert.equal(f.calls.some(call => call.argv[0] !== 'agents'), false);
+});
+
+test('1459 ordinary finished row resume uses neutral wording', async t => {
+  const h = renderer(t);
+  let question;
+  h.window.appChoose = async value => { question = value; return null; };
+  await h.window.offerBackgroundResume({ resume: { sessionId: SID, cwd: '/project' } }, { sessionId: SID, name: 'Finished job' }, ID);
+  assert.doesNotMatch([question.title, ...question.message].join(' '), /not restored|no reason was given/i,
+    'ordinary row resume must not claim a restore failure');
+  assert.equal(question.options[0].label, 'Resume in background');
+});

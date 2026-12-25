@@ -303,10 +303,20 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - The action appears in Agents details and the sidebar row, on startup restore's
   "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
   A dead stopped worker also returns the offer or retires with its replacement name/ID.
-  An offered resume clears ended so startup keeps the actionable notice instead of removing
-  the saved entry as finished. Without an offer, stopped jobs retain their ended behavior.
+  The offer is merged only with resume or resumedAs; an unusable plan cannot intercept onRefused.
+  Stopped/dead retains recovery: respawn, ended and workerGone. Startup removes the saved entry
+  and puts the resume action on its single informational Restore:ended notice. The chooser
+  keeps both Resume in background and Respawn, plus other parts; Respawn uses the existing
+  checked retry/attachment path. After a successful explicit Respawn, recovery re-saves a
+  removed entry before asking the saved-entry-only restore backend to attach it. Failed
+  Respawn does not re-save it. Without a successful user retry, the notice does not recur.
+  Done/stopped with unknown liveness and no usable offer retain the refusal with explicit
+  Respawn recovery; every actual Respawn still rechecks worker liveness.
   Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
-  Respawn can offer transcript recovery. Existing completed/superseded retirement is unchanged.
+  Respawn can offer transcript recovery. Completed/superseded retirement stays before the offer:
+  done/unknown with valid terminal evidence, zero in-flight/queued tasks and all fan tasks
+  finished retires silently, even with a transcript or resumedAs. The #1459 offer fixtures
+  use daemon-shaped updatedAt and inFlight { tasks: 2, queued: 0, kinds: ['session_cron'] }.
   The internal code is background-resume-available; stderr is preserved for the error display
   but never determines eligibility. No particular claude respawn diagnostic is assumed.
   Startup never submits this fallback automatically. The pure verb availability map always
@@ -315,7 +325,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   not required for this transcript-based action.
 - Resume in background **continues from this job's transcript in a new background session**.
   It creates a new job ID and session ID; the old session is not reused. The chooser puts
-  this transcript first, before older conversation parts. Successful recovery clears the
+  this transcript first, before older conversation parts. Without a refusal reason, the
+  chooser uses neutral continuation wording rather than claiming restore failed. Successful recovery clears the
   renderer's previous action error and the old row's projected detail; job files are not edited.
 - Successful CLI acknowledgement with a parsed new job ID writes resumedBgJob:<old-id> =
   {id: <new-id>} through the existing setSetting writer path and awaits it before success.
@@ -442,10 +453,12 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Restore outcomes share Restore:background with one Dismiss and per-member session name/ID, cwd, job ID and final
   reason in Details. Success removes only that member; an empty group disappears. workerGone is
   informational/expiring unless this preparation respawned.
-- Main marks dead stopped/done refusals ended, except when a stopped job offers transcript recovery.
+- Main marks dead stopped/done refusals ended, including stopped jobs with transcript recovery.
   Automatic preparation releases ended entries only without
   interactive/onRefused/attachOnly/respawn/unusable-first-state conditions; reports Restore:ended alongside missing
-  jobs and reasoned queued retirement. Dead done still tries automatic recovery first; other retirement is silent.
+  jobs and reasoned queued retirement. The ended notice carries an available resume action;
+  recovery callbacks are initialized before that early return. Dead done still tries automatic
+  recovery first; other retirement is silent.
 - A sole failed member retains Attach after descriptor loss/failed attach, or explicit Respawn recovery; strongest
   action and respawn history survive transient attach-only failures. Informational members do not hide that action;
   removal recomputes severity/role/action, multiple failures direct to Agents/sidebar. clearAppNotice removes only

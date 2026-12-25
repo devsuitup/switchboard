@@ -778,7 +778,14 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   };
   const reportEnded = reason => {
     showAppNotice({ id: 'Restore:ended', kind: 'info', mergeMembers: true,
-      members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false) }],
+      members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false),
+        ...(result.resume ? { actionLabel: 'Resume in background',
+          onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) } : {}) }],
+      memberOptions: members => {
+        const actionable = members.filter(value => value.onAction);
+        return { actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
+          onAction: actionable.length === 1 ? actionable[0].onAction : undefined };
+      },
       message: current => current.length === 1
         ? '1 ended background job was removed from your open sessions.\nIts conversation stays in the sidebar.'
         : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar.`,
@@ -806,13 +813,6 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     schedulePersistWorkingSet();
     return interactive ? { retired: true } : null;
   }
-  if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
-    release();
-    clearAppNotice(id);
-    reportEnded(result.reason);
-    schedulePersistWorkingSet();
-    return null;
-  }
   const refusalKind = result?.action === 'refuse' && result.workerGone === true && !respawned ? 'info' : 'error';
   const recover = async respawn => {
     if (respawn) {
@@ -822,12 +822,23 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
         if (!verb?.ok) { report(verb?.error || 'Respawn returned no result', 'Respawn', () => retry(true)); return null; }
       } catch (err) { report(err.message || String(err), 'Respawn', () => retry(true)); return null; }
     }
+    if (respawn && !skippedWorkingSetEntries.has(item.sessionId)) {
+      skippedWorkingSetEntries.set(item.sessionId, { item, index: restoreSavedIndex.get(item.sessionId) });
+      await persistWorkingSet();
+    }
     return prepareBackgroundRestore(session, item, { attachOnly: true, afterRespawn: respawn === true });
   };
   const retry = async respawn => {
     const background = await recover(respawn);
     if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
   };
+  if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
+    release();
+    clearAppNotice(id);
+    reportEnded(result.reason);
+    schedulePersistWorkingSet();
+    return null;
+  }
   if (result?.action === 'attach' && result.sessionId === item.sessionId && typeof result.jobId === 'string' && result.jobId
     && live?.kind === 'bg' && live.jobId === result.jobId) {
     return { live, backgroundRestoreJobId: result.jobId,
@@ -835,9 +846,9 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   }
   logFailure(result?.action === 'respawned-not-attached' ? 'respawned-not-attached' : 'refuse');
   if (result?.code === 'background-resume-available') {
-    if (interactive) await window.offerBackgroundResume(result, session, result.jobId);
+    if (interactive) await window.offerBackgroundResume(result, session, result.jobId, () => retry(true));
     else report(result.reason, result.resume ? 'Resume in background' : undefined,
-      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId) : undefined);
+      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) : undefined, refusalKind);
     return null;
   }
   if (onRefused && result?.action === 'refuse' && result.missing !== true) {
