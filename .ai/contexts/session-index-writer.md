@@ -268,6 +268,11 @@ Architecture: [ADR 0004](../../docs/decisions/0004-session-index-single-writer.m
 - `toggleStar` / `setStarred` / `setArchived` / `setName` update current metadata and per-field provenance atomically.
   `renameSession` updates name, current cached summary and FTS title together; `rekeySessionMeta` uses current
   predecessor/head values and per-field revision precedence.
+  `copySessionMeta` (#1460) copies name, pin and archive from a session to the copy the daemon made of it on resume,
+  in one transaction, and leaves the source row in place. A field is copied only when the source set it (a user name, or
+  any pin or archive) and the target holds no user edit of its own; copied fields keep the source's provenance, and the
+  pin change is recorded for both ids. Project deletion treats it like `rekeySessionMeta`: the target id joins the
+  sessions the deletion must observe.
 - `hideProject` deduplicates current visibility/kinds; `unhideProject` / `revealAddedProject` / `clearArchivedEntry`
   merge current visibility/archive/offer state. `revealAddedProject` also unions the local path into the durable
   `addedProjects` setting in the same transaction, deduplicating by local visibility identity. This records explicit
