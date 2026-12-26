@@ -5,7 +5,7 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 ## Unreleased
 
 ### Fixed
-- Background Resume stays tied to the conversation shown in its dialog, and a timed-out Respawn blocks duplicate retries while its worker may still appear. Recovery keeps the latest job state, reports uncertainty once, opens the selected conversation part after a failed Respawn, and keeps actionable startup notices available with accurate resume guidance. Choosing another part also removes the old background tab and restore notice; a Respawn that never started reports its error and allows an immediate retry, including Respawn again. (#1456)
+- Background recovery uses the conversation shown and the latest job state, reports uncertainty once, keeps startup notices actionable with accurate guidance, and opens the selected part after a failed Respawn, removing the abandoned tab and notice. A timed-out Respawn blocks duplicate retries while its worker may still appear; one that never started reports its error and allows an immediate retry, including Respawn again. (#1456)
 
 ## v0.1.1-beta.1 — 2026-12-26
 

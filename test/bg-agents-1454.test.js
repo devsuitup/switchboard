@@ -1108,3 +1108,70 @@ for (const check of ['error', 'immediate retry']) {
     }
   });
 }
+
+for (const outcome of ['attach succeeds', 'refused then cancel']) {
+  test('1456 round4 R1 two saved background tabs: ' + outcome, async t => {
+    const otherJob = '01f5f829';
+    const savedEntries = [
+      { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' },
+      { sessionId: OLD, bg: true, attachJobId: otherJob, projectPath: '/project' },
+    ];
+    const live = {};
+    const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries, live });
+    for (const id of [SID, OLD]) Object.assign(h.rows.get(id), {
+      name: id === OLD ? 'other' : 'first', headSessionId: id,
+      mergedMemberIds: [id === SID ? OLD : SID],
+      conversationParts: [{ sessionId: SID, name: 'first' }, { sessionId: OLD, name: 'other' }],
+    });
+    const refusal = id => ({ action: 'refuse', jobId: id === SID ? ID : otherJob,
+      recovery: 'respawn', reason: 'failed job', ...(id === SID
+        ? { code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } } : {}) });
+    h.ctx.api.restoreBackgroundJob = async id => refusal(id);
+    await h.restore();
+    const before = h.settings().openWorkingSet;
+    assert.deepEqual(before.map(item => item.sessionId).sort(), [SID, OLD].sort());
+    const notice = vm.runInContext("appNoticeEntries.get('Restore:background').options", h.ctx, { filename: __filename });
+    const first = notice.members.find(member => member.session.sessionId === SID);
+    assert.equal(first.actionLabel, 'Resume in background');
+    const restores = [], questions = [], results = [], verbs = [];
+    h.ctx.api.restoreBackgroundJob = async id => {
+      restores.push(id);
+      return outcome === 'attach succeeds' && id === OLD
+        ? { action: 'attach', sessionId: OLD, jobId: otherJob } : refusal(id);
+    };
+    if (outcome === 'attach succeeds') live[OLD] = { kind: 'bg', jobId: otherJob, cwd: h.root };
+    h.ctx.api.bgAgentVerb = async verb => { verbs.push(verb); return { ok: false }; };
+    h.ctx.appChoose = async question => {
+      questions.push(question);
+      return questions.length === 1 ? { choice: 'part:' + OLD } : null;
+    };
+    const openSession = h.ctx.openSession;
+    t.mock.method(h.ctx, 'openSession', async (...args) => {
+      const result = await openSession(...args);
+      results.push(result);
+      return result;
+    });
+    await first.onAction();
+    assert.ok(questions[0].options.some(option => option.id === 'part:' + OLD && /other/.test(option.label)));
+    assert.deepEqual(restores, [OLD], 'the abandoned job must not be prepared again');
+    assert.deepEqual(verbs, [], 'choosing another part or cancelling must not respawn');
+    await h.app.persistWorkingSet();
+    if (outcome === 'attach succeeds') {
+      assert.equal(questions.length, 1);
+      assert.equal(h.spawned.length, 1);
+      assert.equal(h.spawned[0].id, OLD);
+      assert.equal(h.spawned[0].options.type, 'attach');
+      assert.equal(h.spawned[0].options.jobId, otherJob);
+      assert.deepEqual(h.settings().openWorkingSet.map(item => item.sessionId), [OLD]);
+      assert.equal(h.settings().openWorkingSet[0].bg, true);
+      assert.equal(h.dom.window.document.querySelector('[data-notice-id="Restore:background"]'), null,
+        'successful attachment must clear the abandoned and selected restore notices');
+    } else {
+      assert.equal(questions.length, 2);
+      assert.deepEqual(results, [false], 'cancelled alternative open must return false');
+      assert.deepEqual(h.spawned, []);
+      assert.deepEqual(h.settings().openWorkingSet, before, 'cancellation must preserve both saved background tabs');
+      assert.ok(h.dom.window.document.querySelector('[data-notice-id="Restore:background"]'));
+    }
+  });
+}

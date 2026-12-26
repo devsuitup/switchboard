@@ -3110,10 +3110,11 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
   let backgroundHeld = mayBeHeld && heldEntry(session.sessionId);
   let heldSession = session;
   let chosenOver = null;
+  let abandonedHeld = null;
   const partIds = [...new Set([session.sessionId, session.headSessionId, ...(session.mergedMemberIds || [])])].filter(Boolean);
   if (mayBeHeld && !automatic && !triggerAction && chosenPart && chosenPart !== session.sessionId && heldEntry(chosenPart)?.item?.bg === true) {
-    chosenOver = rowHeadSession(session, chosenPart);
-    restoreNoticeSessions.push(chosenOver);
+    abandonedHeld = rowHeadSession(session, chosenPart);
+    restoreNoticeSessions.push(abandonedHeld);
   }
   if (mayBeHeld && !automatic && !triggerAction && backgroundHeld?.item?.bg !== true) {
     const heldId = partIds.find(id => id !== chosenPart && heldEntry(id)?.item?.bg === true);
@@ -3377,10 +3378,10 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
   if (continuationNotice) showAppNotice(continuationNotice);
   if (result.reattached) entry.attach = !!result.attach;
   skippedWorkingSetEntries.delete(sessionId);
-  if (chosenOver) {
-    const index = skippedWorkingSetEntries.get(chosenOver.sessionId)?.index;
+  for (const dropped of [abandonedHeld, chosenOver]) if (dropped) {
+    const index = skippedWorkingSetEntries.get(dropped.sessionId)?.index;
     if (Number.isFinite(index)) restoreSavedIndex.set(sessionId, index);
-    for (const map of [skippedWorkingSetEntries, dormantWorkingSet, restoreInFlight]) map.delete(chosenOver.sessionId);
+    for (const map of [skippedWorkingSetEntries, dormantWorkingSet, restoreInFlight]) map.delete(dropped.sessionId);
   }
   if (allowBgAttach && entry.attach && !backgroundRestoreJobId) {
     skippedWorkingSetEntries.set(sessionId, {

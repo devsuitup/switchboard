@@ -336,8 +336,12 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   Notice actions use retry/openSession after the original preparation has settled. retry
   opens alternativeSessionId through rowHeadSession with chosenPart set to the held UUID;
   openSessionNow excludes that chosenPart when searching for a held background sibling,
-  but records the held background entry as chosenOver for manual opens. After a successful
-  alternative open, it removes that entry from the saved set and clears its restore notice.
+  and records the abandoned held entry separately as abandonedHeld for manual opens.
+  chosenOver only records a different part selected during the current preparation, where
+  choice exists. When both parts are saved background tabs, the selected part still runs its
+  own preparation: attachment opens it, while refusal followed by Cancel returns false and
+  keeps both saved entries. After a successful open, cleanup removes abandonedHeld and
+  chosenOver from the saved set and clears their restore notices.
   This covers the first chooser, notice Respawn retry and startup Resume notice. Cancellation
   or a failed terminal open retains the held entry and notice.
   Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
