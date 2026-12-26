@@ -338,7 +338,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   openSessionNow excludes that chosenPart when searching for a held background sibling,
   and records the abandoned held entry separately as abandonedHeld for manual opens.
   chosenOver only records a different part selected during the current preparation, where
-  choice exists. When both parts are saved background tabs, the selected part still runs its
+  choice exists. From a restore notice, when both parts are saved background tabs, the selected part still runs its
   own preparation: attachment opens it, while refusal followed by Cancel returns false and
   keeps both saved entries. After a successful open, cleanup removes abandonedHeld and
   chosenOver from the saved set and clears their restore notices.

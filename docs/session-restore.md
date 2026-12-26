@@ -126,8 +126,9 @@ opens the selected part once, including the row you originally clicked. Successf
 remove the background tab from the saved set and clear its restore notice, including
 choices reached through the notice's Respawn or Resume in background button. Cancelling
 or failing to open the selected part retains the background entry and notice.
-If both parts were saved as background tabs, the selected part attaches to its worker;
-if it cannot attach and you cancel its recovery chooser, both tabs stay saved.
+From a restore notice, if both parts were saved as background tabs, the selected part
+attaches to its worker; if it cannot attach and you cancel its recovery chooser, both tabs
+stay saved. Chosen from the row's own chooser, the part opens like any other.
 A background Resume dialog refuses a job whose conversation changed after the offer;
 reopen the dialog to see its current conversation.
 
