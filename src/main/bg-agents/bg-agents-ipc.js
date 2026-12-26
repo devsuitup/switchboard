@@ -261,7 +261,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       return { ok: true, attached: await waitForDescriptor(job) };
     } catch (err) { return { ok: false, error: err.message || String(err) }; }
   };
-  const restoreBackgroundJob = async (sessionId, { attachOnly = false } = {}) => {
+  const restoreBackgroundJob = async (sessionId, { attachOnly = false, interactive = false } = {}) => {
     let job;
     let admission;
     const refuse = (reason, recovery) => ({ action: 'refuse', ...(job ? { jobId: job.id } : {}),
@@ -293,6 +293,11 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
         || job.state === 'done' && check.workerLiveness === 'unknown' && tasks?.valid && tasks.terminal
           && tasks.inFlight === 0 && tasks.queued === 0 && tasks.tasks.every(task => task.doneAt !== null)) {
         return { action: 'retire', jobId: job.id };
+      }
+      if (!attachOnly && !interactive && ['done', 'failed'].includes(job.state) && check.workerUnlisted) {
+        const reason = 'The background job is ' + job.state + ' and its worker is no longer listed by the daemon';
+        const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+        return offer?.resumedAs ? recoveryResult(reason, offer) : { action: 'retire', jobId: job.id, reason, ...offer };
       }
       if (!attachOnly) {
         const { projectOperationGate, PROJECT_OPERATION_ERROR } = require('../shared/project-operation-gate');
@@ -332,7 +337,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
   };
   ipcMain.handle('restore-background-job', (_event, sessionId, options) => {
     if (restoring.has(sessionId)) return restoring.get(sessionId);
-    const pending = restoreBackgroundJob(sessionId, { attachOnly: options?.attachOnly === true })
+    const pending = restoreBackgroundJob(sessionId, { attachOnly: options?.attachOnly === true, interactive: options?.interactive === true })
       .finally(() => restoring.delete(sessionId));
     restoring.set(sessionId, pending);
     return pending;

@@ -9,7 +9,7 @@ const {
   dispatchRefusal, isHostedJob, SESSION_ID_RE, sessionIdFromLinkScanPath, sessionIdField,
 } = require('./bg-agents-roster');
 const { resolveProjectRoots, projectRootFromPattern, worktreeRootFromPattern } = require('../../../project-root');
-const { classifyWorkerLiveness, liveWorkerIdentity, workerIdentityEnded, workerTimestamp } = require('./bg-worker-liveness');
+const { classifyWorkerLiveness, liveWorkerIdentity, workerIdentityEnded, workerUnlisted, workerTimestamp } = require('./bg-worker-liveness');
 const { createContinuationReader } = require('./bg-handoff');
 const { encodeProjectPath } = require('../../../encode-project-path');
 
@@ -523,7 +523,9 @@ async function workerEvidence(job, allStates = false, { previousWorker, fresh = 
   if (fresh || !first.processTableFresh || !first.roster
     || !Number.isInteger(first.roster.supervisorPid) || first.roster.supervisorPid <= 0
     || typeof first.tableEntry !== 'function' || first.tableEntry(first.roster.supervisorPid)
-    || !(workerTimestamp(first.roster.updatedAt) >= workerTimestamp(job.updatedAt))) return { liveness: evidence };
+    || !(workerTimestamp(first.roster.updatedAt) >= workerTimestamp(job.updatedAt))) {
+    return { liveness: evidence, ...(workerUnlisted(job, first) && unchangedWorkerJob(job) ? { unlisted: true } : {}) };
+  }
   for (let round = 0, wait = 1000; round < 2 && wait > 0; round++) {
     await new Promise(resolve => setTimeout(resolve, wait));
     if (gen !== generation) return { liveness: 'unknown' };
@@ -554,10 +556,10 @@ async function conversationCheck(id, { workerLiveness = true, previousWorker, fr
     .filter(Boolean))];
   if (!sessionIds.length) return { known: false, reason: `job ${id} does not name its conversation` };
   const identified = { ...job, id, sessionId: job.sessionId || entry?.sessionId };
-  const { liveness: evidence, workerIdentity } = workerLiveness
+  const { liveness: evidence, workerIdentity, unlisted } = workerLiveness
     ? await workerEvidence(identified, workerLiveness === 'all', { previousWorker, fresh: freshWorker }) : {};
   if (gen !== generation) return { known: false, reason: 'background agent service changed while checking the worker' };
-  return { known: true, sessionIds, state: job.state, workerLiveness: evidence, workerIdentity,
+  return { known: true, sessionIds, state: job.state, workerLiveness: evidence, workerIdentity, ...(unlisted ? { workerUnlisted: true } : {}),
     continuationSessionIds: [...new Set([...sessionIds.filter(sid => SESSION_ID_RE.test(sid)), resumeSessionId].filter(Boolean))],
     hosted: isHostedJob(identified, liveDescriptors(), evidence) };
 }

@@ -61,7 +61,13 @@ blocked job is not respawned either: a notice that goes away by itself offers **
 worker liveness and continuations again before restarting it; a deleted, unowned continuation does not prevent
 recovery.
 
-Unknown worker liveness, conflicting records and a refused
+At startup, a failed or done job (even with tasks still scheduled or queued)
+that a running daemon no longer lists is also removed from your open sessions.
+It is not respawned; it is reported in the same ended-jobs notice, with **Resume
+in background** when available. In **Restore on click** mode, opening the row
+asks what to do instead.
+
+Otherwise, unknown worker liveness, conflicting records and a refused
 respawn leave the entry saved and display the reason. Entries saved by older
 versions, or with a null or invalid saved job id, are matched by their conversation id; multiple matches list the job
 ids instead of choosing one. After respawn, Switchboard waits up to 15 seconds

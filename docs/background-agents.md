@@ -43,8 +43,9 @@ their automatic Respawn behavior; if that fails, the transcript recovery is offe
 There is one startup exception: a Done job with unknown worker liveness and valid
 terminal task evidence (all tasks finished, none in flight or queued) is silently
 removed from the open sessions before recovery is considered, even if it has a
-transcript or a recorded replacement. A Done job with session crons still in flight
-keeps its recovery offer.
+transcript or a recorded replacement. A Failed job, or any other Done job (session
+crons included), is also removed at startup when a running daemon no longer lists
+its worker; the ended-jobs notice keeps the recovery offer and nothing is respawned.
 
 This **continues from this job's transcript in a new background session**. It creates
 new job and session IDs. The chooser puts this transcript before older conversation

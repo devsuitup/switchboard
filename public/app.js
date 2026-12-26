@@ -724,7 +724,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     let timer;
     try {
       result = await Promise.race([(async () => {
-        const outcome = await window.api.restoreBackgroundJob(item.sessionId, attachOnly || attempts > 1 ? { attachOnly: true } : undefined);
+        const outcome = await window.api.restoreBackgroundJob(item.sessionId, attachOnly || attempts > 1 ? { attachOnly: true } : interactive ? { interactive: true } : undefined);
         if (outcome?.action === 'respawned-not-attached') respawned = true;
         if (outcome?.recovery === 'respawn') recovery = 'respawn';
         else if (!recovery && ['attach', 'respawned-not-attached'].includes(outcome?.action)) recovery = 'attach';
@@ -810,15 +810,6 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     logFailure('cancelled');
     return null;
   }
-  if (result?.action === 'retire') {
-    release();
-    clearAppNotice(id);
-    if (result.reason) reportEnded(result.reason);
-    const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
-    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active, activeFrom: startedFrom });
-    schedulePersistWorkingSet();
-    return interactive ? { retired: true } : null;
-  }
   const refusalKind = result?.action === 'refuse' && result.workerGone === true && !respawned ? 'info' : 'error';
   const recover = async respawn => {
     if (respawn) {
@@ -845,6 +836,15 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
       { continuationResolved: true, chosenPart: session.sessionId });
     else if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
   };
+  if (result?.action === 'retire') {
+    release();
+    clearAppNotice(id);
+    if (result.reason) reportEnded(result.reason);
+    const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
+    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active, activeFrom: startedFrom });
+    schedulePersistWorkingSet();
+    return interactive ? { retired: true } : null;
+  }
   if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
     release();
     clearAppNotice(id);

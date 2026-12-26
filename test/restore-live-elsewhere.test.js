@@ -1276,3 +1276,42 @@ test('1023 a successful Respawn verb followed by failed attachment must remain a
   assert.equal(notice.dataset.kind, 'error');
   assert.equal(notice.querySelector('.app-notice-expiry'), null);
 });
+
+test('1466 a retired job with a resume offer leaves the saved set, offers Resume and stays gone on the next start', async t => {
+  const h = setup({ savedSet: [{ sessionId: 'x', projectPath: '/px', bg: true, attachJobId: '1234abcd' }], liveIds: [] });
+  t.after(() => h.dom.window.close());
+  const requests = [], verbs = [];
+  let offered;
+  h.dom.window.api.restoreBackgroundJob = async (id, options) => {
+    requests.push(options);
+    return options?.attachOnly ? { action: 'refuse', reason: 'worker liveness unknown' }
+      : { action: 'retire', jobId: '1234abcd', reason: 'The background job is done', code: 'background-resume-available', resume: {} };
+  };
+  h.dom.window.offerBackgroundResume = (result, session, jobId, respawn) => { offered = respawn; };
+  h.dom.window.respawnBackgroundJob = async jobId => { verbs.push(jobId); return { ok: true }; };
+  await h.restore();
+  await h.persist();
+  assert.deepEqual(h.settings.global.openWorkingSet, []);
+  assert.deepEqual(verbs, [], 'nothing is respawned');
+  const action = h.dom.window.document.querySelector('[data-notice-id="Restore:ended"] .app-notice-action');
+  assert.equal(action?.textContent, 'Resume in background');
+  action.click();
+  await offered();
+  assert.deepEqual(verbs, ['1234abcd'], 'Respawn chosen from the ended notice runs');
+
+  const next = setup({ savedSet: [], liveIds: [] });
+  t.after(() => next.dom.window.close());
+  next.dom.window.api.restoreBackgroundJob = async () => assert.fail('retired job retried on next start');
+  await next.restore();
+  assert.equal(next.dom.window.document.querySelector('.app-notice'), null);
+});
+
+test('1466 only a clicked restore tells the main process it is interactive', async t => {
+  const h = setup({ savedSet: [{ sessionId: 'x', projectPath: '/px', bg: true, attachJobId: '1234abcd' }], liveIds: [] });
+  t.after(() => h.dom.window.close());
+  const requests = [];
+  h.dom.window.api.restoreBackgroundJob = async (id, options) => { requests.push(options && { ...options }); return { action: 'refuse', reason: 'held' }; };
+  await h.restore();
+  await vm.runInContext('prepareBackgroundRestore(sessionMap.get("x"), { sessionId: "x", projectPath: "/px", bg: true, attachJobId: "1234abcd" }, { interactive: true })', h.ctx);
+  assert.deepEqual(requests, [undefined, { interactive: true }]);
+});

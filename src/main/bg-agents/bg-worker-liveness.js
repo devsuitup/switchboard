@@ -40,6 +40,16 @@ function missingSupervisor(job, sample) {
     && Number.isFinite(timestamp(job.updatedAt)) && timestamp(roster.updatedAt) >= timestamp(job.updatedAt);
 }
 
+// see .ai/contexts/bg-agents.md ("Restore of background sessions")
+function workerUnlisted(job, sample) {
+  const roster = sample?.roster;
+  return !!job && workerObservation(job, sample) === 'unknown' && roster?.proto === 1 && !!sample.processTableFresh
+    && typeof sample.tableEntry === 'function' && Number.isFinite(sample.bootTime)
+    && Number.isFinite(timestamp(roster.updatedAt)) && !roster.workers?.[job.daemonShort ?? job.id]
+    && Number.isInteger(roster.supervisorPid) && roster.supervisorPid > 0 && !!sample.tableEntry(roster.supervisorPid)
+    && !sample.descriptors?.some(d => job.sessionId && d?.sessionId?.toLowerCase() === job.sessionId.toLowerCase());
+}
+
 function classifyWorkerLiveness(job, sample, confirmation) {
   if (!job) return 'unknown';
   const initial = workerObservation(job, sample);
@@ -68,4 +78,4 @@ function workerIdentityEnded(job, worker, sample) {
   return !entry || toCreated(entry.created) !== null && !procStartMatches(entry.created, worker.procStart);
 }
 
-module.exports = { classifyWorkerLiveness, liveWorkerDescriptor, liveWorkerIdentity, workerIdentityEnded, workerTimestamp: timestamp };
+module.exports = { classifyWorkerLiveness, liveWorkerDescriptor, liveWorkerIdentity, workerIdentityEnded, workerUnlisted, workerTimestamp: timestamp };
