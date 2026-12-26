@@ -1295,11 +1295,12 @@ test('1466 a retired job with a resume offer leaves the saved set, offers Resume
   assert.deepEqual(verbs, [], 'nothing is respawned');
   const action = h.dom.window.document.querySelector('[data-notice-id="Restore:ended"] .app-notice-action');
   assert.equal(action?.textContent, 'Resume in background');
+  const saved = JSON.parse(JSON.stringify(h.settings.global.openWorkingSet));
   action.click();
-  await offered();
+  await assert.doesNotReject(async () => offered(), 'Respawn from the ended notice must run');
   assert.deepEqual(verbs, ['1234abcd'], 'Respawn chosen from the ended notice runs');
 
-  const next = setup({ savedSet: [], liveIds: [] });
+  const next = setup({ savedSet: saved, liveIds: [] });
   t.after(() => next.dom.window.close());
   next.dom.window.api.restoreBackgroundJob = async () => assert.fail('retired job retried on next start');
   await next.restore();

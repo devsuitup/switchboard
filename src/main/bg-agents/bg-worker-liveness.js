@@ -45,7 +45,8 @@ function workerUnlisted(job, sample) {
   const roster = sample?.roster;
   return !!job && workerObservation(job, sample) === 'unknown' && roster?.proto === 1 && !!sample.processTableFresh
     && typeof sample.tableEntry === 'function' && Number.isFinite(sample.bootTime)
-    && Number.isFinite(timestamp(roster.updatedAt)) && !roster.workers?.[job.daemonShort ?? job.id]
+    && timestamp(roster.updatedAt) >= timestamp(job.updatedAt)
+    && !!roster.workers && !roster.workers[job.daemonShort ?? job.id]
     && Number.isInteger(roster.supervisorPid) && roster.supervisorPid > 0 && !!sample.tableEntry(roster.supervisorPid)
     && !sample.descriptors?.some(d => job.sessionId && d?.sessionId?.toLowerCase() === job.sessionId.toLowerCase());
 }

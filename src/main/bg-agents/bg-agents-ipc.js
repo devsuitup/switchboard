@@ -261,6 +261,14 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       return { ok: true, attached: await waitForDescriptor(job) };
     } catch (err) { return { ok: false, error: err.message || String(err) }; }
   };
+  const stillUnlisted = async (job, sessionIds) => {
+    for (const sessionId of sessionIds) {
+      const other = await cliSessionState.liveElsewhereChecked(sessionId, sessionHasPty, ptyPids, { includeOwnProcesses: true });
+      if (!other?.known || other.live) return false;
+    }
+    const again = await bgAgents.conversationCheck(job.id, { workerLiveness: 'all' });
+    return again.known && again.workerUnlisted === true && again.state === job.state;
+  };
   const restoreBackgroundJob = async (sessionId, { attachOnly = false, interactive = false } = {}) => {
     let job;
     let admission;
@@ -297,6 +305,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       if (!attachOnly && !interactive && ['done', 'failed'].includes(job.state) && check.workerUnlisted) {
         const reason = 'The background job is ' + job.state + ' and its worker is no longer listed by the daemon';
         const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+        if (!await stillUnlisted(job, check.continuationSessionIds || [sessionId])) return refuse('worker liveness unknown — not respawned');
         return offer?.resumedAs ? recoveryResult(reason, offer) : { action: 'retire', jobId: job.id, reason, ...offer };
       }
       if (!attachOnly) {
@@ -336,10 +345,13 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     finally { admission?.release(); }
   };
   ipcMain.handle('restore-background-job', (_event, sessionId, options) => {
-    if (restoring.has(sessionId)) return restoring.get(sessionId);
-    const pending = restoreBackgroundJob(sessionId, { attachOnly: options?.attachOnly === true, interactive: options?.interactive === true })
-      .finally(() => restoring.delete(sessionId));
-    restoring.set(sessionId, pending);
+    const attachOnly = options?.attachOnly === true;
+    const interactive = options?.interactive === true;
+    const key = JSON.stringify([sessionId, !attachOnly && !interactive]);
+    if (restoring.has(key)) return restoring.get(key);
+    const pending = restoreBackgroundJob(sessionId, { attachOnly, interactive })
+      .finally(() => restoring.delete(key));
+    restoring.set(key, pending);
     return pending;
   });
   unsubscribeView.respawnForHandoff = respawnForHandoff;

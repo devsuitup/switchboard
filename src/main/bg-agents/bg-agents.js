@@ -487,7 +487,8 @@ function readWorkerSample(descriptors = liveDescriptors()) {
   try {
     const raw = JSON.parse(fs.readFileSync(daemonRosterPath, 'utf8'));
     daemonRoster = { proto: raw.proto, updatedAt: raw.updatedAt, supervisorPid: raw.supervisorPid,
-      workers: Object.fromEntries(Object.entries(raw.workers || {}).map(([key, worker]) => [key, { pid: worker?.pid, procStart: worker?.procStart }])) };
+      workers: raw.workers && typeof raw.workers === 'object' && !Array.isArray(raw.workers)
+        ? Object.fromEntries(Object.entries(raw.workers).map(([key, worker]) => [key, { pid: worker?.pid, procStart: worker?.procStart }])) : null };
   } catch {}
   return { ...processEvidence, roster: daemonRoster, descriptors,
     bootTime: Date.now() - os.uptime() * 1000, sampledAt: Date.now() };

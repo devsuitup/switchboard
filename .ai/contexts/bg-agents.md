@@ -492,9 +492,14 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Retirement follows conversation/worker checks: unknown-liveness done retires only with valid terminal evidence, no
   in-flight/queued work and no unfinished fan task. It never infers worker death from done.
 - One exception to keep-on-unknown (#1466): a restore request with neither attachOnly nor interactive retires a
-  failed or done job, pending tasks or not, when conversationCheck reports workerUnlisted: readable proto 1 roster
-  without the worker, its supervisor alive in a fresh process table, no descriptor of any kind for the job's session,
-  and an unchanged job record. It carries a reason and the resume offer, and never respawns. It does not turn the
+  failed or done job, pending tasks or not, when conversationCheck reports workerUnlisted: proto 1 roster whose
+  workers is an object map without the worker, updatedAt at least the job record's updatedAt (an undated or newer
+  record holds: the roster may predate a relaunch), its supervisor alive in a fresh process table, no descriptor of
+  any kind for the job's session, and an unchanged job record. After the awaited resume offer it decides again:
+  liveElsewhereChecked must know that no process holds the conversation (an unreadable descriptor holds) and a second
+  conversationCheck must still report workerUnlisted in the same state. Restore requests coalesce per session and per
+  whether they may retire, so a click never receives the automatic decision. It carries a reason and the resume offer,
+  and never respawns. It does not turn the
   liveness into dead: a dead done job is respawned. The renderer marks clicked restores interactive, which keeps the
   chooser; working jobs and every unreadable or stale case stay held.
 - findNewer requires another readable known-state job's own linkScanPath/sessionId to match and updatedAt to be
