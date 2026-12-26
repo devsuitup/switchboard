@@ -491,12 +491,23 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   held entries with a notice; a later sidebar click uses ordinary guarded resume.
 - Retirement follows conversation/worker checks: unknown-liveness done retires only with valid terminal evidence, no
   in-flight/queued work and no unfinished fan task. It never infers worker death from done.
+- One exception to keep-on-unknown (#1466): a restore request with neither attachOnly nor interactive retires a
+  failed or done job, pending tasks or not, when conversationCheck reports workerUnlisted: proto 1 roster whose
+  workers is an object map without the worker, updatedAt at least the job record's updatedAt (an undated or newer
+  record holds: the roster may predate a relaunch), its supervisor alive in a fresh process table, no descriptor of
+  any kind for the job's session, and an unchanged job record. After the awaited resume offer it decides again:
+  liveElsewhereChecked must know that no process holds the conversation (an unreadable descriptor holds) and a second
+  conversationCheck must still report workerUnlisted in the same state. Restore requests coalesce per session and per
+  whether they may retire, so a click never receives the automatic decision. It carries a reason and the resume offer,
+  and never respawns. It does not turn the
+  liveness into dead: a dead done job is respawned. The renderer marks clicked restores interactive, which keeps the
+  chooser; working jobs and every unreadable or stale case stay held.
 - findNewer requires another readable known-state job's own linkScanPath/sessionId to match and updatedAt to be
   strictly later. resumeSessionId alone, equal cwd/project, unreadable/unrelated/undated candidates never prove
   supersession.
 - Superseded jobs retire with dead/unknown liveness even with pending tasks; live workers always attach, including
   idle done. Without supersession, dead working/done/running/failed recover through checked Respawn; dead
-  blocked/stopped require explicit Respawn; unknown never respawns.
+  blocked/stopped require explicit Respawn; unknown never respawns (retiring an unlisted job does not respawn it).
 - Dead done with queued work still attempts recovery. Only acknowledged Respawn followed by failed attachment and a
   fresh dead-worker check can retire that queued job with an informational reason. Refused/timeout/unknown Respawn
   preserves the reason and saved entry.
