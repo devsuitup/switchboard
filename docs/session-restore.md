@@ -122,7 +122,10 @@ Opening the row asks **Background session not restored**, once, with:
 - **Cancel**, which opens nothing.
 
 If Respawn fails and opens a second recovery chooser, **Open "name" instead** still
-opens the selected part once, including the row you originally clicked.
+opens the selected part once, including the row you originally clicked. Successful opens
+remove the background tab from the saved set and clear its restore notice, including
+choices reached through the notice's Respawn or Resume in background button. Cancelling
+or failing to open the selected part retains the background entry and notice.
 A background Resume dialog refuses a job whose conversation changed after the offer;
 reopen the dialog to see its current conversation.
 

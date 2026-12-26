@@ -335,7 +335,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   Its callbacks must not re-enter openSession for an in-flight row.
   Notice actions use retry/openSession after the original preparation has settled. retry
   opens alternativeSessionId through rowHeadSession with chosenPart set to the held UUID;
-  openSessionNow excludes that chosenPart when searching for a held background sibling.
+  openSessionNow excludes that chosenPart when searching for a held background sibling,
+  but records the held background entry as chosenOver for manual opens. After a successful
+  alternative open, it removes that entry from the saved set and clears its restore notice.
+  This covers the first chooser, notice Respawn retry and startup Resume notice. Cancellation
+  or a failed terminal open retains the held entry and notice.
   Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
   Respawn can offer transcript recovery. Completed/superseded retirement stays before the offer:
   done/unknown with valid terminal evidence, zero in-flight/queued tasks and all fan tasks
@@ -509,7 +513,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   the uncertainty wrapper, but Retry and Resume share the held result without another launch.
   runClaudeCommand marks pre-aborted commands, missing Windows CLI resolution and spawn
   failures without a child PID as notStarted; the unconfigured service runner does likewise.
-  These failures do not set outcomeUncertain or hold Resume. Timeouts remain uncertain.
+  runVerb passes notStarted through failed Respawn results; IPC returns them without the
+  uncertainty wrapper or duplicate hold, including confirmed Respawn of an already-resumed
+  job with no offer code. These failures do not set outcomeUncertain or hold Resume.
+  Timeouts remain uncertain.
   A definitive CLI failure with an offer remains immediately recoverable.
   A preexisting PID cannot release it, even after a joiner changes session ID.
 - Descriptor publication during the CLI call can release the marker immediately, even with stopped/failed

@@ -129,7 +129,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       try { result = await (Object.keys(verbOptions).length
         ? bgAgents.runVerb(verb, id, verbOptions) : bgAgents.runVerb(verb, id)); }
       catch (err) { result = { ok: false, error: err?.message || String(err) }; }
-      if (result?.refused || result?.code === 'background-resume-available' && !result.outcomeUncertain) return { result, refused: true };
+      if (result?.refused || result?.notStarted === true || result?.code === 'background-resume-available' && !result.outcomeUncertain) return { result, refused: true };
       if (verb === 'resume-background') return { result: result?.ok ? result : { ...result, ok: false,
         error: /Background resume result is unknown/i.test(result?.error || '') ? result.error
           : `Background resume result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };

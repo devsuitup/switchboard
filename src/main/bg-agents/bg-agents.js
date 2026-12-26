@@ -850,7 +850,7 @@ async function runVerb(verb, id, { confirmResumed = false, sessionId: offeredSes
   await reconcile();
   if (verb === 'respawn' && !ok) {
     const offer = await backgroundResumeOffer(id);
-    return { ok: false, outcomeUncertain: result.code == null && !result.notStarted, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
+    return { ok: false, ...(result.notStarted === true ? { notStarted: true } : {}), outcomeUncertain: result.code == null && !result.notStarted, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
   }
   return ok ? { ok: true } : { ok: false, error };
 }

@@ -3111,6 +3111,10 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
   let heldSession = session;
   let chosenOver = null;
   const partIds = [...new Set([session.sessionId, session.headSessionId, ...(session.mergedMemberIds || [])])].filter(Boolean);
+  if (mayBeHeld && !automatic && !triggerAction && chosenPart && chosenPart !== session.sessionId && heldEntry(chosenPart)?.item?.bg === true) {
+    chosenOver = rowHeadSession(session, chosenPart);
+    restoreNoticeSessions.push(chosenOver);
+  }
   if (mayBeHeld && !automatic && !triggerAction && backgroundHeld?.item?.bg !== true) {
     const heldId = partIds.find(id => id !== chosenPart && heldEntry(id)?.item?.bg === true);
     if (heldId) {
