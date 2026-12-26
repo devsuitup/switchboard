@@ -293,13 +293,19 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   resolver and the cwd's encoded projects folder. The offered UUID/cwd are checked again
   before submission, alongside fresh carrier evidence and Respawn's existing conversation,
   continuation and open-terminal guards. Missing transcripts explain the refusal.
-  Each rebuild replaces the offered UUID/cwd and drops offers for vanished or ineligible jobs.
+  Each rebuild replaces the roster offer and drops offers for vanished or ineligible jobs.
+  The renderer sends the chooser's sessionId in bgAgentVerb options; IPC forwards that pin,
+  and runVerb compares it case-insensitively with the uncached plan before launching.
+  A changed conversation refuses with a request to reopen the dialog, even after a rebuild.
   Roster plans (including failures) are memoized by job ID and state mtime; state revisions,
   transcript notifications, reconciliation and stop invalidate them, and vanished/ineligible
   rows evict them. Submission always reads an uncached plan and refreshes carrier evidence.
   Startup restore reuses the bounded jobs snapshot (state bytes and mtime) for its offer,
-  then reuses that plan during the roster rebuild and refusal result. Snapshot expiry or a
-  different jobs directory prevents reuse; process evidence is still refreshed.
+  then reuses that plan during the roster rebuild and refusal result. readJob rejects a
+  snapshot older than the cached stateMtimeMs, and that rejected snapshot cannot seed the
+  resume memo. Snapshot expiry or a different jobs directory prevents reuse; process
+  evidence is still refreshed. If a synchronous rebuild listener invalidates the memo,
+  the offer recomputes its plan instead of dereferencing a missing entry.
 - The action appears in Agents details and the sidebar row, on startup restore's
   "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
   A dead stopped worker also returns the offer or retires with its replacement name/ID.
@@ -307,8 +313,9 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   Stopped/dead retains recovery: respawn, ended and workerGone. Startup removes the saved entry
   and groups ended jobs in one informational Restore:ended notice. Only a single actionable
   job gets a Resume button; two or more members say "Resume them from the Agents view" without
-  a button, even if only one member has an action. dismissOnAction: false keeps the notice
-  and its action available after chooser cancellation. The chooser
+  a button only when at least one member has an action. A group of missing or retired jobs
+  has no resume guidance. The single actionable notice is persistent; dismissOnAction: false
+  also keeps it available after chooser cancellation. Without an action it expires normally. The chooser
   keeps both Resume in background and Respawn, plus other parts; Respawn uses the existing
   checked retry/attachment path. After a successful explicit Respawn, recovery re-saves a
   removed entry before asking the saved-entry-only restore backend to attach it. Failed
@@ -318,7 +325,9 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   chooser. Every actual Respawn still rechecks worker liveness. After failed automatic Respawn,
   only resume or resumedAs can replace the refusal; a code without either must reach onRefused.
   During a clicked openSession, the chooser returns recovery attachment or alternativeSessionId
-  to the outer openSessionNow. Its callbacks must not re-enter openSession for an in-flight row.
+  to the outer openSessionNow, including the second chooser after recover's failed Respawn.
+  recover supplies onPart during interactive preparation and returns alternativeSessionId.
+  Its callbacks must not re-enter openSession for an in-flight row.
   Notice actions still use retry/openSession after the original preparation has settled.
   Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
   Respawn can offer transcript recovery. Completed/superseded retirement stays before the offer:
@@ -344,9 +353,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   the replacement, so the old refusal and older-parts chooser do not recur.
   Respawn returns already-resumed until the renderer confirms with confirmResumed:true.
   The confirmation does not bypass conversation or project admission guards. Plain Respawn
-  keeps the two-argument service call; only confirmResumed:true adds an options argument. Every background
+  keeps the two-argument service call; confirmResumed:true and a resume sessionId pin add options. Every background
   resume result bypasses the short Respawn result cache: success keeps the durable warning,
   and a failure uses resume wording without holding a later Respawn on a stale result.
+  IPC wraps the uncertainty message only when it does not already contain
+  "Background resume result is unknown".
   Concurrent submissions still share the per-job in-flight guard. A writer failure reports
   the started job ID and keeps an in-memory guard, but persistence across restart is unverified
   in that failure case. An acknowledgement without a job ID is reported as uncertain.
@@ -362,7 +373,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   launcher and locale/environment overlay remain unchanged.
 - bg-agent-verb reserves the job's known project identities through launch, durable recording
   and reconciliation. Dispatch-incompatible sandbox/preLaunchCmd settings are refused.
-  No renderer-supplied UUID, cwd or argv is accepted. See project-operation-gate.md.
+  The renderer UUID is only an equality pin: the fresh job record supplies the launch UUID,
+  cwd and argv. See project-operation-gate.md.
 - Tests: test/bg-agents-1454.test.js loads the shipped service/IPC and renderer with real
   disposable job, transcript and settings files and a fake CLI port. Persistence is tested
   across service reinitialization. Electron, real Claude and live-session continuity are NOT
@@ -485,7 +497,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   covers the checked respawn across manual/restore/helper callers.
 - After a non-refused Respawn CLI outcome, justRespawned holds success or uncertain failure until a matching background
   descriptor has a PID absent from all live bg descriptors captured immediately before the CLI call, or
-  DESCRIPTOR_WAIT_MS expires. A preexisting PID cannot release it, even after a joiner changes session ID.
+  DESCRIPTOR_WAIT_MS expires. A failed Respawn with background-resume-available retains the
+  hold when outcomeUncertain is true (no CLI exit code, including timeout). Its offer survives
+  the uncertainty wrapper, but Retry and Resume share the held result without another launch.
+  A definitive CLI failure with an offer remains immediately recoverable.
+  A preexisting PID cannot release it, even after a joiner changes session ID.
 - Descriptor publication during the CLI call can release the marker immediately, even with stopped/failed
   state.json. Subscribe before the initial check; unreadable initial snapshots or missing observation hold until
   expiry. Publication, expiry, successful Stop and rm clear listener/timer; other jobs have independent flights.

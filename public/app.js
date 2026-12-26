@@ -784,12 +784,13 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
           onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) } : {}) }],
       memberOptions: members => {
         const actionable = members.length === 1 ? members.filter(value => value.onAction) : [];
-        return { actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
+        return { persistent: actionable.length === 1, actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
           onAction: actionable.length === 1 ? actionable[0].onAction : undefined };
       },
       message: current => current.length === 1
         ? '1 ended background job was removed from your open sessions.\nIts conversation stays in the sidebar.'
-        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar. Resume them from the Agents view.`,
+        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar.`
+          + (current.some(value => value.onAction) ? ' Resume them from the Agents view.' : ''),
       details: current => current.map(value => value.text).join('\n'),
       logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.`,
       dismissOnAction: false });
@@ -822,7 +823,12 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     if (respawn) {
       try {
         const verb = await window.respawnBackgroundJob(result.jobId);
-        if (verb?.code === 'background-resume-available') { await window.offerBackgroundResume(verb, session, result.jobId); return null; }
+        if (verb?.code === 'background-resume-available') {
+          let background = null;
+          await window.offerBackgroundResume(verb, session, result.jobId, undefined,
+            interactive ? sessionId => { background = { alternativeSessionId: sessionId }; } : undefined);
+          return background;
+        }
         if (!verb?.ok) { report(verb?.error || 'Respawn returned no result', 'Respawn', () => retry(true)); return null; }
       } catch (err) { report(err.message || String(err), 'Respawn', () => retry(true)); return null; }
     }

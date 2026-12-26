@@ -124,13 +124,16 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           .filter(d => d?.kind === 'bg').map(d => d.pid));
       } catch {}
       let result;
-      try { result = await (options.confirmResumed === true
-        ? bgAgents.runVerb(verb, id, { confirmResumed: true }) : bgAgents.runVerb(verb, id)); }
+      const verbOptions = { ...(options.confirmResumed === true ? { confirmResumed: true } : {}),
+        ...(verb === 'resume-background' && options.sessionId !== undefined ? { sessionId: options.sessionId } : {}) };
+      try { result = await (Object.keys(verbOptions).length
+        ? bgAgents.runVerb(verb, id, verbOptions) : bgAgents.runVerb(verb, id)); }
       catch (err) { result = { ok: false, error: err?.message || String(err) }; }
-      if (result?.refused || result?.code === 'background-resume-available') return { result, refused: true };
+      if (result?.refused || result?.code === 'background-resume-available' && !result.outcomeUncertain) return { result, refused: true };
       if (verb === 'resume-background') return { result: result?.ok ? result : { ...result, ok: false,
-        error: `Background resume result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
-      const value = { result: result?.ok ? result : { ok: false,
+        error: /Background resume result is unknown/i.test(result?.error || '') ? result.error
+          : `Background resume result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
+      const value = { result: result?.ok ? result : { ...result, ok: false,
         error: `Respawn result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
       holdRespawn(key, value, job, previousPids);
       return value;
@@ -217,7 +220,8 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       if (!projects.length) return { ok: false, error: 'the project of this background session is unknown — not respawned. Check the Agents view, then retry.' };
       const admission = projectOperationGate.tryAdmitAll(projects);
       if (!admission) return { ok: false, error: PROJECT_OPERATION_ERROR };
-      try { return (await runRespawn(id, false, [], { id }, verb, { confirmResumed: options?.confirmResumed === true })).result; }
+      try { return (await runRespawn(id, false, [], { id }, verb, { confirmResumed: options?.confirmResumed === true,
+        sessionId: options?.sessionId })).result; }
       finally { admission.release(); }
     }
     const check = await checkVerb(verb, id);

@@ -280,6 +280,7 @@ function invalidateTranscripts(sessionIds, { upsertOnly = false } = {}) {
 }
 
 function readJob(id, record) {
+  if (record && jobs.get(id)?.stateMtimeMs > record.stateMtimeMs) return;
   let text;
   let stateMtimeMs;
   try {
@@ -766,17 +767,17 @@ async function backgroundResumeOffer(id, { restoreScan } = {}) {
     ? restoreScan.records.get(id) : undefined;
   readJob(id, record);
   resumePlanMemo.delete(id);
-  if (record) resumePlanMemo.set(id, { stateMtimeMs: record.stateMtimeMs,
+  if (record && jobs.get(id)?.stateMtimeMs === record.stateMtimeMs) resumePlanMemo.set(id, { stateMtimeMs: record.stateMtimeMs,
     sessionId: record.job.sessionId?.toLowerCase(), plan: backgroundResumePlan(id, record) });
   rebuild({ workerSample: sample });
   const entry = roster.find(entry => entry.id === id);
   if (entry?.resumedAs) return { resumedAs: entry.resumedAs };
   if (!resumeEligible(entry)) return {};
-  const plan = resumePlanMemo.get(id).plan;
+  const plan = resumePlanMemo.get(id)?.plan ?? backgroundResumePlan(id);
   return { code: 'background-resume-available', ...(plan.error ? { resumeError: plan.error } : { resume: entry.resume }) };
 }
 
-async function runVerb(verb, id, { confirmResumed = false } = {}) {
+async function runVerb(verb, id, { confirmResumed = false, sessionId: offeredSessionId } = {}) {
   if (!VERBS.has(verb)) return { ok: false, refused: true, error: `unknown verb: ${String(verb)}` };
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, refused: true, error: 'invalid background session id' };
   const gen = generation;
@@ -809,6 +810,9 @@ async function runVerb(verb, id, { confirmResumed = false } = {}) {
     const offered = resumeOffers.get(id);
     const offer = await backgroundResumeOffer(id);
     const plan = backgroundResumePlan(id);
+    if (offeredSessionId !== undefined && sessionIdField(offeredSessionId) !== plan.sessionId) {
+      return { ok: false, refused: true, error: 'The job conversation changed since Resume was offered. Reopen the resume dialog.' };
+    }
     if (!offer.resume || plan.error || offered && (plan.sessionId !== offered.sessionId || plan.cwd !== offered.cwd)) {
       return { ok: false, refused: true, error: plan.error || 'The job changed or has no background resume offer. Retry Respawn.' };
     }
@@ -846,7 +850,7 @@ async function runVerb(verb, id, { confirmResumed = false } = {}) {
   await reconcile();
   if (verb === 'respawn' && !ok) {
     const offer = await backgroundResumeOffer(id);
-    return { ok: false, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
+    return { ok: false, outcomeUncertain: result.code == null, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
   }
   return ok ? { ok: true } : { ok: false, error };
 }

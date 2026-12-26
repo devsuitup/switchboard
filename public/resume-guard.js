@@ -142,7 +142,7 @@ async function offerBackgroundResume(result, session, jobId, onRespawn = () => r
     return true;
   }
   let resumed;
-  try { resumed = await window.api.bgAgentVerb('resume-background', jobId); }
+  try { resumed = await window.api.bgAgentVerb('resume-background', jobId, { sessionId: result.resume.sessionId }); }
   catch (error) { resumed = { ok: false, error: error.message || String(error) }; }
   showAppNotice({ id: 'background-resume:' + jobId, sessions: [session],
     message: resumed?.ok ? "This continues from this job's transcript in a new background session. Use Attach in the Agents view."

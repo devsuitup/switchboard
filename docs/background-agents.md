@@ -24,7 +24,8 @@ the same job and then attached, and a dead blocked or stopped job is never
 restarted automatically: a blocked job's notice offers **Respawn**, and a
 stopped job is removed from your open sessions and counted in one informational notice.
 That notice offers **Resume in background** when its transcript is available and no
-process holds it; the recovery chooser also keeps **Respawn**. The notice does not return
+process holds it; the recovery chooser also keeps **Respawn**. A notice with this action stays
+until dismissed, including after cancelling the chooser. The notice does not return
 on the next launch. The restore modes,
 notices, retries and recovery actions are described in
 [Session Restore — Background sessions](session-restore.md#background-sessions).
@@ -59,7 +60,12 @@ from your open sessions, with a notice naming the new job, so its old restore re
 not come back. The link is removed when either job disappears.
 Use Attach on the new job in Agents. Startup never launches this fallback automatically.
 A failed background resume reports its own error and does not delay a subsequent Respawn.
+A timed-out Respawn keeps its duplicate protection for 15 seconds, even if it offers
+transcript recovery: immediate Retry or Resume cannot start another copy while its
+worker may still be appearing. Check the Agents view before trying again.
 If the job record changes outside Switchboard, its resume offer follows the refreshed record.
+A dialog already open remains tied to the conversation it showed: if that conversation
+changes, Switchboard refuses the action and asks you to reopen the dialog.
 
 ### A session resumed outside Switchboard
 
