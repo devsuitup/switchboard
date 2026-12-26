@@ -13,8 +13,9 @@ covers:
 
 [`CHANGELOG.md`](../CHANGELOG.md) at the repository root says what changes for
 a user in each release. It is the body of each GitHub release
-([Releasing](releasing.md)) and the content of the What's new dialog the app
-shows after an update.
+([Releasing](releasing.md)), followed by the compare link and, when macOS was
+not built, a sentence saying so, and the content of the What's new dialog
+the app shows after an update.
 
 ## The file
 

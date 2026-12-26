@@ -702,6 +702,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   let pollStarted = false;
   let cancelled = false;
   const polls = prepareBackgroundRestore.polls ||= new Map();
+  const startedFrom = typeof activeSessionId === 'undefined' ? undefined : activeSessionId;
   const token = {};
   polls.set(item.sessionId, token);
   const firstAt = Date.now();
@@ -778,12 +779,20 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   };
   const reportEnded = reason => {
     showAppNotice({ id: 'Restore:ended', kind: 'info', mergeMembers: true,
-      members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false) }],
+      members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false),
+        ...(result.resume ? { actionLabel: 'Resume in background',
+          onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) } : {}) }],
+      memberOptions: members => {
+        const actionable = members.length === 1 ? members.filter(value => value.onAction) : [];
+        return { actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
+          onAction: actionable.length === 1 ? actionable[0].onAction : undefined };
+      },
       message: current => current.length === 1
         ? '1 ended background job was removed from your open sessions.\nIts conversation stays in the sidebar.'
-        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar.`,
+        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar. Resume them from the Agents view.`,
       details: current => current.map(value => value.text).join('\n'),
-      logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.` });
+      logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.`,
+      dismissOnAction: false });
   };
   const release = () => {
     skippedWorkingSetEntries.delete(item.sessionId);
@@ -803,23 +812,23 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     release();
     clearAppNotice(id);
     if (result.reason) reportEnded(result.reason);
+    const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
+    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active, activeFrom: startedFrom });
     schedulePersistWorkingSet();
     return interactive ? { retired: true } : null;
-  }
-  if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
-    release();
-    clearAppNotice(id);
-    reportEnded(result.reason);
-    schedulePersistWorkingSet();
-    return null;
   }
   const refusalKind = result?.action === 'refuse' && result.workerGone === true && !respawned ? 'info' : 'error';
   const recover = async respawn => {
     if (respawn) {
       try {
-        const verb = await window.api.bgAgentVerb('respawn', result.jobId);
+        const verb = await window.respawnBackgroundJob(result.jobId);
+        if (verb?.code === 'background-resume-available') { await window.offerBackgroundResume(verb, session, result.jobId); return null; }
         if (!verb?.ok) { report(verb?.error || 'Respawn returned no result', 'Respawn', () => retry(true)); return null; }
       } catch (err) { report(err.message || String(err), 'Respawn', () => retry(true)); return null; }
+    }
+    if (respawn && !skippedWorkingSetEntries.has(item.sessionId)) {
+      skippedWorkingSetEntries.set(item.sessionId, { item, index: restoreSavedIndex.get(item.sessionId) });
+      await persistWorkingSet();
     }
     return prepareBackgroundRestore(session, item, { attachOnly: true, afterRespawn: respawn === true });
   };
@@ -827,12 +836,31 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     const background = await recover(respawn);
     if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
   };
+  if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
+    release();
+    clearAppNotice(id);
+    reportEnded(result.reason);
+    schedulePersistWorkingSet();
+    return null;
+  }
   if (result?.action === 'attach' && result.sessionId === item.sessionId && typeof result.jobId === 'string' && result.jobId
     && live?.kind === 'bg' && live.jobId === result.jobId) {
     return { live, backgroundRestoreJobId: result.jobId,
       onOpenError: error => { clearAppNotice(id); report(error); logFailure('attach-failed'); } };
   }
   logFailure(result?.action === 'respawned-not-attached' ? 'respawned-not-attached' : 'refuse');
+  if (result?.code === 'background-resume-available') {
+    if (interactive) {
+      let background = null;
+      await window.offerBackgroundResume(result, session, result.jobId,
+        async () => { background = await recover(true); },
+        sessionId => { background = { alternativeSessionId: sessionId }; });
+      return background;
+    }
+    report(result.reason, result.resume ? 'Resume in background' : undefined,
+      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) : undefined, refusalKind);
+    return null;
+  }
   if (onRefused && result?.action === 'refuse' && result.missing !== true) {
     const respawnable = result.recovery === 'respawn' || recovery === 'respawn';
     onRefused({ jobId: result.jobId || item.attachJobId, reason: result.reason, recovery: respawnable ? 'respawn' : undefined,
@@ -3097,6 +3125,10 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
       if (choice?.background) background = await refused.recover();
       else if (choice) chosenOver = heldSession;
     }
+    if (background?.alternativeSessionId) {
+      choice = { sessionId: background.alternativeSessionId };
+      chosenOver = heldSession;
+    }
     if (!background && !chosenOver) return false;
     const target = chosenOver ? choice.sessionId : background.retired ? session.sessionId : heldId;
     if (target !== session.sessionId) {
@@ -3136,7 +3168,8 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
       if (choice.background) {
         let error;
         try {
-          const verb = await window.api.bgAgentVerb('respawn', jobId);
+          const verb = await window.respawnBackgroundJob(jobId);
+          if (verb?.code === 'background-resume-available') { await window.offerBackgroundResume(verb, session, jobId); return false; }
           if (!verb?.ok) error = verb?.error || 'Respawn returned no result';
         } catch (err) { error = err.message || String(err); }
         for (let waited = 0; !error && waited <= 15000; waited += 500) {

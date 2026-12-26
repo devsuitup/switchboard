@@ -4,6 +4,16 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: Optional macOS runner for a build without publishing
+        type: choice
+        default: none
+        options:
+          - none
+          - macos-15
+          - macos-15-intel
+          - macos-14
   pull_request:
     branches: [main, 'release/*']
     paths:
@@ -30,7 +40,9 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
-          '[{"os":"macos-15","platform":"mac"},{"os":"windows-2022","platform":"win"},{"os":"ubuntu-latest","platform":"linux","arch":"x64"},{"os":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"}]' ||
+          '[{"os":"macos-15-intel","platform":"mac"},{"os":"windows-2022","platform":"win"},{"os":"ubuntu-latest","platform":"linux","arch":"x64"},{"os":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"}]' ||
+          github.event_name == 'workflow_dispatch' && inputs.mac_runner != 'none' && inputs.mac_runner != '' &&
+          format('[{{"os":"{0}","platform":"mac"}},{{"os":"windows-2022","platform":"win"}},{{"os":"ubuntu-latest","platform":"linux","arch":"x64"}},{{"os":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"}}]', inputs.mac_runner) ||
           '[{"os":"windows-2022","platform":"win"},{"os":"ubuntu-latest","platform":"linux","arch":"x64"},{"os":"ubuntu-24.04-arm","platform":"linux","arch":"arm64"}]') }}
 
     runs-on: ${{ matrix.os }}
@@ -127,7 +139,7 @@ jobs:
 
   publish:
     needs: [build, release-tag]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs['release-tag'].result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -145,6 +157,10 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Check release assets
+        id: assets
+        run: node scripts/check-release-assets.js
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -155,6 +171,7 @@ jobs:
       # see docs/releasing.md
       - name: Fill in release notes
         env:
+          MACOS_INCLUDED: ${{ steps.assets.outputs.macos }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -167,6 +184,9 @@ jobs:
             *) PREV_TAG="$(git describe --tags --abbrev=0 --exclude '*-*' "${TAG}^" 2>/dev/null || true)" ;;
           esac
           node scripts/changelog-section.js "$TAG" > release-notes.md
+          if [ "$MACOS_INCLUDED" = "false" ]; then
+            printf '\nmacOS is not part of this release.\n' >> release-notes.md
+          fi
           if [ -n "$PREV_TAG" ]; then
             echo >> release-notes.md
             echo "**Full changelog**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}" >> release-notes.md

@@ -510,9 +510,12 @@ test('1020fix blocked restore notice Respawn click reaches the verb and attaches
       getSessionLiveElsewhere: async () => h.descriptors[0],
   };
   ctx.openSession = async (...args) => opened.push(args);
+  ctx.persistWorkingSet = () => {};
   const noticesPath = path.join(__dirname, '../public/app-notices.js');
   vm.runInContext(fs.readFileSync(noticesPath, 'utf8'), ctx, { filename: noticesPath });
-  const { prepareBackgroundRestore } = require('./app-source').loadAppFunctions(ctx, { functions: ['prepareBackgroundRestore'] });
+  const resumeGuardPath = path.join(__dirname, '../public/resume-guard.js');
+  vm.runInContext(fs.readFileSync(resumeGuardPath, 'utf8'), ctx, { filename: resumeGuardPath });
+  const { prepareBackgroundRestore } = require('./app-source').loadAppFunctions(ctx, { functions: ['prepareBackgroundRestore'], declarations: ['skippedWorkingSetEntries', 'restoreSavedIndex', 'dormantWorkingSet'] });
   await prepareBackgroundRestore({ sessionId: SID }, { sessionId: SID });
   assert.equal(dom.window.document.querySelector('.app-notice-action')?.textContent, 'Respawn');
   await vm.runInContext("appNoticeEntries.get('Restore:background').options.onAction()", ctx);

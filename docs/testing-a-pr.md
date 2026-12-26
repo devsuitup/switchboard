@@ -33,8 +33,13 @@ gh run download <run-id> --repo devsuitup/switchboard --dir .work-files/pr-insta
 ```
 
 Select the dispatched run for the intended commit from the list. Dispatches
-build Windows, Linux x64 and Linux arm64, and never publish a release, even
-when dispatched on a tag ref. macOS installers are built on version-tag pushes.
+build Windows, Linux x64 and Linux arm64 by default. To also test macOS, add
+`-f mac_runner=macos-15-intel` to the dispatch command, or choose `macos-15`
+or `macos-14`; `none` is the default. Dispatches never publish a release,
+even on a tag ref. Version-tag pushes use `macos-15-intel`.
+The mac configuration builds arm64 and x64 DMG/ZIP artifacts on any selected
+runner; choosing Intel does not select x64-only packaging. Each run produces
+one `dist-mac` artifact containing both architectures and `latest-mac.yml`.
 PR artifacts expire after 1 day; dispatch and tag artifacts after 5 days.
 Dispatch again if an artifact has expired. Installing a downloaded installer
 can replace the installed app; the source task below runs an isolated instance.

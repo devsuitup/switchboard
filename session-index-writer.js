@@ -314,6 +314,7 @@ function createSessionIndexWriter(options = {}, cache = require('./session-cache
     async migrateSchedulesTabDefault() { return request('migrateSchedulesTabDefault'); },
     async renameSession(id, name) { return request('renameSession', id, name); },
     async rekeySessionMeta(from, to) { return request('rekeySessionMeta', from, to); },
+    async copySessionMeta(from, to) { return request('copySessionMeta', from, to); },
     async completeRepairFolders(folders) { return request('completeRepairFolders', folders); },
     async pruneUndeclaredRepairFolders(folders) { return request('pruneUndeclaredRepairFolders', folders); },
     async invalidateFullIndex(folder) { return request('invalidateFullIndex', folder); },

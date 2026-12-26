@@ -99,7 +99,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     try { unsubscribe = cliSessionState.onDescriptorsChanged(check); } catch {}
     check();
   };
-  const runRespawn = (id, restoring = false, extraSessionIds = [], job = { id }) => {
+  const runRespawn = (id, restoring = false, extraSessionIds = [], job = { id }, verb = 'respawn', options = {}) => {
     const key = String(id).toLowerCase();
     const recent = justRespawned.get(key);
     if (recent) {
@@ -112,7 +112,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     if (flight) {
       Object.assign(flight.job, job);
       if (flight.restoring === restoring && [...extraIds].every(sid => flight.extraIds.has(sid))) return flight.pending;
-      const retry = () => runRespawn(id, restoring, extraSessionIds, job);
+      const retry = () => runRespawn(id, restoring, extraSessionIds, job, verb, options);
       return flight.pending.then(value => !value.refused ? value : retry(), retry);
     }
     const pending = (async () => {
@@ -124,9 +124,12 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
           .filter(d => d?.kind === 'bg').map(d => d.pid));
       } catch {}
       let result;
-      try { result = await bgAgents.runVerb('respawn', id); }
+      try { result = await (options.confirmResumed === true
+        ? bgAgents.runVerb(verb, id, { confirmResumed: true }) : bgAgents.runVerb(verb, id)); }
       catch (err) { result = { ok: false, error: err?.message || String(err) }; }
-      if (result?.refused) return { result, refused: true };
+      if (result?.refused || result?.code === 'background-resume-available') return { result, refused: true };
+      if (verb === 'resume-background') return { result: result?.ok ? result : { ...result, ok: false,
+        error: `Background resume result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
       const value = { result: result?.ok ? result : { ok: false,
         error: `Respawn result is unknown (${result?.error || 'no result'}). Check the Agents view before retrying.` }, refused: false };
       holdRespawn(key, value, job, previousPids);
@@ -199,9 +202,10 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       }
     } catch (error) { return { ok: false, ended: false, error: error.message || String(error) }; }
   };
-  ipcMain.handle('bg-agent-verb', async (_event, verb, id) => {
+  ipcMain.handle('bg-agent-verb', async (_event, verb, id, options) => {
     if (verb === 'stop') return runStop(id);
-    if (verb === 'respawn') {
+    if (verb === 'respawn' || verb === 'resume-background') {
+      if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, error: 'invalid background session id' };
       const global = await getSetting?.('global');
       const item = global?.openWorkingSet?.find(item => item.bg === true && (item.attachJobId
         ? item.attachJobId === id : bgAgents.findRestoreJob(item.sessionId)?.job?.id === id));
@@ -213,7 +217,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
       if (!projects.length) return { ok: false, error: 'the project of this background session is unknown — not respawned. Check the Agents view, then retry.' };
       const admission = projectOperationGate.tryAdmitAll(projects);
       if (!admission) return { ok: false, error: PROJECT_OPERATION_ERROR };
-      try { return (await runRespawn(id)).result; }
+      try { return (await runRespawn(id, false, [], { id }, verb, { confirmResumed: options?.confirmResumed === true })).result; }
       finally { admission.release(); }
     }
     const check = await checkVerb(verb, id);
@@ -249,7 +253,7 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
   const respawnForHandoff = async (job, extraSessionIds = []) => {
     try {
       const { result, refused } = await runRespawn(job.id, true, extraSessionIds, { ...job });
-      if (!result?.ok) return { ok: false, ...(refused ? { refused: true } : {}), error: result?.error || 'respawn returned no result' };
+      if (!result?.ok) return { ...result, ok: false, ...(refused ? { refused: true } : {}), error: result?.error || 'respawn returned no result' };
       return { ok: true, attached: await waitForDescriptor(job) };
     } catch (err) { return { ok: false, error: err.message || String(err) }; }
   };
@@ -258,6 +262,10 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
     let admission;
     const refuse = (reason, recovery) => ({ action: 'refuse', ...(job ? { jobId: job.id } : {}),
       reason: job ? `Job ${job.id} (${job.state}): ${reason}` : reason, ...(recovery ? { recovery } : {}) });
+    const recoveryResult = (reason, offer) => offer?.resumedAs
+      ? { action: 'retire', jobId: job.id, resumedAs: offer.resumedAs,
+        reason: 'Resumed as ' + (offer.resumedAs.name ? offer.resumedAs.name + ' (' + offer.resumedAs.id + ')' : offer.resumedAs.id) + '. Use the new job in Agents.' }
+      : { ...refuse(reason), ...offer };
     try {
       if (typeof sessionId !== 'string' || !sessionId) return refuse('invalid saved session id');
       const global = await getSetting('global');
@@ -287,11 +295,20 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
         admission = projectOperationGate.tryAdmit(item.projectPath);
         if (!admission) return refuse(PROJECT_OPERATION_ERROR);
       }
-      if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') return refuse('worker liveness unknown — not respawned');
+      if (check.workerLiveness !== 'live' && check.workerLiveness !== 'dead') {
+        const reason = 'worker liveness unknown — not respawned';
+        const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+        return offer?.resume || offer?.resumedAs ? recoveryResult(reason, offer)
+          : refuse(reason, check.state === 'stopped' ? 'respawn' : undefined);
+      }
       if (check.workerLiveness === 'dead') {
         const gone = { workerGone: true, ...(['stopped', 'done'].includes(check.state) ? { ended: true } : {}) };
         if (attachOnly) return { ...refuse('worker is not live — not attached'), ...gone };
-        if (!['working', 'done', 'running', 'failed'].includes(check.state)) return { ...refuse(check.state + ' job was not respawned automatically', 'respawn'), ...gone };
+        if (!['working', 'done', 'running', 'failed'].includes(check.state)) {
+          const offer = await bgAgents.backgroundResumeOffer?.(job.id, { restoreScan });
+          const reason = check.state + ' job was not respawned automatically';
+          return { ...(offer?.resume || offer?.resumedAs ? recoveryResult(reason, offer) : refuse(reason)), recovery: 'respawn', ...gone };
+        }
         const result = await respawnForHandoff(job);
         if (result.ok && !result.attached && job.state === 'done' && tasks?.valid && tasks.queued > 0) {
           const after = await bgAgents.conversationCheck(job.id, { workerLiveness: 'all' });
@@ -299,7 +316,8 @@ function init({ ipcMain, bgAgents, getMainWindow, log, activeSessions, cliSessio
             return { action: 'retire', jobId: job.id, reason: 'The background session ended; its queued tasks can no longer run after recovery failed' };
           }
         }
-        if (!result.ok) return refuse(result.error);
+        if (!result.ok) return recoveryResult(result.error, result.resumedAs ? { resumedAs: result.resumedAs }
+          : result.resume ? { code: result.code, resume: result.resume } : undefined);
         return result.attached ? { action: 'attach', sessionId, jobId: job.id }
           : { action: 'respawned-not-attached', jobId: job.id };
       }

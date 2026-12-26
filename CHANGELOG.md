@@ -4,6 +4,14 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+## v0.1.1-beta.1 — 2026-12-26
+
+### Fixed
+- A background session resumed with `claude --bg --resume`, outside Switchboard or from Resume in background, takes its pin, name and archive state to the new session once, without overriding what you set on the new session; the old row shows **Resumed as** with an **Attach** button that reaches the new job before its first prompt, and startup attaches the new job in place of the old one when its worker is running, without taking focus from a tab you selected meanwhile. (#1460)
+- Lost background jobs marked Done now offer Resume in background from their transcript in Agents, the sidebar and refused startup restore, except when completed work lets startup silently remove the saved tab; choosing Respawn or another part from a clicked row opens its tab. Stopped jobs with dead workers leave the open sessions with one informational notice: a single actionable job gets a Resume button with Resume and Respawn choices that remain available after cancellation, while two or more jobs say "Resume them from the Agents view" without a button. (#1459)
+- Failed or stopped background jobs with no live carrier offer Resume in background from Agents, the sidebar and refused startup restore, regardless of Respawn's error text. This continues from the job's transcript in a new background session, retaining its base name, permission mode and model. The old row records the new job and warns before another Respawn; startup removes its obsolete open entry so the old restore error does not return. (#1454)
+- Background jobs with no observed process and no state change for 24 hours show Stale in Agents and the sidebar. After a failed Stop, Dismiss hides the row across restarts without stopping or deleting the job; new activity makes it reappear, and localized shell startup noise no longer obscures Stop errors. (#1447)
+
 ## v0.1.0 — 2026-12-16
 
 ### New

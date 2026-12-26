@@ -128,6 +128,41 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   projectBackgroundActivity sets doneIdle and suppresses waitingForInput. Waiting/busy/attention overrides remain
   separate.
 
+## Stale jobs and dismissal
+
+- ORPHANED_JOB_MS is 24 * 60 * 60 * 1000 (24 hours), inclusive. A running/working/blocked
+  job with a readable state mtime older than that threshold and no observed carrier is stale.
+  The roster reuses liveWorkerDescriptor, conversationPid, the CLI PID and daemon roster.json worker evidence.
+  A fresh process-table PID/creation-time match keyed by daemonShort (or job ID) prevents stale classification
+  and keeps Attach available even without a descriptor; a reused PID does not count.
+  Reconciliation and Dismiss refresh the process table; watcher rebuilds read its cached evidence.
+  Failed descriptor reads leave this classification unknown. Stale describes observation, not proven worker death.
+- readJob retains stateMtimeMs from the state file; unreadable state clears that freshness evidence.
+  Reconciliation rereads cached jobs, including mtime-only changes. Ordinary polling/watcher rebuilds update the label.
+- Agents and the sidebar show Stale without a live activity glyph. Stale jobs retain Stop and Transcript;
+  the label grants no permission to Respawn or Delete and changes no main-side hosting guard.
+- A failed CLI Stop records the current job revision. With no carrier or attach client, canDismiss offers Dismiss
+  in both views, including while the daemon is unreachable. The confirmation says it hides the row and does not
+  stop or delete the job. Dismiss rereads state, descriptors and daemon worker evidence before saving through the settings writer.
+- main passes getSetting, listSettingKeys, setSetting and deleteSetting from the existing settings/read and writer paths.
+  Each dismissedBgJob:<id> setting stores the lowercased session UUID and state mtime revision;
+  failed Stop uses the same normalization. No job file is edited. Reconciliation sweeps orphan dismissal
+  keys through the writer, retaining jobs present in the full directory listing or roster. An unreadable
+  jobs directory defers the sweep; the watcher limit does not remove existing jobs from this check.
+  Writes and invalidations serialize. A new state mtime or observed carrier invalidates the setting, so the row
+  reappears and stays visible after the carrier exits. Failed writes surface an error.
+- Snapshots retain dismissed entries for identity matching; Agents filters its visible roster and sidebar filters
+  matching local rows. Local PTYs and another visible job on the conversation prevent sidebar hiding.
+  backgroundRowEntry uses a session index rebuilt once per snapshot; ambiguous session matches remain null.
+  The sidebar Dismiss button shares the session-button geometry and Archive color tokens.
+- Verb child environments overlay LC_ALL=C while retaining the other environment fields. The shell's login and
+  interactive flags still initialize PATH. stripShellNoise removes only recognized leading English job-control
+  diagnostics, plus the two French job-control lines from #1447 as a fallback. Unknown diagnostics and real
+  shell errors such as command not found remain visible even when followed by more output. The shared filter
+  also preserves launch errors in schedule-background.js.
+- test/bg-agents-1447.test.js covers disposable job files, settings reopen, French diagnostics, the extracted
+  command launcher and both rendered surfaces through jsdom. Live Claude/shell and Electron behavior remain external.
+
 ## Transcript availability
 
 - Roster transcriptAvailable memo keys are session UUID plus transcript-path input. On misses main resolves the
@@ -246,6 +281,144 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   #1090 refusal even for done/stopped/failed. Its UI must not promise Stop then Delete suffices.
   Admission/incarnation ownership must survive composition, and a pinned attachment must detach only after death.
 
+## Resume from an unhosted job's transcript (#1454, #1459)
+
+- Failed, stopped and done background jobs offer Resume in background when the roster has known
+  descriptor reads, no observed live carrier, no hosting and no local attachment. This reuses
+  #1447's processesKnown/hasLiveProcess signals (descriptor, conversation PID, CLI PID and
+  daemon/process-table worker evidence). Unknown worker liveness alone does not exclude an
+  otherwise eligible failed/stopped/done row. Running/working/blocked jobs do not qualify.
+- Eligibility also requires a readable job record, valid transcript UUID, absolute existing
+  cwd and existing transcript file. backgroundResumePlan checks linkScanPath, the indexed
+  resolver and the cwd's encoded projects folder. The offered UUID/cwd are checked again
+  before submission, alongside fresh carrier evidence and Respawn's existing conversation,
+  continuation and open-terminal guards. Missing transcripts explain the refusal.
+  Each rebuild replaces the offered UUID/cwd and drops offers for vanished or ineligible jobs.
+  Roster plans (including failures) are memoized by job ID and state mtime; state revisions,
+  transcript notifications, reconciliation and stop invalidate them, and vanished/ineligible
+  rows evict them. Submission always reads an uncached plan and refreshes carrier evidence.
+  Startup restore reuses the bounded jobs snapshot (state bytes and mtime) for its offer,
+  then reuses that plan during the roster rebuild and refusal result. Snapshot expiry or a
+  different jobs directory prevents reuse; process evidence is still refreshed.
+- The action appears in Agents details and the sidebar row, on startup restore's
+  "worker liveness unknown — not respawned" refusal, and after an unsuccessful Respawn.
+  A dead stopped worker also returns the offer or retires with its replacement name/ID.
+  The offer is merged only with resume or resumedAs; an unusable plan cannot intercept onRefused.
+  Stopped/dead retains recovery: respawn, ended and workerGone. Startup removes the saved entry
+  and groups ended jobs in one informational Restore:ended notice. Only a single actionable
+  job gets a Resume button; two or more members say "Resume them from the Agents view" without
+  a button, even if only one member has an action. dismissOnAction: false keeps the notice
+  and its action available after chooser cancellation. The chooser
+  keeps both Resume in background and Respawn, plus other parts; Respawn uses the existing
+  checked retry/attachment path. After a successful explicit Respawn, recovery re-saves a
+  removed entry before asking the saved-entry-only restore backend to attach it. Failed
+  Respawn does not re-save it. Without a successful user retry, the notice does not recur.
+  Stopped with unknown liveness and no usable offer retains explicit Respawn recovery;
+  done/unknown keeps the base refusal and "Try the background session again" in the multi-part
+  chooser. Every actual Respawn still rechecks worker liveness. After failed automatic Respawn,
+  only resume or resumedAs can replace the refusal; a code without either must reach onRefused.
+  During a clicked openSession, the chooser returns recovery attachment or alternativeSessionId
+  to the outer openSessionNow. Its callbacks must not re-enter openSession for an in-flight row.
+  Notice actions still use retry/openSession after the original preparation has settled.
+  Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
+  Respawn can offer transcript recovery. Completed/superseded retirement stays before the offer:
+  done/unknown with valid terminal evidence, zero in-flight/queued tasks and all fan tasks
+  finished retires silently, even with a transcript or resumedAs. The #1459 offer fixtures
+  use daemon-shaped updatedAt and inFlight { tasks: 2, queued: 0, kinds: ['session_cron'] }.
+  The internal code is background-resume-available; stderr is preserved for the error display
+  but never determines eligibility. No particular claude respawn diagnostic is assumed.
+  Startup never submits this fallback automatically. The pure verb availability map always
+  includes resume-background: false without a valid offer, true with an offer on an unhosted
+  background row without a conversation PID or a replacement job. Daemon reachability is
+  not required for this transcript-based action.
+- Resume in background **continues from this job's transcript in a new background session**.
+  It creates a new job ID and session ID; the old session is not reused. The chooser puts
+  this transcript first, before older conversation parts. Without a refusal reason, the
+  chooser uses neutral continuation wording rather than claiming restore failed. Successful recovery clears the
+  renderer's previous action error and the old row's projected detail; job files are not edited.
+- Successful CLI acknowledgement with a parsed new job ID writes resumedBgJob:<old-id> =
+  {id: <new-id>} through the existing setSetting writer path and awaits it before success.
+  The old row shows Resumed as <name/id> and no longer offers resume, including after restart.
+  Startup restore of the old entry with an unknown or dead worker returns retire with the
+  replacement job name/ID; the renderer removes it from the saved working set and reports
+  the replacement, so the old refusal and older-parts chooser do not recur.
+  Respawn returns already-resumed until the renderer confirms with confirmResumed:true.
+  The confirmation does not bypass conversation or project admission guards. Plain Respawn
+  keeps the two-argument service call; only confirmResumed:true adds an options argument. Every background
+  resume result bypasses the short Respawn result cache: success keeps the durable warning,
+  and a failure uses resume wording without holding a later Respawn on a stale result.
+  Concurrent submissions still share the per-job in-flight guard. A writer failure reports
+  the started job ID and keeps an in-memory guard, but persistence across restart is unverified
+  in that failure case. An acknowledgement without a job ID is reported as uncertain.
+- Reconciliation sweeps the durable link when either endpoint is absent from both jobs/ and
+  the roster, using the existing serialized settings deletion path. A CLI omission alone does
+  not mean deletion. Target names are read from the current roster/job cache; IDs are retained.
+- The argv is --bg --resume <sessionId>, followed only by valid --name, --permission-mode
+  and --model values from respawnFlags (separate or equals form). For nameSource:collision,
+  the trailing " (n)" is stripped from --name: the base label remains useful without making
+  a generated collision suffix the next explicit name. No name flag is invented when absent.
+  --dangerously-skip-permissions, --agent and --add-dir are not carried into the resumed job.
+  Reply, fork, session-ID, worktree and other flags are dropped. The existing dispatch
+  launcher and locale/environment overlay remain unchanged.
+- bg-agent-verb reserves the job's known project identities through launch, durable recording
+  and reconciliation. Dispatch-incompatible sandbox/preLaunchCmd settings are refused.
+  No renderer-supplied UUID, cwd or argv is accepted. See project-operation-gate.md.
+- Tests: test/bg-agents-1454.test.js loads the shipped service/IPC and renderer with real
+  disposable job, transcript and settings files and a fake CLI port. Persistence is tested
+  across service reinitialization. Electron, real Claude and live-session continuity are NOT
+  verified by these tests; the launcher test extracts runClaudeCommand without executing main.js.
+
+## Sessions copied by the daemon (#1460)
+
+- Any `--bg --resume` (CLI or #1454's offer) creates a new job and session whose state.json carries
+  `copiedFromSessionId` = the copied session. parseJobState exposes it as `copiedFromSessionId`
+  (UUID-validated, lowercased). The new session has no transcript until its first prompt
+  (`detail: "(idle — send a prompt to start)"`, no linkScanPath), measured 2026-12-25.
+- Supersession reuses #1455's link: resumedJob(id) falls back to copiedSuccessor(id) — among other
+  cached jobs whose copiedFromSessionId equals this job's sessionId (and whose own sessionId differs),
+  the one with the newest `createdAt`. updatedAt is not used: stopping an older copy bumps it and
+  would retarget the link. Several copies where any lacks a parsable createdAt are ambiguous and
+  derive no link. The saved resumedBgJob:<id> record still wins. Consequences are #1455's: Resumed
+  as, no resume offer, cleared detail, already-resumed before Respawn, restore retire with resumedAs.
+  It is derived from the job cache, so it holds only while the job directories exist.
+- Metadata carry-over happens once per copy, durably: readJob calls ctx.carrySessionMeta(from, to)
+  unless settings hold carriedBgCopy:<new job id> = {from, to}; on success that record is written
+  through the serialized settings writer (swept like resumedBgJob when the job directory and roster
+  entry are gone). An in-memory map of from>to runs prevents repeats within a generation; a failure
+  is retried on the next read. Chains (C copied from B, B copied from A) carry from the root: before
+  copying from>to, the run awaits the carry of the cached job whose sessionId is `from` and that is
+  itself a copy, so C is never recorded done before B holds A's metadata, whatever the read order
+  (syncJobWatchers reads job directories sorted by ID). The parent lookup runs after the synchronous
+  directory sweep; a parent job directory that appears only later is not waited for.
+- Before awaiting its parent, a run walks the ancestors synchronously (copyCycle, visited session
+  set). Malformed state where copies form a cycle (A from B, B from A, or longer) fails the run
+  instead of awaiting: two in-flight runs would otherwise wait on each other forever. A failed
+  run leaves the map, so a later read (a state change or reconcile) retries and carries once the
+  cycle is repaired, without a restart. Without the record a restart would re-copy later edits of the old
+  session over the new one.
+- main wires it to writer.copySessionMeta (session-index-store copySessionMeta), not #639's
+  rekeySessionMeta. Per field (name, starred, archived): copied when the source holds a value
+  (a user rename, or a star/archive value or field row) and the target has no user edit (no
+  session_meta_fields row with source user and revision > 0). Row existence alone is not intent:
+  indexing can create the target's row with default starred=0 and a transcript name. Copied fields
+  keep the source revision/source; the pin log records source=copy. A successful carry calls the
+  jobs listeners directly (the jobs projection did not change) so main sends projects-changed.
+- Sidebar: the old row keeps its own row and pin; with a live (hosted, not stale) replacement in the
+  roster, the row gets a session-resumed-attach-btn that calls attachResumedJob(resumedAs)
+  (agents-view.js), i.e. attachBgAgent on the new entry. This is the route to the new job before
+  its first prompt. The old row is not merged into the new conversation: no continued-in record
+  links them, and #639's graph is not extended.
+- Restore: a retire result attaches the replacement through attachResumedJob with
+  {automatic, fromRestore, activate: item.active, activeFrom: <active tab when
+  prepareBackgroundRestore started>}, so openSessionNow's mayShow keeps a tab the user selected
+  meanwhile. The replacement comes from result.resumedAs or the roster entry of result.jobId.
+  attachBgAgent(entry, flags) skips view switching when flags are given. Not attached when the
+  roster is not loaded yet or the worker is not live; the old entry is still removed.
+- Not covered: an interactive (non-job) source session gets the metadata carry-over but no
+  Resumed as row, since there is no old job row.
+- Tests: test/bg-agents-1460.test.js (service with real job files, main wiring source check,
+  sidebar and restore renderer, SQLite copy contract, restart with the real store).
+
 ## Agents confirmations and detail buttons (#565)
 
 - Stop/Delete await checkBgAgentVerb before appConfirm; refused/rejected checks set agentsVerbErrors without a
@@ -310,7 +483,7 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Restore and manual Respawn pass per-job classified evidence to liveJobCheck; Delete keeps its conservative
   default. Live continuations prevent duplicate respawn. A per-session promise coalesces restore, a per-job promise
   covers the checked respawn across manual/restore/helper callers.
-- After a non-refused CLI outcome, justRespawned holds success or uncertain failure until a matching background
+- After a non-refused Respawn CLI outcome, justRespawned holds success or uncertain failure until a matching background
   descriptor has a PID absent from all live bg descriptors captured immediately before the CLI call, or
   DESCRIPTOR_WAIT_MS expires. A preexisting PID cannot release it, even after a joiner changes session ID.
 - Descriptor publication during the CLI call can release the marker immediately, even with stopped/failed
@@ -339,9 +512,12 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 - Restore outcomes share Restore:background with one Dismiss and per-member session name/ID, cwd, job ID and final
   reason in Details. Success removes only that member; an empty group disappears. workerGone is
   informational/expiring unless this preparation respawned.
-- Main marks dead stopped/done refusals ended. Automatic preparation releases them only without
+- Main marks dead stopped/done refusals ended, including stopped jobs with transcript recovery.
+  Automatic preparation releases ended entries only without
   interactive/onRefused/attachOnly/respawn/unusable-first-state conditions; reports Restore:ended alongside missing
-  jobs and reasoned queued retirement. Dead done still tries automatic recovery first; other retirement is silent.
+  jobs and reasoned queued retirement. The ended notice carries an available resume action;
+  recovery callbacks are initialized before that early return. Dead done still tries automatic
+  recovery first; other retirement is silent.
 - A sole failed member retains Attach after descriptor loss/failed attach, or explicit Respawn recovery; strongest
   action and respawn history survive transient attach-only failures. Informational members do not hide that action;
   removal recomputes severity/role/action, multiple failures direct to Agents/sidebar. clearAppNotice removes only
