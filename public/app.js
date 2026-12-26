@@ -781,7 +781,8 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     showAppNotice({ id: 'Restore:ended', kind: 'info', mergeMembers: true,
       members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false),
         ...(result.resume ? { actionLabel: 'Resume in background',
-          onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) } : {}) }],
+          onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true), undefined,
+            () => clearAppNotice(sessionActionNoticeId('Restore-ended', session))) } : {}) }],
       memberOptions: members => {
         const actionable = members.length === 1 ? members.filter(value => value.onAction) : [];
         return { persistent: actionable.length === 1, actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
@@ -840,7 +841,9 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   };
   const retry = async respawn => {
     const background = await recover(respawn);
-    if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
+    if (background?.alternativeSessionId) await openSession(rowHeadSession(session, background.alternativeSessionId), undefined,
+      { continuationResolved: true, chosenPart: session.sessionId });
+    else if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
   };
   if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
     release();
@@ -864,7 +867,8 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
       return background;
     }
     report(result.reason, result.resume ? 'Resume in background' : undefined,
-      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) : undefined, refusalKind);
+      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true), undefined,
+        () => clearAppNotice(id)) : undefined, refusalKind);
     return null;
   }
   if (onRefused && result?.action === 'refuse' && result.missing !== true) {
@@ -3108,7 +3112,7 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
   let chosenOver = null;
   const partIds = [...new Set([session.sessionId, session.headSessionId, ...(session.mergedMemberIds || [])])].filter(Boolean);
   if (mayBeHeld && !automatic && !triggerAction && backgroundHeld?.item?.bg !== true) {
-    const heldId = partIds.find(id => heldEntry(id)?.item?.bg === true);
+    const heldId = partIds.find(id => id !== chosenPart && heldEntry(id)?.item?.bg === true);
     if (heldId) {
       backgroundHeld = heldEntry(heldId);
       heldSession = rowHeadSession(session, heldId);

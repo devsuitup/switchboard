@@ -904,3 +904,125 @@ for (const actionable of [true, false]) test('1456 S3 ended notice expires only 
     assert.equal(notice.isConnected, false, 'persistent notices remain dismissible');
   }
 });
+
+
+test('1456 round2 N1 notice Respawn opens the selected alternative without restoring the held job', async t => {
+  const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' };
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+  const session = h.rows.get(OLD);
+  Object.assign(session, { headSessionId: OLD, mergedMemberIds: [SID] });
+  hold1459(h, item);
+  const restores = [], verbs = [], questions = [];
+  h.ctx.api.restoreBackgroundJob = async (...args) => {
+    restores.push(args);
+    return { action: 'refuse', jobId: ID, recovery: 'respawn', reason: 'failed job' };
+  };
+  h.ctx.api.bgAgentVerb = async verb => {
+    verbs.push(verb);
+    return { ok: false, error: 'respawn failed', ...(verbs.length === 2
+      ? { code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } } : {}) };
+  };
+  h.ctx.appChoose = async question => {
+    questions.push(question);
+    return { choice: questions.length === 1 ? 'background' : 'part:' + OLD };
+  };
+  await h.app.openSession(session);
+  assert.equal(verbs.length, 1);
+  const notice = vm.runInContext("appNoticeEntries.get('Restore:background').options", h.ctx, { filename: __filename });
+  assert.equal(notice.actionLabel, 'Respawn');
+  const before = restores.length;
+  await settles1459(notice.onAction(), 'notice retry must settle');
+  assert.equal(h.spawned.length, 1, 'notice retry must open the chosen alternative');
+  assert.equal(h.spawned[0].id, OLD);
+  assert.equal(restores.length, before, 'choosing another part must not restore or respawn the held job');
+  assert.deepEqual(verbs, ['respawn', 'respawn']);
+  assert.equal(vm.runInContext('openSessions.get(' + JSON.stringify(OLD) + ').chosenPart', h.ctx), SID);
+});
+
+for (const missing of ['transcript', 'cwd']) test('1456 round2 N2 pinned resume reports missing ' + missing, async t => {
+  const f = fixture(t);
+  const offer = await bg.backgroundResumeOffer(ID);
+  assert.equal(offer.resume.sessionId, SID);
+  if (missing === 'transcript') fs.unlinkSync(f.transcript);
+  else fs.rmdirSync(f.cwd);
+  const result = await f.verb('resume-background', ID, { sessionId: offer.resume.sessionId });
+  assert.equal(result.ok, false);
+  assert.match(result.error, missing === 'transcript' ? /transcript.*(?:missing|does not exist)/i : /project directory.*(?:missing|does not exist)/i,
+    'pinned resume must report the actual missing resource');
+  assert.equal(f.calls.some(call => call.argv[0] === '--bg'), false);
+});
+
+for (const surface of ['ended', 'background']) for (const outcome of ['success', 'changed']) {
+  test('1456 round2 N3 ' + surface + ' notice drops its consumed action after ' + outcome, async t => {
+    const h = setup(t, { [SID]: [], [OLD]: [] });
+    const session = h.rows.get(SID);
+    h.ctx.api.restoreBackgroundJob = async () => ({ action: 'refuse', jobId: ID, reason: 'stopped job',
+      ended: surface === 'ended', workerGone: true, code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } });
+    await h.app.prepareBackgroundRestore(session, { sessionId: SID, bg: true });
+    const group = 'Restore:' + surface;
+    const options = vm.runInContext('appNoticeEntries.get(' + JSON.stringify(group) + ').options', h.ctx, { filename: __filename });
+    const otherMember = { id: 'unrelated-member', session: h.rows.get(OLD), label: 'other', kind: 'info', text: 'other job', logText: 'other job' };
+    h.ctx.showAppNotice({ ...options, members: [...options.members, otherMember], mergeMembers: false });
+    h.ctx.appChoose = async () => ({ choice: 'background' });
+    const calls = [];
+    h.ctx.api.bgAgentVerb = async (...args) => {
+      calls.push(args);
+      return outcome === 'success' ? { ok: true, id: 'abcdef12' }
+        : { ok: false, refused: true, error: 'The job conversation changed since Resume was offered. Reopen the resume dialog.' };
+    };
+    await options.onAction();
+    const members = vm.runInContext('appNoticeEntries.get(' + JSON.stringify(group) + ').options.members', h.ctx, { filename: __filename });
+    assert.equal(members.some(member => member.session.sessionId === SID), false, 'consumed resume member must be removed');
+    assert.equal(members.some(member => member.id === 'unrelated-member'), true, 'other jobs must keep their notice');
+    assert.equal(calls[0][2].sessionId, SID);
+    assert.match(h.dom.window.document.body.textContent, outcome === 'success' ? /new background session/ : /conversation changed/);
+  });
+}
+
+for (const failure of ['claude-not-found', 'spawn-throw', 'spawn-error', 'aborted', 'timeout']) {
+  test('1456 round2 N4 runner marks only not-started failures: ' + failure, async t => {
+    const filename = path.join(__dirname, '../main.js');
+    const source = extractFunction(fs.readFileSync(filename, 'utf8'), 'runClaudeCommand');
+    const shells = require('../src/main/terminals/shell-profiles');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let launches = 0;
+    const controller = new AbortController();
+    if (failure === 'aborted') controller.abort();
+    const context = vm.createContext({ path, setTimeout, clearTimeout, isWindows: true,
+      cleanPtyEnv: {}, getSetting: () => ({}), SETTING_DEFAULTS: {},
+      resolveShell: () => ({ path: 'powershell.exe' }), isWslShell: () => false,
+      resolveWindowsClaude: () => failure === 'claude-not-found' ? { error: 'claude not found' } : { program: 'claude.exe', args: [] },
+      shellArgs: shells.shellArgs, quoteArgvForShell: shells.quoteArgvForShell,
+      stopProcessTree: async () => true,
+      spawnChild: () => {
+        launches++;
+        if (failure === 'spawn-throw') throw new Error('spawn failed');
+        const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (failure === 'spawn-error') queueMicrotask(() => child.emit('error', new Error('spawn ENOENT')));
+        else { child.pid = 4242; child.exitCode = null; child.signalCode = null; queueMicrotask(() => child.emit('spawn')); }
+        return child;
+      } });
+    vm.runInContext(source, context, { filename });
+    const pending = context.runClaudeCommand(['respawn', ID], { cwd: '/project', timeout: 1000, signal: controller.signal });
+    if (failure === 'timeout') t.mock.timers.tick(1000);
+    const result = await pending;
+    assert.equal(result.notStarted === true, failure !== 'timeout', 'runner must distinguish no launch from an uncertain timeout');
+    assert.equal(launches, ['claude-not-found', 'aborted'].includes(failure) ? 0 : 1);
+  });
+}
+
+for (const failure of ['marked-not-started', 'runner-not-configured']) {
+  test('1456 round2 N4 ' + failure + ' leaves Resume immediately available', async t => {
+    const f = fixture(t);
+    const runner = f.options.runClaude;
+    f.options.runClaude = failure === 'runner-not-configured' ? null : async (argv, opts) => argv[0] === 'respawn'
+      ? { code: null, stdout: '', stderr: 'spawn ENOENT', notStarted: true } : runner(argv, opts);
+    f.boot();
+    const result = await f.verb('respawn');
+    assert.doesNotMatch(result.error, /Respawn result is unknown/, 'a command that never started must not be reported as uncertain');
+    f.options.runClaude = runner; f.boot();
+    const resumed = await f.verb('resume-background', ID, { sessionId: SID });
+    assert.equal(resumed.ok, true, 'Resume must not wait 15 seconds after a not-started result');
+    assert.equal(f.calls.filter(call => call.argv[0] === '--bg').length, 1);
+  });
+}

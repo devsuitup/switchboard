@@ -423,7 +423,7 @@ function stop() {
 }
 
 async function run(argv, opts) {
-  if (typeof runClaude !== 'function') return { code: null, stdout: '', stderr: 'claude runner not configured' };
+  if (typeof runClaude !== 'function') return { code: null, stdout: '', stderr: 'claude runner not configured', notStarted: true };
   try {
     return await runClaude(argv, opts);
   } catch (err) {
@@ -810,7 +810,7 @@ async function runVerb(verb, id, { confirmResumed = false, sessionId: offeredSes
     const offered = resumeOffers.get(id);
     const offer = await backgroundResumeOffer(id);
     const plan = backgroundResumePlan(id);
-    if (offeredSessionId !== undefined && sessionIdField(offeredSessionId) !== plan.sessionId) {
+    if (offeredSessionId !== undefined && !plan.error && sessionIdField(offeredSessionId) !== plan.sessionId) {
       return { ok: false, refused: true, error: 'The job conversation changed since Resume was offered. Reopen the resume dialog.' };
     }
     if (!offer.resume || plan.error || offered && (plan.sessionId !== offered.sessionId || plan.cwd !== offered.cwd)) {
@@ -850,7 +850,7 @@ async function runVerb(verb, id, { confirmResumed = false, sessionId: offeredSes
   await reconcile();
   if (verb === 'respawn' && !ok) {
     const offer = await backgroundResumeOffer(id);
-    return { ok: false, outcomeUncertain: result.code == null, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
+    return { ok: false, outcomeUncertain: result.code == null && !result.notStarted, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
   }
   return ok ? { ok: true } : { ok: false, error };
 }

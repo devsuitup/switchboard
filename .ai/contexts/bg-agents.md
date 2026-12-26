@@ -297,6 +297,8 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   The renderer sends the chooser's sessionId in bgAgentVerb options; IPC forwards that pin,
   and runVerb compares it case-insensitively with the uncached plan before launching.
   A changed conversation refuses with a request to reopen the dialog, even after a rebuild.
+  A plan error takes precedence over that pin comparison so missing transcripts/cwd and
+  unreadable job records retain their actual refusal.
   Roster plans (including failures) are memoized by job ID and state mtime; state revisions,
   transcript notifications, reconciliation and stop invalidate them, and vanished/ineligible
   rows evict them. Submission always reads an uncached plan and refreshes carrier evidence.
@@ -315,7 +317,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   job gets a Resume button; two or more members say "Resume them from the Agents view" without
   a button only when at least one member has an action. A group of missing or retired jobs
   has no resume guidance. The single actionable notice is persistent; dismissOnAction: false
-  also keeps it available after chooser cancellation. Without an action it expires normally. The chooser
+  also keeps it available after chooser cancellation. Resume success or a changed-conversation
+  refusal consumes only that member through offerBackgroundResume's onConsumed callback,
+  for both Restore:ended and Restore:background. Other members remain; fresh offers come
+  from the sidebar or Agents. Without an action it expires normally. The chooser
   keeps both Resume in background and Respawn, plus other parts; Respawn uses the existing
   checked retry/attachment path. After a successful explicit Respawn, recovery re-saves a
   removed entry before asking the saved-entry-only restore backend to attach it. Failed
@@ -328,7 +333,9 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   to the outer openSessionNow, including the second chooser after recover's failed Respawn.
   recover supplies onPart during interactive preparation and returns alternativeSessionId.
   Its callbacks must not re-enter openSession for an in-flight row.
-  Notice actions still use retry/openSession after the original preparation has settled.
+  Notice actions use retry/openSession after the original preparation has settled. retry
+  opens alternativeSessionId through rowHeadSession with chosenPart set to the held UUID;
+  openSessionNow excludes that chosenPart when searching for a held background sibling.
   Done/dead jobs retain automatic Respawn, including pending-work recovery (#1065); a failed
   Respawn can offer transcript recovery. Completed/superseded retirement stays before the offer:
   done/unknown with valid terminal evidence, zero in-flight/queued tasks and all fan tasks
@@ -500,6 +507,9 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   DESCRIPTOR_WAIT_MS expires. A failed Respawn with background-resume-available retains the
   hold when outcomeUncertain is true (no CLI exit code, including timeout). Its offer survives
   the uncertainty wrapper, but Retry and Resume share the held result without another launch.
+  runClaudeCommand marks pre-aborted commands, missing Windows CLI resolution and spawn
+  failures without a child PID as notStarted; the unconfigured service runner does likewise.
+  These failures do not set outcomeUncertain or hold Resume. Timeouts remain uncertain.
   A definitive CLI failure with an offer remains immediately recoverable.
   A preexisting PID cannot release it, even after a joiner changes session ID.
 - Descriptor publication during the CLI call can release the marker immediately, even with stopped/failed
