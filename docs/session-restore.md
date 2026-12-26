@@ -53,8 +53,9 @@ respawned automatically: at startup it is removed from your open sessions, and o
 ended jobs were removed, with their names under **Details**. For a single job whose transcript is available
 and no process holds it, that informational notice offers **Resume in background**;
 the chooser also keeps **Respawn**, and cancelling it keeps the notice available.
+While it carries that action, the notice stays until dismissed instead of expiring after 15 seconds.
 When the notice groups two or more jobs, it has no Resume button and says
-**Resume them from the Agents view**. The entry stays removed, so the notice does not
+**Resume them from the Agents view** only when at least one job has a resume offer. The entry stays removed, so the notice does not
 return on the next launch. Its conversation stays in the sidebar. A dead
 blocked job is not respawned either: a notice that goes away by itself offers **Respawn**, which checks
 worker liveness and continuations again before restarting it; a deleted, unowned continuation does not prevent
@@ -66,6 +67,8 @@ versions, or with a null or invalid saved job id, are matched by their conversat
 ids instead of choosing one. After respawn, Switchboard waits up to 15 seconds
 for the job's live background descriptor. If none appears, **Respawned, not
 attached** offers **Attach**, which retries attachment without respawning again.
+A timed-out Respawn also blocks another Retry or Resume for up to 15 seconds while its
+worker may still appear, even when transcript recovery is offered.
 An attachment error displays the backend message and leaves the worker running.
 If the job record no longer exists, its background entry is released and
 counted in the same ended-jobs notice; a later sidebar click follows the normal resume checks, including
@@ -117,6 +120,17 @@ Opening the row asks **Background session not restored**, once, with:
   is, without the background session's work. The background tab leaves the
   saved set; its job and transcript are untouched and stay in the Agents view.
 - **Cancel**, which opens nothing.
+
+If Respawn fails and opens a second recovery chooser, **Open "name" instead** still
+opens the selected part once, including the row you originally clicked. Successful opens
+remove the background tab from the saved set and clear its restore notice, including
+choices reached through the notice's Respawn or Resume in background button. Cancelling
+or failing to open the selected part retains the background entry and notice.
+From a restore notice, if both parts were saved as background tabs, the selected part
+attaches to its worker; if it cannot attach and you cancel its recovery chooser, both tabs
+stay saved. Chosen from the row's own chooser, the part opens like any other.
+A background Resume dialog refuses a job whose conversation changed after the offer;
+reopen the dialog to see its current conversation.
 
 The opened part is remembered (`chosenPart` in its saved entry, the id it was chosen over) and restored
 directly at later launches. The same question appears when the background session was not in the saved

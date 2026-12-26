@@ -713,3 +713,465 @@ for (const secondActionable of [false, true]) test('1459 R3 merged startup notic
   assert.equal(notices[0].querySelector('.app-notice-action'), null, 'R3 two merged jobs must not expose a single-job action');
   assert.match(notices[0].textContent, /Resume them from the Agents view/);
 });
+
+
+for (const surface of ['Agents', 'restore']) test('1456 N1 ' + surface + ' sends the session shown in the resume chooser', async t => {
+  const h = surface === 'Agents' ? renderer(t) : setup(t, { [SID]: [] });
+  const win = h.window || h.dom.window;
+  const calls = [];
+  win.api.bgAgentVerb = async (...args) => { calls.push(args); return { ok: false, error: 'fixture refusal' }; };
+  win.appChoose = async () => ({ choice: 'background' });
+  const offer = { code: 'background-resume-available', resume: { sessionId: SID, cwd: '/project' } };
+  if (surface === 'Agents') await win.offerBackgroundResume(offer, { sessionId: SID }, ID);
+  else {
+    win.api.restoreBackgroundJob = async () => ({ action: 'refuse', jobId: ID, ...offer });
+    await h.app.prepareBackgroundRestore(h.rows.get(SID), { sessionId: SID, bg: true }, { interactive: true });
+  }
+  assert.equal(calls[0]?.[2]?.sessionId, SID, 'the renderer must pin the offered sessionId');
+});
+
+test('1456 N1 main refuses a stale offered session after a roster rebuild', async t => {
+  const f = fixture(t);
+  await bg.reconcile();
+  const offered = bg.getSnapshot().roster.find(entry => entry.id === ID).resume;
+  f.raw.sessionId = OLD;
+  f.raw.linkScanPath = path.join(path.dirname(f.transcript), OLD + '.jsonl');
+  fs.writeFileSync(f.raw.linkScanPath, '{}\n');
+  f.write();
+  await bg.reconcile();
+  const result = await f.verb('resume-background', ID, { sessionId: offered.sessionId });
+  assert.equal(result.ok, false, 'a stale dialog must not resume a different conversation');
+  assert.match(result.error, /conversation.*changed|session.*changed/i);
+  assert.equal(f.calls.filter(call => call.argv[0] === '--bg').length, 0);
+  const fresh = await f.verb('resume-background', ID, { sessionId: OLD.toUpperCase() });
+  assert.equal(fresh.ok, true, fresh.error);
+  assert.equal(f.calls.find(call => call.argv[0] === '--bg').argv[2], OLD);
+});
+
+for (const stderr of ['', 'Background resume result is unknown. Check the Agents view before retrying.', 'CLI timeout']) {
+  test('1456 N2 resume uncertainty is wrapped once: ' + (stderr || 'empty stderr'), async t => {
+    const f = fixture(t, { resumeResult: { code: 1, stdout: '', stderr } });
+    const result = await f.verb('resume-background');
+    assert.equal(result.ok, false);
+    assert.equal((result.error.match(/Background resume result is unknown/g) || []).length, 1, 'uncertainty phrase must appear exactly once');
+    if (stderr) assert.ok(result.error.includes(stderr));
+  });
+}
+
+test('1456 N3 stopped dead replacement is named and retired without respawn', async t => {
+  const f = fixture(t);
+  assert.equal((await f.verb('resume-background')).ok, true);
+  f.raw.state = 'stopped'; f.write();
+  f.boot(); await bg.reconcile();
+  const check = bg.conversationCheck;
+  t.mock.method(bg, 'conversationCheck', async (...args) => ({ ...await check(...args), workerLiveness: 'dead' }));
+  const result = await f.restore();
+  assert.equal(result.action, 'retire', 'a stopped resumed job must retire');
+  assert.deepEqual(result.resumedAs, { id: 'abcdef12', name: 'resumed worker' });
+  assert.match(result.reason, /Resumed as resumed worker \(abcdef12\)/);
+  assert.equal(f.calls.filter(call => call.argv[0] === 'respawn').length, 0);
+});
+
+test('1456 N4 restore scan cannot overwrite a newer job read during worker sampling', async t => {
+  const f = fixture(t);
+  await bg.reconcile();
+  const restoreScan = { records: new Map(), expiresAt: Date.now() + 1000 };
+  bg.findRestoreJob(SID, ID, { restoreScan });
+  let release, entered;
+  const sampling = new Promise(resolve => { entered = resolve; });
+  f.options.cliSessionState.refreshProcessTable = async () => {
+    entered();
+    await new Promise(resolve => { release = resolve; });
+  };
+  const pending = bg.backgroundResumeOffer(ID, { restoreScan });
+  await sampling;
+  f.options.cliSessionState.refreshProcessTable = async () => {};
+  Object.assign(f.raw, { state: 'stopped', sessionId: OLD, linkScanPath: path.join(path.dirname(f.transcript), OLD + '.jsonl') });
+  fs.writeFileSync(f.raw.linkScanPath, '{}\n');
+  f.write();
+  const newer = new Date(restoreScan.records.get(ID).stateMtimeMs + 2000);
+  fs.utimesSync(f.file, newer, newer);
+  await bg.reconcile();
+  release();
+  const offer = await pending;
+  assert.equal(bg.getCachedJobs().get(ID).state, 'stopped', 'restore scan must preserve the newer in-memory state');
+  assert.equal(bg.getCachedJobs().get(ID).sessionId, OLD);
+  assert.equal(offer.resume?.sessionId, OLD, 'resume memo must use the newer conversation too');
+});
+
+test('1456 N5 resume offer survives synchronous memo invalidation', async t => {
+  const f = fixture(t);
+  await bg.reconcile();
+  const unsubscribe = bg.onChange(() => bg.invalidateTranscripts([SID]));
+  t.after(unsubscribe);
+  let offer;
+  await assert.doesNotReject(async () => { offer = await bg.backgroundResumeOffer(ID); }, 'a synchronous listener may invalidate the resume memo');
+  assert.deepEqual(offer.resume, { sessionId: SID, cwd: f.cwd });
+});
+
+for (const state of ['failed', 'stopped', 'done']) {
+  test('1456 N6 timed-out Respawn holds retry and Resume for 15 seconds: ' + state, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(t, { code: null, message: 'claude respawn timed out after 60000 ms' });
+    f.raw.state = state; f.write();
+    const first = await f.verb('respawn');
+    assert.equal(first.code, 'background-resume-available');
+    await f.verb('respawn');
+    await f.verb('resume-background', ID, { sessionId: SID });
+    const launches = () => f.calls.filter(call => ['respawn', '--bg'].includes(call.argv[0])).length;
+    assert.equal(launches(), 1, 'an uncertain Respawn must hold both retry and Resume');
+    t.mock.timers.tick(14999);
+    await f.verb('resume-background', ID, { sessionId: SID });
+    assert.equal(launches(), 1, 'duplicate hold must last the full 15 seconds');
+    t.mock.timers.tick(1);
+    await f.verb('respawn');
+    assert.equal(launches(), 2, 'retry becomes available after the hold expires');
+    t.mock.timers.tick(15000);
+  });
+}
+
+test('1456 N6 late worker descriptor prevents a second copy after timed-out Respawn', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { code: null, message: 'claude respawn timed out after 60000 ms' });
+  await f.verb('respawn');
+  await f.verb('resume-background', ID, { sessionId: SID });
+  assert.equal(f.calls.filter(call => ['respawn', '--bg'].includes(call.argv[0])).length, 1, 'no second launch before the late descriptor');
+  f.descriptors.push({ kind: 'bg', jobId: ID, sessionId: SID, pid: 4242, cwd: f.cwd });
+  f.notifyDescriptors();
+  for (const verb of ['respawn', 'resume-background']) assert.equal((await f.verb(verb, ID, { sessionId: SID })).ok, false);
+  assert.equal(f.calls.filter(call => ['respawn', '--bg'].includes(call.argv[0])).length, 1, 'the published worker must block all later launches');
+  t.mock.timers.tick(15000);
+});
+
+for (const withOffer of [false, true]) test('1456 S1 failed Respawn can open the clicked alternative part: initial offer=' + withOffer, async t => {
+  const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' };
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+  const session = h.rows.get(OLD);
+  Object.assign(session, { headSessionId: OLD, mergedMemberIds: [SID] });
+  hold1459(h, item);
+  const offer = { code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } };
+  h.ctx.api.restoreBackgroundJob = async () => ({ action: 'refuse', jobId: ID, recovery: 'respawn', reason: 'stopped job', ...(withOffer ? offer : {}) });
+  const verbs = [];
+  h.ctx.api.bgAgentVerb = async verb => { verbs.push(verb); return { ok: false, error: 'job not found', ...offer }; };
+  const questions = [];
+  h.ctx.appChoose = async question => {
+    questions.push(question);
+    return { choice: questions.length === 1 ? withOffer ? 'respawn' : 'background' : 'part:' + OLD };
+  };
+  await settles1459(h.app.openSession(session), 'failed Respawn must settle after choosing the clicked part');
+  assert.equal(questions.length, 2);
+  assert.deepEqual(verbs, ['respawn']);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0].id, OLD);
+  assert.equal(vm.runInContext('openingSessions.size', h.ctx), 0);
+  assert.equal(vm.runInContext('openSessions.get(' + JSON.stringify(OLD) + ').chosenPart', h.ctx), SID);
+});
+
+for (const actionable of [false, true]) test('1456 S2 merged ended notice mentions Resume only with an offer: ' + actionable, async t => {
+  const h = setup(t, { [SID]: [], [OLD]: [] });
+  h.ctx.api.restoreBackgroundJob = async id => id === OLD && actionable
+    ? { action: 'refuse', ended: true, workerGone: true, jobId: ID, reason: 'stopped job', resume: { sessionId: id, cwd: h.root } }
+    : id === SID ? { action: 'refuse', missing: true } : { action: 'retire', reason: 'Resumed as abcdef12' };
+  for (const id of [SID, OLD]) await h.app.prepareBackgroundRestore(h.rows.get(id), { sessionId: id, bg: true });
+  const notice = h.dom.window.document.querySelector('[data-notice-id="Restore:ended"]');
+  assert.ok(notice);
+  assert.equal(notice.textContent.includes('Resume them from the Agents view.'), actionable, 'resume guidance requires an actionable member');
+});
+
+for (const actionable of [true, false]) test('1456 S3 ended notice expires only without a resume action: ' + actionable, async t => {
+  const h = setup(t, { [SID]: [] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  h.dom.window.setTimeout = setTimeout;
+  h.dom.window.clearTimeout = clearTimeout;
+  h.dom.window.Date = Date;
+  h.ctx.api.restoreBackgroundJob = async () => ({ action: 'refuse', ended: true, workerGone: true, jobId: ID, reason: 'stopped job',
+    ...(actionable ? { resume: { sessionId: SID, cwd: h.root } } : {}) });
+  await h.app.prepareBackgroundRestore(h.rows.get(SID), { sessionId: SID, bg: true });
+  const notice = h.dom.window.document.querySelector('[data-notice-id="Restore:ended"]');
+  assert.ok(notice);
+  if (actionable) {
+    notice.querySelector('.app-notice-action').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.prompts.length, 1);
+  }
+  t.mock.timers.tick(15001);
+  assert.equal(notice.isConnected, actionable, 'an ended notice with an action must survive the 15 second expiry');
+  if (actionable) {
+    notice.querySelector('.app-notice-action').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.prompts.length, 2);
+    notice.querySelector('.app-notice-dismiss').click();
+    assert.equal(notice.isConnected, false, 'persistent notices remain dismissible');
+  }
+});
+
+
+test('1456 round3 N1 notice retry removes the background saved entry and notice', async t => {
+  const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' };
+  const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+  const session = h.rows.get(OLD);
+  Object.assign(session, { headSessionId: OLD, mergedMemberIds: [SID] });
+  hold1459(h, item);
+  const restores = [], verbs = [], questions = [];
+  h.ctx.api.restoreBackgroundJob = async (...args) => {
+    restores.push(args);
+    return { action: 'refuse', jobId: ID, recovery: 'respawn', reason: 'failed job' };
+  };
+  h.ctx.api.bgAgentVerb = async verb => {
+    verbs.push(verb);
+    return { ok: false, error: 'respawn failed', ...(verbs.length === 2
+      ? { code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } } : {}) };
+  };
+  h.ctx.appChoose = async question => {
+    questions.push(question);
+    return { choice: questions.length === 1 ? 'background' : 'part:' + OLD };
+  };
+  await h.app.openSession(session);
+  assert.equal(verbs.length, 1);
+  const notice = vm.runInContext("appNoticeEntries.get('Restore:background').options", h.ctx, { filename: __filename });
+  assert.equal(notice.actionLabel, 'Respawn');
+  const before = restores.length;
+  await settles1459(notice.onAction(), 'notice retry must settle');
+  assert.equal(h.spawned.length, 1, 'notice retry must open the chosen alternative');
+  assert.equal(h.spawned[0].id, OLD);
+  assert.equal(restores.length, before, 'choosing another part must not restore or respawn the held job');
+  assert.deepEqual(verbs, ['respawn', 'respawn']);
+  assert.equal(vm.runInContext('openSessions.get(' + JSON.stringify(OLD) + ').chosenPart', h.ctx), SID);
+  await assertAlternativeReleased1456(h);
+});
+
+for (const missing of ['transcript', 'cwd']) test('1456 round2 N2 pinned resume reports missing ' + missing, async t => {
+  const f = fixture(t);
+  const offer = await bg.backgroundResumeOffer(ID);
+  assert.equal(offer.resume.sessionId, SID);
+  if (missing === 'transcript') fs.unlinkSync(f.transcript);
+  else fs.rmdirSync(f.cwd);
+  const result = await f.verb('resume-background', ID, { sessionId: offer.resume.sessionId });
+  assert.equal(result.ok, false);
+  assert.match(result.error, missing === 'transcript' ? /transcript.*(?:missing|does not exist)/i : /project directory.*(?:missing|does not exist)/i,
+    'pinned resume must report the actual missing resource');
+  assert.equal(f.calls.some(call => call.argv[0] === '--bg'), false);
+});
+
+for (const surface of ['ended', 'background']) for (const outcome of ['success', 'changed']) {
+  test('1456 round2 N3 ' + surface + ' notice drops its consumed action after ' + outcome, async t => {
+    const h = setup(t, { [SID]: [], [OLD]: [] });
+    const session = h.rows.get(SID);
+    h.ctx.api.restoreBackgroundJob = async () => ({ action: 'refuse', jobId: ID, reason: 'stopped job',
+      ended: surface === 'ended', workerGone: true, code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } });
+    await h.app.prepareBackgroundRestore(session, { sessionId: SID, bg: true });
+    const group = 'Restore:' + surface;
+    const options = vm.runInContext('appNoticeEntries.get(' + JSON.stringify(group) + ').options', h.ctx, { filename: __filename });
+    const otherMember = { id: 'unrelated-member', session: h.rows.get(OLD), label: 'other', kind: 'info', text: 'other job', logText: 'other job' };
+    h.ctx.showAppNotice({ ...options, members: [...options.members, otherMember], mergeMembers: false });
+    h.ctx.appChoose = async () => ({ choice: 'background' });
+    const calls = [];
+    h.ctx.api.bgAgentVerb = async (...args) => {
+      calls.push(args);
+      return outcome === 'success' ? { ok: true, id: 'abcdef12' }
+        : { ok: false, refused: true, error: 'The job conversation changed since Resume was offered. Reopen the resume dialog.' };
+    };
+    await options.onAction();
+    const members = vm.runInContext('appNoticeEntries.get(' + JSON.stringify(group) + ').options.members', h.ctx, { filename: __filename });
+    assert.equal(members.some(member => member.session.sessionId === SID), false, 'consumed resume member must be removed');
+    assert.equal(members.some(member => member.id === 'unrelated-member'), true, 'other jobs must keep their notice');
+    assert.equal(calls[0][2].sessionId, SID);
+    assert.match(h.dom.window.document.body.textContent, outcome === 'success' ? /new background session/ : /conversation changed/);
+  });
+}
+
+for (const failure of ['claude-not-found', 'spawn-throw', 'spawn-error', 'aborted', 'timeout']) {
+  test('1456 round2 N4 runner marks only not-started failures: ' + failure, async t => {
+    const filename = path.join(__dirname, '../main.js');
+    const source = extractFunction(fs.readFileSync(filename, 'utf8'), 'runClaudeCommand');
+    const shells = require('../src/main/terminals/shell-profiles');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let launches = 0;
+    const controller = new AbortController();
+    if (failure === 'aborted') controller.abort();
+    const context = vm.createContext({ path, setTimeout, clearTimeout, isWindows: true,
+      cleanPtyEnv: {}, getSetting: () => ({}), SETTING_DEFAULTS: {},
+      resolveShell: () => ({ path: 'powershell.exe' }), isWslShell: () => false,
+      resolveWindowsClaude: () => failure === 'claude-not-found' ? { error: 'claude not found' } : { program: 'claude.exe', args: [] },
+      shellArgs: shells.shellArgs, quoteArgvForShell: shells.quoteArgvForShell,
+      stopProcessTree: async () => true,
+      spawnChild: () => {
+        launches++;
+        if (failure === 'spawn-throw') throw new Error('spawn failed');
+        const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        if (failure === 'spawn-error') queueMicrotask(() => child.emit('error', new Error('spawn ENOENT')));
+        else { child.pid = 4242; child.exitCode = null; child.signalCode = null; queueMicrotask(() => child.emit('spawn')); }
+        return child;
+      } });
+    vm.runInContext(source, context, { filename });
+    const pending = context.runClaudeCommand(['respawn', ID], { cwd: '/project', timeout: 1000, signal: controller.signal });
+    if (failure === 'timeout') t.mock.timers.tick(1000);
+    const result = await pending;
+    assert.equal(result.notStarted === true, failure !== 'timeout', 'runner must distinguish no launch from an uncertain timeout');
+    assert.equal(launches, ['claude-not-found', 'aborted'].includes(failure) ? 0 : 1);
+  });
+}
+
+for (const failure of ['marked-not-started', 'runner-not-configured']) {
+  test('1456 round2 N4 ' + failure + ' leaves Resume immediately available', async t => {
+    const f = fixture(t);
+    const runner = f.options.runClaude;
+    f.options.runClaude = failure === 'runner-not-configured' ? null : async (argv, opts) => argv[0] === 'respawn'
+      ? { code: null, stdout: '', stderr: 'spawn ENOENT', notStarted: true } : runner(argv, opts);
+    f.boot();
+    const result = await f.verb('respawn');
+    assert.doesNotMatch(result.error, /Respawn result is unknown/, 'a command that never started must not be reported as uncertain');
+    f.options.runClaude = runner; f.boot();
+    const resumed = await f.verb('resume-background', ID, { sessionId: SID });
+    assert.equal(resumed.ok, true, 'Resume must not wait 15 seconds after a not-started result');
+    assert.equal(f.calls.filter(call => call.argv[0] === '--bg').length, 1);
+  });
+}
+
+async function assertAlternativeReleased1456(h) {
+  await h.app.persistWorkingSet();
+  const saved = h.settings().openWorkingSet;
+  assert.deepEqual({
+    backgroundSaved: saved.some(item => item.sessionId === SID),
+    backgroundNotice: !!h.dom.window.document.querySelector('[data-notice-id="Restore:background"]'),
+    chosenPart: saved.find(item => item.sessionId === OLD)?.chosenPart,
+  }, { backgroundSaved: false, backgroundNotice: false, chosenPart: SID },
+  'choosing another part must remove the background saved entry and notice');
+}
+
+for (const surface of ['first chooser', 'startup notice']) {
+  test('1456 round3 N6 ' + surface + ' removes the background saved entry and notice', async t => {
+    const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' };
+    const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+    for (const id of [SID, OLD]) Object.assign(h.rows.get(id), {
+      headSessionId: id, mergedMemberIds: [id === SID ? OLD : SID],
+    });
+    h.ctx.api.restoreBackgroundJob = async () => ({ action: 'refuse', jobId: ID,
+      reason: 'failed job', code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } });
+    await h.restore();
+    const notice = vm.runInContext("appNoticeEntries.get('Restore:background').options", h.ctx, { filename: __filename });
+    assert.equal(notice.actionLabel, 'Resume in background');
+    assert.equal(h.settings().openWorkingSet.some(item => item.sessionId === SID), true);
+    const verbs = [];
+    h.ctx.api.bgAgentVerb = async verb => { verbs.push(verb); return { ok: false }; };
+    h.ctx.appChoose = async () => ({ choice: 'part:' + OLD });
+    await settles1459(surface === 'first chooser' ? h.app.openSession(h.rows.get(OLD)) : notice.onAction(),
+      surface + ' must settle after choosing another part');
+    assert.deepEqual(verbs, [], 'choosing another part must not respawn or resume the background job');
+    assert.equal(h.spawned.length, 1);
+    assert.equal(h.spawned[0].id, OLD);
+    await assertAlternativeReleased1456(h);
+  });
+}
+
+for (const outcome of ['cancel', 'open failure']) {
+  test('1456 round3 N6 startup alternative retains the background entry and notice on ' + outcome, async t => {
+    const item = { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' };
+    const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries: [item] });
+    Object.assign(h.rows.get(SID), { headSessionId: SID, mergedMemberIds: [OLD] });
+    h.ctx.api.restoreBackgroundJob = async () => ({ action: 'refuse', jobId: ID,
+      reason: 'failed job', code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } });
+    await h.restore();
+    const notice = vm.runInContext("appNoticeEntries.get('Restore:background').options", h.ctx, { filename: __filename });
+    h.ctx.appChoose = async () => outcome === 'cancel' ? null : { choice: 'part:' + OLD };
+    h.ctx.api.openTerminal = async () => ({ ok: false, error: 'terminal unavailable' });
+    await notice.onAction();
+    await h.app.persistWorkingSet();
+    assert.equal(h.settings().openWorkingSet.some(item => item.sessionId === SID && item.bg), true);
+    assert.ok(h.dom.window.document.querySelector('[data-notice-id="Restore:background"]'));
+  });
+}
+
+for (const check of ['error', 'immediate retry']) {
+  test('1456 round3 N7 not-started Respawn again preserves ' + check, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(t);
+    assert.equal((await f.verb('resume-background')).ok, true);
+    const runner = f.options.runClaude;
+    let attempts = 0;
+    f.options.runClaude = async (argv, opts) => {
+      if (argv[0] !== 'respawn') return runner(argv, opts);
+      attempts++;
+      return { code: null, stdout: '', stderr: 'claude not found', notStarted: true };
+    };
+    f.boot();
+    const first = await f.verb('respawn', ID, { confirmResumed: true });
+    assert.equal(first.ok, false);
+    assert.equal(first.code, undefined, 'an already-resumed job has no resume offer code');
+    assert.equal(first.resumedAs.id, 'abcdef12');
+    if (check === 'error') {
+      assert.equal(first.error, 'claude not found', 'a not-started Respawn again must keep its definitive error');
+      assert.equal(first.notStarted, true, 'runVerb must pass notStarted to IPC');
+    } else {
+      await f.verb('respawn', ID, { confirmResumed: true });
+      assert.equal(attempts, 2, 'a not-started Respawn again must allow retry without the 15 second hold');
+    }
+  });
+}
+
+for (const outcome of ['attach succeeds', 'refused then cancel']) {
+  test('1456 round4 R1 two saved background tabs: ' + outcome, async t => {
+    const otherJob = '01f5f829';
+    const savedEntries = [
+      { sessionId: SID, bg: true, attachJobId: ID, projectPath: '/project' },
+      { sessionId: OLD, bg: true, attachJobId: otherJob, projectPath: '/project' },
+    ];
+    const live = {};
+    const h = setup(t, { [SID]: [], [OLD]: [] }, { savedEntries, live });
+    for (const id of [SID, OLD]) Object.assign(h.rows.get(id), {
+      name: id === OLD ? 'other' : 'first', headSessionId: id,
+      mergedMemberIds: [id === SID ? OLD : SID],
+      conversationParts: [{ sessionId: SID, name: 'first' }, { sessionId: OLD, name: 'other' }],
+    });
+    const refusal = id => ({ action: 'refuse', jobId: id === SID ? ID : otherJob,
+      recovery: 'respawn', reason: 'failed job', ...(id === SID
+        ? { code: 'background-resume-available', resume: { sessionId: SID, cwd: h.root } } : {}) });
+    h.ctx.api.restoreBackgroundJob = async id => refusal(id);
+    await h.restore();
+    const before = h.settings().openWorkingSet;
+    assert.deepEqual(before.map(item => item.sessionId).sort(), [SID, OLD].sort());
+    const notice = vm.runInContext("appNoticeEntries.get('Restore:background').options", h.ctx, { filename: __filename });
+    const first = notice.members.find(member => member.session.sessionId === SID);
+    assert.equal(first.actionLabel, 'Resume in background');
+    const restores = [], questions = [], results = [], verbs = [];
+    h.ctx.api.restoreBackgroundJob = async id => {
+      restores.push(id);
+      return outcome === 'attach succeeds' && id === OLD
+        ? { action: 'attach', sessionId: OLD, jobId: otherJob } : refusal(id);
+    };
+    if (outcome === 'attach succeeds') live[OLD] = { kind: 'bg', jobId: otherJob, cwd: h.root };
+    h.ctx.api.bgAgentVerb = async verb => { verbs.push(verb); return { ok: false }; };
+    h.ctx.appChoose = async question => {
+      questions.push(question);
+      return questions.length === 1 ? { choice: 'part:' + OLD } : null;
+    };
+    const openSession = h.ctx.openSession;
+    t.mock.method(h.ctx, 'openSession', async (...args) => {
+      const result = await openSession(...args);
+      results.push(result);
+      return result;
+    });
+    await first.onAction();
+    assert.ok(questions[0].options.some(option => option.id === 'part:' + OLD && /other/.test(option.label)));
+    assert.deepEqual(restores, [OLD], 'the abandoned job must not be prepared again');
+    assert.deepEqual(verbs, [], 'choosing another part or cancelling must not respawn');
+    await h.app.persistWorkingSet();
+    if (outcome === 'attach succeeds') {
+      assert.equal(questions.length, 1);
+      assert.equal(h.spawned.length, 1);
+      assert.equal(h.spawned[0].id, OLD);
+      assert.equal(h.spawned[0].options.type, 'attach');
+      assert.equal(h.spawned[0].options.jobId, otherJob);
+      assert.deepEqual(h.settings().openWorkingSet.map(item => item.sessionId), [OLD]);
+      assert.equal(h.settings().openWorkingSet[0].bg, true);
+      assert.equal(h.dom.window.document.querySelector('[data-notice-id="Restore:background"]'), null,
+        'successful attachment must clear the abandoned and selected restore notices');
+    } else {
+      assert.equal(questions.length, 2);
+      assert.deepEqual(results, [false], 'cancelled alternative open must return false');
+      assert.deepEqual(h.spawned, []);
+      assert.deepEqual(h.settings().openWorkingSet, before, 'cancellation must preserve both saved background tabs');
+      assert.ok(h.dom.window.document.querySelector('[data-notice-id="Restore:background"]'));
+    }
+  });
+}
