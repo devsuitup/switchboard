@@ -4,6 +4,8 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+## v0.1.1-beta.2 — 2026-12-27
+
 ### Fixed
 - A failed or done background job that the daemon no longer lists now leaves your open sessions at startup, even with scheduled tasks left, so its restore notice does not return at every launch; one notice reports it, with **Resume in background** when available. (#1466)
 - Background recovery uses the conversation shown and the latest job state, reports uncertainty once, keeps startup notices actionable with accurate guidance, and opens the selected part after a failed Respawn, removing the abandoned tab and notice. A timed-out Respawn blocks duplicate retries while its worker may still appear; one that never started reports its error and allows an immediate retry, including Respawn again. (#1456)
