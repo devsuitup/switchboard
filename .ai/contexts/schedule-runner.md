@@ -84,6 +84,9 @@ covers:
   Setting keys have no host alias: a remote setting whose path also exists locally can seed that local directory. Other projects register on
   their first app launch. Keep the transcript-folder seed source: v0.0.85 ran schedules from every transcript folder, so dropping it would
   silently stop upgrading users’ schedules.
+- The seed runs synchronously on the main thread, so `readProjectPathFromJsonl` reads each transcript through
+  `extractCwdFromJsonl` (first 256 KiB), never whole: a large history otherwise stalls first launch (#1412). A cached folder path is verified as is;
+  otherwise each transcript’s cwd is verified in turn, so a rejected one does not end the search.
 - Accepted residual (maintainer decision 2026-10-02): a pre-upgrade planted folder with both `.git` and a schedule can enter the one-time seed
   and inherits its enclosing project’s sandbox setting. The `.git` check only excludes non-repositories; it does not establish trusted origin.
   See [session-cache.md](session-cache.md), “Transcript cwd trust”, and [sandbox.md](../../docs/sandbox.md), “Schedules”, for sandbox write

@@ -4,6 +4,13 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+## v0.1.1-beta.3 — 2026-12-27
+
+### Fixed
+- Background-move failure messages name the action to retry, including Exit on Windows. (#1023)
+- On first launch with a large history, finding the projects that have schedules no longer freezes the window for several seconds. (#1412)
+- The window freezes less during the first indexing of a large session history. (#1412)
+
 ## v0.1.1-beta.2 — 2026-12-27
 
 ### Fixed

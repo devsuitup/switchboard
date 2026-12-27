@@ -2098,9 +2098,10 @@ function markExitBackground(enrollment, sessionId, background) {
   skippedWorkingSetEntries.set(sessionId, { item: { sessionId, projectPath: entry.session.projectPath, bg: true }, index, keepAttached: true });
 }
 
-function exitBackgroundFailure(name, result) {
-  const reason = result?.code === 'busy-timeout' ? 'still working after 10 minutes. Quit again once it is idle, or stop it.'
-    : result?.code === 'needs-answer' ? 'needs an answer in its terminal. Answer it, then quit again, or stop it.'
+function exitBackgroundFailure(name, result, verb) {
+  const retry = verb === 'update' ? 'restart to update' : verb;
+  const reason = result?.code === 'busy-timeout' ? `still working after 10 minutes. ${retry[0].toUpperCase() + retry.slice(1)} again once it is idle, or stop it.`
+    : result?.code === 'needs-answer' ? `needs an answer in its terminal. Answer it, then ${retry} again, or stop it.`
       : result?.error || (['cancelled', 'declined'].includes(result?.code) ? 'Moving was cancelled.' : result?.code === 'pending' ? 'The handoff is not confirmed.' : 'The handoff backend is unavailable or returned no confirmed result.');
   return name + ': ' + reason;
 }
@@ -2112,11 +2113,11 @@ function showExitBackgroundProgress(batch) {
   const lines = [];
   const logLines = [];
   for (const row of batch.entries.values()) {
-    if (row.result && !row.result.ok) lines.push(exitBackgroundFailure(row.name, row.result));
+    if (row.result && !row.result.ok) lines.push(exitBackgroundFailure(row.name, row.result, verb));
     else if (row.phase === 'waiting') lines.push(row.name + ' waits for its turn to end');
     else if (row.phase === 'confirming') lines.push(row.name + ' asks you to confirm in its terminal');
     const id = row.id.slice(0, 8);
-    if (row.result && !row.result.ok) logLines.push(exitBackgroundFailure(id, row.result));
+    if (row.result && !row.result.ok) logLines.push(exitBackgroundFailure(id, row.result, verb));
     else if (row.phase === 'waiting') logLines.push(id + ' waits for its turn to end');
     else if (row.phase === 'confirming') logLines.push(id + ' asks you to confirm in its terminal');
   }
@@ -2203,7 +2204,7 @@ async function recoverExitBackground(batch) {
     row.entry.backgroundAttach = attachBackgroundContinuation(row.entry, row.result);
     return row.entry.backgroundAttach;
   }));
-  const lines = name => [...failures.map(row => exitBackgroundFailure(name(row), row.result)),
+  const lines = name => [...failures.map(row => exitBackgroundFailure(name(row), row.result, verb.toLowerCase())),
     ...(confirmed.length ? ['Moved: ' + confirmed.map(name).join(', ')] : [])].join('\n');
   const verb = batch.detail.action === 'update' ? 'Update' : batch.detail.action === 'close' ? 'Close' : window.api.platform === 'win32' ? 'Exit' : 'Quit';
   const message = batch.saveError

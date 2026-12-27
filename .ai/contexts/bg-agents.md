@@ -1109,8 +1109,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   once per confirmed entry and always releases hold, including save rejection. Progress/confirmation/cancel share
   persistent exit-background notice; external exits suppress late attaches. See
   window-frame.md#exit-handoff-backend-546-h1.
-- Exit-batch failure rows use exitBackgroundFailure; a declined/cancelled row without a specific error reads
-  "Moving was cancelled."
+- Exit-batch failure rows use exitBackgroundFailure; its callers pass the lower-case action verb for both
+  visible text and logs. Busy-timeout and needs-answer retries say Exit on Windows, Quit on macOS/Linux,
+  close for a window close, and restart to update for an update, matching the exit dialog wording.
+  A declined/cancelled row without a specific error reads "Moving was cancelled."
 
 ## Running the CLI
 
@@ -1207,6 +1209,11 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
 ## Tests
 
 Pointers for changes in this area; these are not a request to run live tests. Keep source-extraction harness dependencies and launch anchors intact.
+
+`test/bg-agents-restore.test.js` pins `unlistedFixture` uptime to 3600 seconds by default. A roster dated
+60 seconds ago otherwise predates boot on a freshly started CI host and incorrectly sends F4 down the respawn path.
+The fixture accepts an `uptime` override; the regression checks the same roster with 30 seconds (`dead`) and
+3600 seconds (`unknown`) through the real `conversationCheck`, and F4 asserts that no verb was called.
 
 - `e2e/dispatch-dialog.spec.js`
 - `test/agents-view-pure.test.js`
