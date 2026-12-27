@@ -561,6 +561,8 @@ Tests: `test/workflow-subagents-875.test.js`, `test/workflow-followup-886.test.j
 
 ## Watchers during the cold scan
 
+`publishScannedFolder` yields every 50 source or row checks, including post-ACK name preparation, and queues complete publications per folder across scan workers. Configuration/title and inventory checks still precede writer admission, the writer rechecks its witnesses, and names and continuation completion still follow the body ACK.
+
 - `refreshFolder` computes on main inside the writer facade and fully reads an uncached Claude transcript. Never
   let cold-scan watcher refreshes repeatedly full-read live uncached histories on main: blocking main also
   blocks IPC/preload initialization and timers.
