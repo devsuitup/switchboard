@@ -144,6 +144,36 @@ test('schedules: the seed finds a cwd past the first 4000 characters of a transc
   assert.deepEqual(initialScheduleProjects(() => []), [app]);
 });
 
+function lateThenFirstLine(folderName, lateCwd, cwd) {
+  const folder = path.join(PROJECTS, folderName);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'a.jsonl'),
+    JSON.stringify({ type: 'summary', text: 'x'.repeat(10000) }) + '\n'
+    + JSON.stringify({ type: 'user', cwd: lateCwd }) + '\n');
+  fs.writeFileSync(path.join(folder, 'b.jsonl'), JSON.stringify({ type: 'user', cwd }) + '\n');
+}
+
+test('schedules: a rejected cwd in an earlier transcript does not hide the project of a later one', () => {
+  reset();
+  const app = path.join(ROOT, 'work', 'app');
+  withSchedule(app);
+  fs.mkdirSync(path.join(app, '.git'));
+  lateThenFirstLine(encodeProjectPath(app), path.join(ROOT, 'work', 'elsewhere'), app);
+  assert.deepEqual(initialScheduleProjects(() => []), [app]);
+});
+
+test('schedules: a parent repository cwd in an earlier transcript does not hide a worktree', () => {
+  reset();
+  const repo = path.join(ROOT, 'work', 'repo');
+  const worktree = path.join(repo, '.work-files', 'worktrees', 'topic');
+  withSchedule(repo);
+  withSchedule(worktree);
+  fs.mkdirSync(path.join(repo, '.git'));
+  fs.writeFileSync(path.join(worktree, '.git'), 'gitdir: /elsewhere\n');
+  lateThenFirstLine(encodeProjectPath(worktree), repo, worktree);
+  assert.deepEqual(initialScheduleProjects(() => []), [worktree]);
+});
+
 test('schedules: main.js seeds the registry from the project: settings keys and the schedule source', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(source, /writer\.scheduleRegistry\(\(\) => initialScheduleProjects\(\(\) => listSettingKeys\('project:'\)\)\)/);

@@ -207,13 +207,13 @@ function loadFolderMetaMap() {
   }
 }
 
-/** Read a project folder's first JSONL just enough to extract its cwd. */
-function readProjectPathFromJsonl(folderPath) {
+/** The first transcript cwd of a project folder that verifies against its name. */
+function readProjectPathFromJsonl(folderPath, folderName) {
   try {
     const jsonlFiles = fs.readdirSync(folderPath).filter(f => f.endsWith('.jsonl'));
     for (const jf of jsonlFiles) {
-      const cwd = extractCwdFromJsonl(path.join(folderPath, jf));
-      if (cwd) return cwd;
+      const projectPath = verifiedTranscriptCwd(extractCwdFromJsonl(path.join(folderPath, jf)), folderName);
+      if (projectPath) return projectPath;
     }
   } catch {}
   return null;
@@ -240,9 +240,10 @@ function initialScheduleProjects(listProjectSettingKeys) {
   const folderMeta = loadFolderMetaMap();
   for (const folder of fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })) {
     if (!folder.isDirectory()) continue;
-    const recorded = folderMeta.get(folder.name) || readProjectPathFromJsonl(path.join(PROJECTS_DIR, folder.name));
-    if (!recorded) continue;
-    const projectPath = verifiedTranscriptCwd(recorded, folder.name);
+    const recorded = folderMeta.get(folder.name);
+    const projectPath = recorded
+      ? verifiedTranscriptCwd(recorded, folder.name)
+      : readProjectPathFromJsonl(path.join(PROJECTS_DIR, folder.name), folder.name);
     if (!projectPath) continue;
     try {
       if (!fs.existsSync(path.join(projectPath, '.git'))) continue;
