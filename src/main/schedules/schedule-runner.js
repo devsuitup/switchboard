@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { encodeProjectPath, verifiedTranscriptCwd } = require('../../../encode-project-path');
+const { extractCwdFromJsonl } = require('../../../derive-project-path');
 const { normalizeProjectPath } = require('../shared/normalize-project-path');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
@@ -206,18 +207,13 @@ function loadFolderMetaMap() {
   }
 }
 
-/** Read a project folder's first JSONL just enough to extract its cwd. */
-function readProjectPathFromJsonl(folderPath) {
+/** The first transcript cwd of a project folder that verifies against its name. */
+function readProjectPathFromJsonl(folderPath, folderName) {
   try {
     const jsonlFiles = fs.readdirSync(folderPath).filter(f => f.endsWith('.jsonl'));
     for (const jf of jsonlFiles) {
-      const head = fs.readFileSync(path.join(folderPath, jf), 'utf8').slice(0, 4000);
-      for (const line of head.split('\n').filter(Boolean)) {
-        try {
-          const entry = JSON.parse(line);
-          if (entry.cwd) return entry.cwd;
-        } catch {}
-      }
+      const projectPath = verifiedTranscriptCwd(extractCwdFromJsonl(path.join(folderPath, jf)), folderName);
+      if (projectPath) return projectPath;
     }
   } catch {}
   return null;
@@ -244,9 +240,10 @@ function initialScheduleProjects(listProjectSettingKeys) {
   const folderMeta = loadFolderMetaMap();
   for (const folder of fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })) {
     if (!folder.isDirectory()) continue;
-    const recorded = folderMeta.get(folder.name) || readProjectPathFromJsonl(path.join(PROJECTS_DIR, folder.name));
-    if (!recorded) continue;
-    const projectPath = verifiedTranscriptCwd(recorded, folder.name);
+    const recorded = folderMeta.get(folder.name);
+    const projectPath = recorded
+      ? verifiedTranscriptCwd(recorded, folder.name)
+      : readProjectPathFromJsonl(path.join(PROJECTS_DIR, folder.name), folder.name);
     if (!projectPath) continue;
     try {
       if (!fs.existsSync(path.join(projectPath, '.git'))) continue;
