@@ -478,7 +478,8 @@ test('1277 a mismatched id is classified before a start-up state', t => {
 });
 
 const SUPERVISOR = 4000;
-function unlistedFixture(t, { job = {}, roster, ...options } = {}) {
+function unlistedFixture(t, { job = {}, roster, uptime = 3600, ...options } = {}) {
+  t.mock.method(os, 'uptime', () => uptime);
   const write = fixture(t, { alive: [SUPERVISOR], ...options });
   const home = path.dirname(write.jobsDir);
   fs.writeFileSync(path.join(home, 'daemon', 'roster.json'), roster
@@ -586,9 +587,10 @@ for (const [name, workers] of [['absent', undefined], ['null', null], ['an array
 
 for (const [name, updatedAt] of [['newer than the roster', new Date().toISOString()], ['undated', null]]) {
   test(`1466 F4 a job record ${name} keeps the entry`, async t => {
-    const { restore } = unlistedFixture(t, { job: { state: 'failed', updatedAt },
+    const { calls, restore } = unlistedFixture(t, { job: { state: 'failed', updatedAt },
       roster: rosterJson({ updatedAt: new Date(Date.now() - 60000).toISOString() }) });
     assert.equal((await restore()).action, 'refuse');
+    assert.deepEqual(calls, []);
   });
 }
 
@@ -598,4 +600,16 @@ test('1466 F5 a clicked restore does not share the automatic restore decision', 
   const clicked = restore({ interactive: true });
   assert.equal((await clicked).action, 'refuse');
   assert.equal((await automatic).action, 'retire');
+});
+
+test('1469 a minute-old roster is classified against the fixture uptime', async t => {
+  const roster = rosterJson({ updatedAt: new Date(Date.now() - 60000).toISOString() });
+  for (const [uptime, expected] of [[30, 'dead'], [3600, 'unknown']]) {
+    await t.test(`uptime ${uptime}s yields ${expected}`, async t => {
+      const { calls } = unlistedFixture(t, { uptime, job: { state: 'failed' }, roster });
+      const result = await bg.conversationCheck('aaaaaaaa', { workerLiveness: 'all' });
+      assert.equal(result.workerLiveness, expected);
+      assert.deepEqual(calls, []);
+    });
+  }
 });
