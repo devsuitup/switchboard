@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { encodeProjectPath, verifiedTranscriptCwd } = require('../../../encode-project-path');
+const { extractCwdFromJsonl } = require('../../../derive-project-path');
 const { normalizeProjectPath } = require('../shared/normalize-project-path');
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
@@ -211,13 +212,8 @@ function readProjectPathFromJsonl(folderPath) {
   try {
     const jsonlFiles = fs.readdirSync(folderPath).filter(f => f.endsWith('.jsonl'));
     for (const jf of jsonlFiles) {
-      const head = fs.readFileSync(path.join(folderPath, jf), 'utf8').slice(0, 4000);
-      for (const line of head.split('\n').filter(Boolean)) {
-        try {
-          const entry = JSON.parse(line);
-          if (entry.cwd) return entry.cwd;
-        } catch {}
-      }
+      const cwd = extractCwdFromJsonl(path.join(folderPath, jf));
+      if (cwd) return cwd;
     }
   } catch {}
   return null;

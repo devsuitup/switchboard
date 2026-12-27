@@ -112,6 +112,38 @@ test('schedules: a transcript folder with no schedule, or a schedule without a .
   assert.deepEqual(scanSchedules(undefined, registry.list()), []);
 });
 
+test('schedules: the seed reads a bounded prefix of a transcript, never the whole file', (t) => {
+  reset();
+  const app = path.join(ROOT, 'work', 'app');
+  withSchedule(app);
+  fs.mkdirSync(path.join(app, '.git'));
+  const folder = path.join(PROJECTS, encodeProjectPath(app));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'a.jsonl'), JSON.stringify({ type: 'summary' }) + '\n');
+  fs.writeFileSync(path.join(folder, 'b.jsonl'), JSON.stringify({ type: 'user', cwd: app }) + '\n'
+    + (JSON.stringify({ type: 'assistant', text: 'x'.repeat(1000) }) + '\n').repeat(2000));
+  const reads = t.mock.method(fs, 'readFileSync');
+
+  const seeded = initialScheduleProjects(() => []);
+  const wholeReads = reads.mock.calls.map(c => String(c.arguments[0])).filter(p => p.endsWith('.jsonl'));
+
+  assert.deepEqual(seeded, [app]);
+  assert.deepEqual(wholeReads, []);
+});
+
+test('schedules: the seed finds a cwd past the first 4000 characters of a transcript', () => {
+  reset();
+  const app = path.join(ROOT, 'work', 'app');
+  withSchedule(app);
+  fs.mkdirSync(path.join(app, '.git'));
+  const folder = path.join(PROJECTS, encodeProjectPath(app));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'seed.jsonl'),
+    JSON.stringify({ type: 'summary', text: 'x'.repeat(10000) }) + '\n'
+    + JSON.stringify({ type: 'user', cwd: app }) + '\n');
+  assert.deepEqual(initialScheduleProjects(() => []), [app]);
+});
+
 test('schedules: main.js seeds the registry from the project: settings keys and the schedule source', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.match(source, /writer\.scheduleRegistry\(\(\) => initialScheduleProjects\(\(\) => listSettingKeys\('project:'\)\)\)/);

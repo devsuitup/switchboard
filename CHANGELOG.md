@@ -4,6 +4,9 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
+### Fixed
+- On first launch with a large history, finding the projects that have schedules no longer freezes the window for several seconds. (#1412)
+
 ## v0.1.1-beta.2 — 2026-12-27
 
 ### Fixed
