@@ -724,7 +724,7 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     let timer;
     try {
       result = await Promise.race([(async () => {
-        const outcome = await window.api.restoreBackgroundJob(item.sessionId, attachOnly || attempts > 1 ? { attachOnly: true } : undefined);
+        const outcome = await window.api.restoreBackgroundJob(item.sessionId, attachOnly || attempts > 1 ? { attachOnly: true } : interactive ? { interactive: true } : undefined);
         if (outcome?.action === 'respawned-not-attached') respawned = true;
         if (outcome?.recovery === 'respawn') recovery = 'respawn';
         else if (!recovery && ['attach', 'respawned-not-attached'].includes(outcome?.action)) recovery = 'attach';
@@ -781,15 +781,17 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     showAppNotice({ id: 'Restore:ended', kind: 'info', mergeMembers: true,
       members: [{ id: sessionActionNoticeId('Restore-ended', session), session, logText: jobLine(reason, true), text: jobLine(reason, false),
         ...(result.resume ? { actionLabel: 'Resume in background',
-          onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) } : {}) }],
+          onAction: () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true), undefined,
+            () => clearAppNotice(sessionActionNoticeId('Restore-ended', session))) } : {}) }],
       memberOptions: members => {
         const actionable = members.length === 1 ? members.filter(value => value.onAction) : [];
-        return { actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
+        return { persistent: actionable.length === 1, actionLabel: actionable.length === 1 ? actionable[0].actionLabel : undefined,
           onAction: actionable.length === 1 ? actionable[0].onAction : undefined };
       },
       message: current => current.length === 1
         ? '1 ended background job was removed from your open sessions.\nIts conversation stays in the sidebar.'
-        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar. Resume them from the Agents view.`,
+        : `${current.length} ended background jobs were removed from your open sessions.\nTheir conversations stay in the sidebar.`
+          + (current.some(value => value.onAction) ? ' Resume them from the Agents view.' : ''),
       details: current => current.map(value => value.text).join('\n'),
       logText: current => `Ended background jobs removed from the open sessions: ${current.map(value => value.logText).join('; ')}.`,
       dismissOnAction: false });
@@ -808,21 +810,17 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
     logFailure('cancelled');
     return null;
   }
-  if (result?.action === 'retire') {
-    release();
-    clearAppNotice(id);
-    if (result.reason) reportEnded(result.reason);
-    const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
-    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active, activeFrom: startedFrom });
-    schedulePersistWorkingSet();
-    return interactive ? { retired: true } : null;
-  }
   const refusalKind = result?.action === 'refuse' && result.workerGone === true && !respawned ? 'info' : 'error';
   const recover = async respawn => {
     if (respawn) {
       try {
         const verb = await window.respawnBackgroundJob(result.jobId);
-        if (verb?.code === 'background-resume-available') { await window.offerBackgroundResume(verb, session, result.jobId); return null; }
+        if (verb?.code === 'background-resume-available') {
+          let background = null;
+          await window.offerBackgroundResume(verb, session, result.jobId, undefined,
+            interactive ? sessionId => { background = { alternativeSessionId: sessionId }; } : undefined);
+          return background;
+        }
         if (!verb?.ok) { report(verb?.error || 'Respawn returned no result', 'Respawn', () => retry(true)); return null; }
       } catch (err) { report(err.message || String(err), 'Respawn', () => retry(true)); return null; }
     }
@@ -834,8 +832,19 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
   };
   const retry = async respawn => {
     const background = await recover(respawn);
-    if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
+    if (background?.alternativeSessionId) await openSession(rowHeadSession(session, background.alternativeSessionId), undefined,
+      { continuationResolved: true, chosenPart: session.sessionId });
+    else if (background) await openSession(session, undefined, { automatic: true, fromRestore: true, allowBgAttach: true, continuationResolved: true, ...background });
   };
+  if (result?.action === 'retire') {
+    release();
+    clearAppNotice(id);
+    if (result.reason) reportEnded(result.reason);
+    const successor = result.resumedAs || window.backgroundRowEntry?.({ bgJobId: result.jobId })?.resumedAs;
+    if (successor) window.attachResumedJob?.(successor, { automatic: true, fromRestore: true, activate: !!item.active, activeFrom: startedFrom });
+    schedulePersistWorkingSet();
+    return interactive ? { retired: true } : null;
+  }
   if (!interactive && !onRefused && !attachOnly && !respawned && !unusableFirst && result?.action === 'refuse' && result.ended === true) {
     release();
     clearAppNotice(id);
@@ -858,7 +867,8 @@ async function prepareBackgroundRestore(session, item, { attachOnly = false, int
       return background;
     }
     report(result.reason, result.resume ? 'Resume in background' : undefined,
-      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true)) : undefined, refusalKind);
+      result.resume ? () => window.offerBackgroundResume(result, session, result.jobId, () => retry(true), undefined,
+        () => clearAppNotice(id)) : undefined, refusalKind);
     return null;
   }
   if (onRefused && result?.action === 'refuse' && result.missing !== true) {
@@ -3100,9 +3110,14 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
   let backgroundHeld = mayBeHeld && heldEntry(session.sessionId);
   let heldSession = session;
   let chosenOver = null;
+  let abandonedHeld = null;
   const partIds = [...new Set([session.sessionId, session.headSessionId, ...(session.mergedMemberIds || [])])].filter(Boolean);
+  if (mayBeHeld && !automatic && !triggerAction && chosenPart && chosenPart !== session.sessionId && heldEntry(chosenPart)?.item?.bg === true) {
+    abandonedHeld = rowHeadSession(session, chosenPart);
+    restoreNoticeSessions.push(abandonedHeld);
+  }
   if (mayBeHeld && !automatic && !triggerAction && backgroundHeld?.item?.bg !== true) {
-    const heldId = partIds.find(id => heldEntry(id)?.item?.bg === true);
+    const heldId = partIds.find(id => id !== chosenPart && heldEntry(id)?.item?.bg === true);
     if (heldId) {
       backgroundHeld = heldEntry(heldId);
       heldSession = rowHeadSession(session, heldId);
@@ -3363,10 +3378,10 @@ async function openSessionNow(session, customOptions, { automatic = false, fromR
   if (continuationNotice) showAppNotice(continuationNotice);
   if (result.reattached) entry.attach = !!result.attach;
   skippedWorkingSetEntries.delete(sessionId);
-  if (chosenOver) {
-    const index = skippedWorkingSetEntries.get(chosenOver.sessionId)?.index;
+  for (const dropped of [abandonedHeld, chosenOver]) if (dropped) {
+    const index = skippedWorkingSetEntries.get(dropped.sessionId)?.index;
     if (Number.isFinite(index)) restoreSavedIndex.set(sessionId, index);
-    for (const map of [skippedWorkingSetEntries, dormantWorkingSet, restoreInFlight]) map.delete(chosenOver.sessionId);
+    for (const map of [skippedWorkingSetEntries, dormantWorkingSet, restoreInFlight]) map.delete(dropped.sessionId);
   }
   if (allowBgAttach && entry.attach && !backgroundRestoreJobId) {
     skippedWorkingSetEntries.set(sessionId, {

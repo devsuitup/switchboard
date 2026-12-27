@@ -127,7 +127,7 @@ async function chooseRefusedBackground(session, heldId, refused, { choose, descr
 }
 
 async function offerBackgroundResume(result, session, jobId, onRespawn = () => respawnBackgroundJob(jobId),
-  onPart = sessionId => openSession(rowHeadSession(session, sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId })) {
+  onPart = sessionId => openSession(rowHeadSession(session, sessionId), undefined, { continuationResolved: true, chosenPart: result.resume.sessionId }), onConsumed) {
   if (!result?.resume && result?.code !== 'background-resume-available') return false;
   if (!result.resume) {
     showAppNotice({ id: 'background-resume:' + jobId, message: result.error || result.reason, sessions: [session] });
@@ -142,11 +142,12 @@ async function offerBackgroundResume(result, session, jobId, onRespawn = () => r
     return true;
   }
   let resumed;
-  try { resumed = await window.api.bgAgentVerb('resume-background', jobId); }
+  try { resumed = await window.api.bgAgentVerb('resume-background', jobId, { sessionId: result.resume.sessionId }); }
   catch (error) { resumed = { ok: false, error: error.message || String(error) }; }
   showAppNotice({ id: 'background-resume:' + jobId, sessions: [session],
     message: resumed?.ok ? "This continues from this job's transcript in a new background session. Use Attach in the Agents view."
       : resumed?.error || 'Background resume returned no result. Check the Agents view before retrying.' });
+  if (resumed?.ok || resumed?.refused && /conversation changed since Resume was offered/i.test(resumed.error || '')) onConsumed?.();
   if (resumed?.ok) {
     if (typeof refreshAgentsRoster === 'function') await refreshAgentsRoster();
   }

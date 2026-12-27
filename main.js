@@ -3210,7 +3210,7 @@ function wireSessionPty(session, sessionId, ptyProcess) {
 // Run `claude <argv>` to completion through the login shell -- see .ai/contexts/bg-agents.md ("Running the CLI")
 function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = Infinity, env }) {
   return new Promise((resolve) => {
-    if (signal?.aborted) { resolve({ code: null, stdout: '', stderr: 'claude command aborted' }); return; }
+    if (signal?.aborted) { resolve({ code: null, stdout: '', stderr: 'claude command aborted', notStarted: true }); return; }
     const globalSettings = getSetting('global') || {};
     const profile = resolveShell(globalSettings.shellProfile || SETTING_DEFAULTS.shellProfile);
     const shell = profile.path;
@@ -3221,7 +3221,7 @@ function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = I
     let verbatim = false;
     if (direct) {
       const plan = resolveWindowsClaude(claudeArgv, childEnv);
-      if (plan.error) { resolve({ code: null, stdout: '', stderr: plan.error }); return; }
+      if (plan.error) { resolve({ code: null, stdout: '', stderr: plan.error, notStarted: true }); return; }
       ({ program, args, verbatim } = plan);
     } else {
       args = shellArgs(shell, 'claude ' + quoteArgvForShell(shell, claudeArgv), profile.args || []);
@@ -3232,11 +3232,11 @@ function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = I
     let outputBytes = 0;
     let settled = false;
     let onAbort;
-    const finish = (code, err) => {
+    const finish = (code, err, notStarted = false) => {
       if (settled) return;
       settled = true;
       signal?.removeEventListener('abort', onAbort);
-      resolve({ code, stdout, stderr: err ? `${stderr}${err.message}` : stderr });
+      resolve({ code, stdout, stderr: err ? `${stderr}${err.message}` : stderr, ...(notStarted ? { notStarted: true } : {}) });
     };
     let child;
     try {
@@ -3245,7 +3245,7 @@ function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = I
         windowsVerbatimArguments: verbatim, detached: killTree && !isWindows,
       });
     } catch (err) {
-      finish(null, err);
+      finish(null, err, true);
       return;
     }
     const stopCommand = () => {
@@ -3272,7 +3272,7 @@ function runClaudeCommand(claudeArgv, { cwd, timeout, signal, maxOutputBytes = I
     };
     child.stdout.on('data', data => collect('stdout', data));
     child.stderr.on('data', data => collect('stderr', data));
-    child.on('error', (err) => { clearTimeout(timer); finish(null, err); });
+    child.on('error', (err) => { clearTimeout(timer); finish(null, err, !child.pid); });
     child.on('close', (code) => { clearTimeout(timer); finish(code); });
     child.on('exit', (code) => {
       const grace = setTimeout(() => { clearTimeout(timer); finish(code); }, 1000);

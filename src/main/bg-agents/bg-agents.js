@@ -9,7 +9,7 @@ const {
   dispatchRefusal, isHostedJob, SESSION_ID_RE, sessionIdFromLinkScanPath, sessionIdField,
 } = require('./bg-agents-roster');
 const { resolveProjectRoots, projectRootFromPattern, worktreeRootFromPattern } = require('../../../project-root');
-const { classifyWorkerLiveness, liveWorkerIdentity, workerIdentityEnded, workerTimestamp } = require('./bg-worker-liveness');
+const { classifyWorkerLiveness, liveWorkerIdentity, workerIdentityEnded, workerUnlisted, workerTimestamp } = require('./bg-worker-liveness');
 const { createContinuationReader } = require('./bg-handoff');
 const { encodeProjectPath } = require('../../../encode-project-path');
 
@@ -280,6 +280,7 @@ function invalidateTranscripts(sessionIds, { upsertOnly = false } = {}) {
 }
 
 function readJob(id, record) {
+  if (record && jobs.get(id)?.stateMtimeMs > record.stateMtimeMs) return;
   let text;
   let stateMtimeMs;
   try {
@@ -422,7 +423,7 @@ function stop() {
 }
 
 async function run(argv, opts) {
-  if (typeof runClaude !== 'function') return { code: null, stdout: '', stderr: 'claude runner not configured' };
+  if (typeof runClaude !== 'function') return { code: null, stdout: '', stderr: 'claude runner not configured', notStarted: true };
   try {
     return await runClaude(argv, opts);
   } catch (err) {
@@ -486,7 +487,8 @@ function readWorkerSample(descriptors = liveDescriptors()) {
   try {
     const raw = JSON.parse(fs.readFileSync(daemonRosterPath, 'utf8'));
     daemonRoster = { proto: raw.proto, updatedAt: raw.updatedAt, supervisorPid: raw.supervisorPid,
-      workers: Object.fromEntries(Object.entries(raw.workers || {}).map(([key, worker]) => [key, { pid: worker?.pid, procStart: worker?.procStart }])) };
+      workers: raw.workers && typeof raw.workers === 'object' && !Array.isArray(raw.workers)
+        ? Object.fromEntries(Object.entries(raw.workers).map(([key, worker]) => [key, { pid: worker?.pid, procStart: worker?.procStart }])) : null };
   } catch {}
   return { ...processEvidence, roster: daemonRoster, descriptors,
     bootTime: Date.now() - os.uptime() * 1000, sampledAt: Date.now() };
@@ -522,7 +524,9 @@ async function workerEvidence(job, allStates = false, { previousWorker, fresh = 
   if (fresh || !first.processTableFresh || !first.roster
     || !Number.isInteger(first.roster.supervisorPid) || first.roster.supervisorPid <= 0
     || typeof first.tableEntry !== 'function' || first.tableEntry(first.roster.supervisorPid)
-    || !(workerTimestamp(first.roster.updatedAt) >= workerTimestamp(job.updatedAt))) return { liveness: evidence };
+    || !(workerTimestamp(first.roster.updatedAt) >= workerTimestamp(job.updatedAt))) {
+    return { liveness: evidence, ...(workerUnlisted(job, first) && unchangedWorkerJob(job) ? { unlisted: true } : {}) };
+  }
   for (let round = 0, wait = 1000; round < 2 && wait > 0; round++) {
     await new Promise(resolve => setTimeout(resolve, wait));
     if (gen !== generation) return { liveness: 'unknown' };
@@ -553,10 +557,10 @@ async function conversationCheck(id, { workerLiveness = true, previousWorker, fr
     .filter(Boolean))];
   if (!sessionIds.length) return { known: false, reason: `job ${id} does not name its conversation` };
   const identified = { ...job, id, sessionId: job.sessionId || entry?.sessionId };
-  const { liveness: evidence, workerIdentity } = workerLiveness
+  const { liveness: evidence, workerIdentity, unlisted } = workerLiveness
     ? await workerEvidence(identified, workerLiveness === 'all', { previousWorker, fresh: freshWorker }) : {};
   if (gen !== generation) return { known: false, reason: 'background agent service changed while checking the worker' };
-  return { known: true, sessionIds, state: job.state, workerLiveness: evidence, workerIdentity,
+  return { known: true, sessionIds, state: job.state, workerLiveness: evidence, workerIdentity, ...(unlisted ? { workerUnlisted: true } : {}),
     continuationSessionIds: [...new Set([...sessionIds.filter(sid => SESSION_ID_RE.test(sid)), resumeSessionId].filter(Boolean))],
     hosted: isHostedJob(identified, liveDescriptors(), evidence) };
 }
@@ -766,17 +770,17 @@ async function backgroundResumeOffer(id, { restoreScan } = {}) {
     ? restoreScan.records.get(id) : undefined;
   readJob(id, record);
   resumePlanMemo.delete(id);
-  if (record) resumePlanMemo.set(id, { stateMtimeMs: record.stateMtimeMs,
+  if (record && jobs.get(id)?.stateMtimeMs === record.stateMtimeMs) resumePlanMemo.set(id, { stateMtimeMs: record.stateMtimeMs,
     sessionId: record.job.sessionId?.toLowerCase(), plan: backgroundResumePlan(id, record) });
   rebuild({ workerSample: sample });
   const entry = roster.find(entry => entry.id === id);
   if (entry?.resumedAs) return { resumedAs: entry.resumedAs };
   if (!resumeEligible(entry)) return {};
-  const plan = resumePlanMemo.get(id).plan;
+  const plan = resumePlanMemo.get(id)?.plan ?? backgroundResumePlan(id);
   return { code: 'background-resume-available', ...(plan.error ? { resumeError: plan.error } : { resume: entry.resume }) };
 }
 
-async function runVerb(verb, id, { confirmResumed = false } = {}) {
+async function runVerb(verb, id, { confirmResumed = false, sessionId: offeredSessionId } = {}) {
   if (!VERBS.has(verb)) return { ok: false, refused: true, error: `unknown verb: ${String(verb)}` };
   if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { ok: false, refused: true, error: 'invalid background session id' };
   const gen = generation;
@@ -809,6 +813,9 @@ async function runVerb(verb, id, { confirmResumed = false } = {}) {
     const offered = resumeOffers.get(id);
     const offer = await backgroundResumeOffer(id);
     const plan = backgroundResumePlan(id);
+    if (offeredSessionId !== undefined && !plan.error && sessionIdField(offeredSessionId) !== plan.sessionId) {
+      return { ok: false, refused: true, error: 'The job conversation changed since Resume was offered. Reopen the resume dialog.' };
+    }
     if (!offer.resume || plan.error || offered && (plan.sessionId !== offered.sessionId || plan.cwd !== offered.cwd)) {
       return { ok: false, refused: true, error: plan.error || 'The job changed or has no background resume offer. Retry Respawn.' };
     }
@@ -846,7 +853,7 @@ async function runVerb(verb, id, { confirmResumed = false } = {}) {
   await reconcile();
   if (verb === 'respawn' && !ok) {
     const offer = await backgroundResumeOffer(id);
-    return { ok: false, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
+    return { ok: false, ...(result.notStarted === true ? { notStarted: true } : {}), outcomeUncertain: result.code == null && !result.notStarted, error: error + (offer.resumeError ? '. ' + offer.resumeError : ''), ...offer };
   }
   return ok ? { ok: true } : { ok: false, error };
 }

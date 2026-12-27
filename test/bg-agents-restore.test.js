@@ -8,13 +8,13 @@ const bg = require('../src/main/bg-agents/bg-agents');
 const SID = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 
-function fixture(t) {
+function fixture(t, { descriptors = [], processTableFresh = true, alive = [] } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-restore-785-'));
   const jobsDir = path.join(home, 'jobs');
   fs.mkdirSync(jobsDir);
   fs.writeFileSync(path.join(home, SID + '.jsonl'), JSON.stringify({ type: 'user', sessionId: SID }) + '\n');
-  bg.init({ jobsDir, homeDir: home, resolveTranscriptPath: id => path.join(home, id + '.jsonl'), cliSessionState: { readAllDescriptors: () => [],
-    refreshProcessTable: async () => {}, readWorkerProcessEvidence: () => ({ processTableFresh: true, tableEntry: () => undefined }) } });
+  bg.init({ jobsDir, homeDir: home, resolveTranscriptPath: id => path.join(home, id + '.jsonl'), cliSessionState: { readAllDescriptors: () => descriptors,
+    refreshProcessTable: async () => {}, readWorkerProcessEvidence: () => ({ processTableFresh, tableEntry: pid => alive.includes(pid) ? { pid } : undefined }) } });
   fs.mkdirSync(path.join(home, 'daemon'));
   fs.writeFileSync(path.join(home, 'daemon', 'roster.json'), JSON.stringify({ proto: 1, updatedAt: '2000-01-01T00:00:00Z', workers: {} }));
   t.after(() => { bg.stop(); fs.rmSync(home, { recursive: true, force: true }); });
@@ -475,4 +475,127 @@ test('1277 a mismatched id is classified before a start-up state', t => {
   const write = fixture(t);
   write('aaaaaaaa', { state: 'starting', id: 'bbbbbbbb' });
   assert.equal(bg.findRestoreJob(SID, 'aaaaaaaa').stateFile, 'id-mismatch');
+});
+
+const SUPERVISOR = 4000;
+function unlistedFixture(t, { job = {}, roster, ...options } = {}) {
+  const write = fixture(t, { alive: [SUPERVISOR], ...options });
+  const home = path.dirname(write.jobsDir);
+  fs.writeFileSync(path.join(home, 'daemon', 'roster.json'), roster
+    ?? JSON.stringify({ proto: 1, supervisorPid: SUPERVISOR, updatedAt: new Date().toISOString(), workers: {} }));
+  write('aaaaaaaa', { name: 'nightly', cwd: home, updatedAt: '2026-11-04T06:28:00Z', ...job });
+  const handlers = new Map();
+  const calls = [];
+  t.mock.method(bg, 'runVerb', async (...args) => { calls.push(args); return { ok: true }; });
+  require('../src/main/bg-agents/bg-agents-ipc').init({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, bgAgents: bg,
+    getMainWindow: () => null, log: { warn() {} }, activeSessions: new Map(),
+    getSetting: () => ({ openWorkingSet: [{ sessionId: SID, bg: true, attachJobId: 'aaaaaaaa' }] }),
+    sessionHasPty: () => false, ptyPids: () => [],
+    cliSessionState: { readAllDescriptors: () => options.descriptors || [], onDescriptorsChanged: () => () => {},
+      liveElsewhereChecked: options.liveElsewhereChecked || (async () => ({ known: true, live: null })) },
+  });
+  return { write, calls, restore: args => handlers.get('restore-background-job')({}, SID, args) };
+}
+
+const CRON = { inFlight: { tasks: 1, kinds: ['session_cron'], queued: 1 } };
+
+for (const [name, job] of [['failed', { state: 'failed' }], ['done with cron tasks in flight', { state: 'done', ...CRON }]]) {
+  test(`1466 ${name} job absent from a live daemon roster is retired with a resume offer, without respawn`, async t => {
+    const { calls, restore } = unlistedFixture(t, { job });
+    const result = await restore();
+    assert.equal(result.action, 'retire');
+    assert.equal(result.jobId, 'aaaaaaaa');
+    assert.match(result.reason, new RegExp(`${job.state}.*no longer listed`));
+    assert.ok(result.resume, 'the ended notice offers Resume in background');
+    assert.deepEqual(calls, []);
+  });
+}
+
+for (const [name, setup] of [
+  ['working job', { job: { state: 'working' } }],
+  ['unreadable roster', { job: { state: 'done', ...CRON }, roster: '{' }],
+  ['unsupported roster', { job: { state: 'failed' }, roster: JSON.stringify({ proto: 2, supervisorPid: SUPERVISOR, updatedAt: new Date().toISOString(), workers: {} }) }],
+  ['stale process table', { job: { state: 'failed' }, processTableFresh: false }],
+  ['listed worker', { job: { state: 'failed' }, roster: JSON.stringify({ proto: 1, supervisorPid: SUPERVISOR, updatedAt: new Date().toISOString(), workers: { aaaaaaaa: {} } }) }],
+  ['live session descriptor', { job: { state: 'failed' }, descriptors: [{ kind: 'interactive', sessionId: SID, pid: 7 }] }],
+]) {
+  test(`1466 ${name} stays held`, async t => {
+    const { calls, restore } = unlistedFixture(t, setup);
+    assert.equal((await restore()).action, 'refuse');
+    assert.deepEqual(calls, []);
+  });
+}
+
+for (const options of [{ attachOnly: true }, { interactive: true }]) {
+  test(`1466 ${Object.keys(options)[0]} request keeps an unlisted failed job`, async t => {
+    const { restore } = unlistedFixture(t, { job: { state: 'failed' } });
+    assert.equal((await restore(options)).action, 'refuse');
+  });
+}
+
+test('1466 a newer job with the same name and another conversation does not retire a held job', async t => {
+  const { write, restore } = unlistedFixture(t, { job: { state: 'working' } });
+  write('bbbbbbbb', { name: 'nightly', sessionId: OTHER, updatedAt: '2026-11-10T06:28:00Z' });
+  assert.equal((await restore()).action, 'refuse');
+});
+
+const rosterJson = fields => JSON.stringify({ proto: 1, supervisorPid: SUPERVISOR, updatedAt: new Date().toISOString(), workers: {}, ...fields });
+
+for (const [name, revive] of [
+  ['a live descriptor', ({ write, descriptors }) => {
+    descriptors.push({ kind: 'bg', jobId: 'aaaaaaaa', sessionId: SID, pid: 7 });
+    write('aaaaaaaa', { state: 'working' });
+  }],
+  ['a listed worker', ({ write }) => fs.writeFileSync(path.join(path.dirname(write.jobsDir), 'daemon', 'roster.json'),
+    rosterJson({ workers: { aaaaaaaa: {} } }))],
+]) {
+  test(`1466 F1 ${name} appearing during the offer refresh keeps the entry`, async t => {
+    const descriptors = [];
+    const { write, calls, restore } = unlistedFixture(t, { job: { state: 'failed' }, descriptors });
+    let offers = 0;
+    t.mock.method(bg, 'backgroundResumeOffer', async () => { offers++; revive({ write, descriptors }); return {}; });
+    assert.equal((await restore()).action, 'refuse');
+    assert.equal(offers, 1);
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('1466 F2 a descriptor that cannot be read keeps the entry', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-desc-1466-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '7.json');
+  fs.writeFileSync(file, JSON.stringify({ pid: 7, sessionId: SID, kind: 'interactive' }));
+  const cli = require('../cli-session-state');
+  cli.init({ dir, isProcessAlive: () => true, readProcessTable: async () => new Map() });
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function(target, ...args) {
+    if (target === file) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return read.call(this, target, ...args);
+  });
+  const { restore } = unlistedFixture(t, { job: { state: 'failed' }, liveElsewhereChecked: cli.liveElsewhereChecked });
+  assert.equal((await restore()).action, 'refuse');
+});
+
+for (const [name, workers] of [['absent', undefined], ['null', null], ['an array', []], ['a string', 'x']]) {
+  test(`1466 F3 a roster whose worker map is ${name} keeps the entry`, async t => {
+    const { restore } = unlistedFixture(t, { job: { state: 'failed' }, roster: rosterJson({ workers }) });
+    assert.equal((await restore()).action, 'refuse');
+  });
+}
+
+for (const [name, updatedAt] of [['newer than the roster', new Date().toISOString()], ['undated', null]]) {
+  test(`1466 F4 a job record ${name} keeps the entry`, async t => {
+    const { restore } = unlistedFixture(t, { job: { state: 'failed', updatedAt },
+      roster: rosterJson({ updatedAt: new Date(Date.now() - 60000).toISOString() }) });
+    assert.equal((await restore()).action, 'refuse');
+  });
+}
+
+test('1466 F5 a clicked restore does not share the automatic restore decision', async t => {
+  const { restore } = unlistedFixture(t, { job: { state: 'failed' } });
+  const automatic = restore();
+  const clicked = restore({ interactive: true });
+  assert.equal((await clicked).action, 'refuse');
+  assert.equal((await automatic).action, 'retire');
 });
