@@ -466,14 +466,14 @@ for (const error of ['Claude cancelled it: tool still running', 'Send or clear t
     assert.deepEqual(h.destroyed, []);
     assert.deepEqual(h.spawned, []);
     const { exitBackgroundFailure } = loadAppFunctions(h.ctx, { functions: ['exitBackgroundFailure'] });
-    assert.equal(exitBackgroundFailure('Session', { code: 'cancelled', error }), 'Session: ' + error);
+    assert.equal(exitBackgroundFailure('Session', { code: 'cancelled', error }, 'quit'), 'Session: ' + error);
   });
 }
 
 test('#1295 N1 exit failure describes declined like user Cancel', t => {
   const h = handoff(t);
   const { exitBackgroundFailure } = loadAppFunctions(h.ctx, { functions: ['exitBackgroundFailure'] });
-  assert.equal(exitBackgroundFailure('Session', { code: 'declined' }), 'Session: Moving was cancelled.');
+  assert.equal(exitBackgroundFailure('Session', { code: 'declined' }, 'quit'), 'Session: Moving was cancelled.');
 });
 
 for (const answer of [false, true]) {

@@ -1109,8 +1109,10 @@ Current behavior and invariants. UNVERIFIABLE marks an external CLI assumption r
   once per confirmed entry and always releases hold, including save rejection. Progress/confirmation/cancel share
   persistent exit-background notice; external exits suppress late attaches. See
   window-frame.md#exit-handoff-backend-546-h1.
-- Exit-batch failure rows use exitBackgroundFailure; a declined/cancelled row without a specific error reads
-  "Moving was cancelled."
+- Exit-batch failure rows use exitBackgroundFailure; its callers pass the lower-case action verb for both
+  visible text and logs. Busy-timeout and needs-answer retries say Exit on Windows, Quit on macOS/Linux,
+  close for a window close, and restart to update for an update, matching the exit dialog wording.
+  A declined/cancelled row without a specific error reads "Moving was cancelled."
 
 ## Running the CLI
 
