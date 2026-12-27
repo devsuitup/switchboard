@@ -1634,9 +1634,25 @@ function stripBridgeEvidence(rows) {
   }
 }
 
-async function publishScannedFolder(msg, logRejectedReads = false) {
+const SCANNED_FOLDER_YIELD_INTERVAL = 50;
+const folderPublications = new Map();
+
+function publishScannedFolder(msg, logRejectedReads = false) {
+  const folder = msg.result?.folder || msg.folder || msg.unverifiedLocalFolder;
+  const publication = (folderPublications.get(folder) || Promise.resolve()).catch(() => {})
+    .then(() => publishScannedFolderNow(msg, logRejectedReads));
+  folderPublications.set(folder, publication);
+  const clear = () => {
+    if (folderPublications.get(folder) === publication) folderPublications.delete(folder);
+  };
+  publication.then(clear, clear);
+  return publication;
+}
+
+async function publishScannedFolderNow(msg, logRejectedReads = false) {
   const result = msg.result;
   const started = performance.now();
+  let processed = 0;
   let ok = false;
   let logReads = false;
   try {
@@ -1649,12 +1665,14 @@ async function publishScannedFolder(msg, logRejectedReads = false) {
       }
       const raced = [];
       for (const [relativePath, stamp] of result.checks) {
+        if (++processed % SCANNED_FOLDER_YIELD_INTERVAL === 0) await new Promise(resolve => setImmediate(resolve));
         const file = startupSourcePath(PROJECTS_DIR, result.folder, relativePath);
         if (!file || (stamp === null ? observation(file) !== null : !matchesFullRead(file, stamp, result.runtime || 'claude', relativePath, result.titleSnapshot))) {
           raced.push(relativePath);
         }
       }
       for (const row of result.sessions) {
+        if (++processed % SCANNED_FOLDER_YIELD_INTERVAL === 0) await new Promise(resolve => setImmediate(resolve));
         const current = getCachedSession(row.sessionId);
         const previous = result.inventory.rows.find(entry => entry.sessionId === row.sessionId);
         const relativePath = sourceRelativePath(row);
@@ -1663,20 +1681,31 @@ async function publishScannedFolder(msg, logRejectedReads = false) {
       const checks = new Map(result.checks);
       deferStartupSources(result, raced);
       const diagnostics = new Map(result.readErrors || []);
-      for (const relativePath of result.deferred || []) if (!diagnostics.has(relativePath)) {
+      for (const relativePath of result.deferred || []) {
+        if (++processed % SCANNED_FOLDER_YIELD_INTERVAL === 0) await new Promise(resolve => setImmediate(resolve));
+        if (diagnostics.has(relativePath)) continue;
         const file = startupSourcePath(PROJECTS_DIR, result.folder, relativePath);
         diagnostics.set(relativePath, { size: JSON.parse(checks.get(relativePath) || 'null')?.size || (file && observation(file)?.size) || '0',
           error: raced.includes(relativePath) ? 'raced-before-publication' : 'bridge-sibling' });
       }
       result.readErrors = [...diagnostics];
-      if (result.deferredIds?.length) result.sessions = result.sessions.filter(row => {
-        if (!result.deferredIds.includes(row.sessionId)) return true;
-        const current = getCachedSession(row.sessionId);
-        const previous = result.inventory.rows.find(entry => entry.sessionId === row.sessionId);
-        return !current || JSON.stringify(current) === JSON.stringify(previous);
-      });
+      if (result.deferredIds?.length) {
+        const retained = [];
+        for (const row of result.sessions) {
+          if (++processed % SCANNED_FOLDER_YIELD_INTERVAL === 0) await new Promise(resolve => setImmediate(resolve));
+          if (result.deferredIds.includes(row.sessionId)) {
+            const current = getCachedSession(row.sessionId);
+            const previous = result.inventory.rows.find(entry => entry.sessionId === row.sessionId);
+            if (current && JSON.stringify(current) !== JSON.stringify(previous)) continue;
+          }
+          retained.push(row);
+        }
+        result.sessions = retained;
+      }
       applyContinuationRefresh(result.folder, { deferred: new Set((result.deferred || []).map(file => file.split('/').join(path.sep))), accounted: new Set() });
-      if (result.fullIndexConfig !== startupConfig() || !startupInventoryMatches(cacheBackend, result)) {
+      if (result.fullIndexConfig !== startupConfig()
+        || (result.runtime === 'codex' && !harnessForFolder(result.folder).matchesTitleSnapshot(result.titleSnapshot))
+        || !startupInventoryMatches(cacheBackend, result)) {
         throw Object.assign(new Error('Startup inventory changed before publication'), { code: 'WRITER_STALE' });
       }
     }
@@ -1687,6 +1716,7 @@ async function publishScannedFolder(msg, logRejectedReads = false) {
     if (result?.startup && (result.fullIndexOutcome !== false || result.fullIndexDeferred)) {
       const names = [];
       for (const row of getCachedByFolder(result.folder)) {
+        if (++processed % SCANNED_FOLDER_YIELD_INTERVAL === 0) await new Promise(resolve => setImmediate(resolve));
         if (result.deferredIds?.includes(row.sessionId)) continue;
         const relativePath = sourceRelativePath(row);
         if (!relativePath) continue;
