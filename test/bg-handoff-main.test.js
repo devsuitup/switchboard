@@ -727,7 +727,7 @@ for (const failure of ['CLI cancellation', 'Keep refusal', 'Stop refusal', 'Stop
     assert.equal(result.ok, false);
     assert.notEqual(result.code, 'declined');
     assert.equal(failures[0][2].message, result.error);
-    assert.equal(app.exitBackgroundFailure('Session', result), 'Session: ' + result.error);
+    assert.equal(app.exitBackgroundFailure('Session', result, 'quit'), 'Session: ' + result.error);
     assert.deepEqual(h.stops, []);
     assert.deepEqual(h.writes, failure === 'CLI cancellation' ? ['/bg', '\r'] : []);
   });

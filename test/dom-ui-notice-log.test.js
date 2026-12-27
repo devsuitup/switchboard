@@ -691,3 +691,35 @@ for (const [platform, action, verb] of [['win32', 'quit', 'Exit'], ['linux', 'qu
   assert.equal(lines.at(-1).text, 'Switchboard stayed open.\n' + instruction + '\nSessions: abcdef12\n' + detail.replaceAll('PRIVATE RECOVERY LABEL', 'abcdef12'));
   assert.doesNotMatch(JSON.stringify(lines), /PRIVATE RECOVERY LABEL/);
 });
+
+for (const [platform, action, verb] of [
+  ['win32', 'quit', 'exit'], ['darwin', 'quit', 'quit'], ['linux', 'quit', 'quit'],
+  ['linux', 'update', 'restart to update'], ['darwin', 'close', 'close'],
+]) {
+  for (const [code, reason] of [
+    ['busy-timeout', 'still working after 10 minutes. ' + verb[0].toUpperCase() + verb.slice(1) + ' again once it is idle, or stop it.'],
+    ['needs-answer', 'needs an answer in its terminal. Answer it, then ' + verb + ' again, or stop it.'],
+  ]) {
+    for (const phase of ['progress', 'recovery']) test('1023 background failure retries ' + action + ' on ' + platform + ': ' + code + ' ' + phase, async t => {
+      const { window, document, context } = setup(t);
+      const logs = connectSink(t, window);
+      window.api.platform = platform;
+      window.releaseExitState = () => {};
+      loadAppFunctions(context, {
+        functions: ['showExitBackgroundProgress', 'recoverExitBackground', 'exitBackgroundFailure'],
+        declarations: ['exitHandoffs', 'exitBackgroundAttempts'],
+      });
+      const row = { id: 'abcdef12-session', name: 'PRIVATE RETRY LABEL', result: { ok: false, code } };
+      const batch = { detail: { attempt: 7, action }, entries: new Map([[row.id, row]]) };
+      if (phase === 'progress') window.showExitBackgroundProgress(batch);
+      else await window.recoverExitBackground(batch);
+      const notice = document.querySelector('[data-notice-id="' + (phase === 'progress' ? 'exit-background' : 'exit-background-failure') + '"]');
+      const visible = notice.querySelector(phase === 'progress' ? '.app-notice-body' : '.app-notice-details').textContent;
+      assert.deepEqual({
+        visible: visible.slice(visible.indexOf(row.name)),
+        log: logs.at(-1).text.split('\n').at(-1),
+      }, { visible: row.name + ': ' + reason, log: 'abcdef12: ' + reason });
+      assert.doesNotMatch(JSON.stringify(logs), /PRIVATE RETRY LABEL/);
+    });
+  }
+}
