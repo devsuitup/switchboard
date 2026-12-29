@@ -4,22 +4,14 @@ What changes for you in each release of Switchboard. How to write an entry: [doc
 
 ## Unreleased
 
-## v0.1.1-beta.3 — 2026-12-27
+## v0.1.1 — 2026-12-29
 
 ### Fixed
 - Background-move failure messages name the action to retry, including Exit on Windows. (#1023)
 - On first launch with a large history, finding the projects that have schedules no longer freezes the window for several seconds. (#1412)
 - The window freezes less during the first indexing of a large session history. (#1412)
-
-## v0.1.1-beta.2 — 2026-12-27
-
-### Fixed
 - A failed or done background job that the daemon no longer lists now leaves your open sessions at startup, even with scheduled tasks left, so its restore notice does not return at every launch; one notice reports it, with **Resume in background** when available. (#1466)
 - Background recovery uses the conversation shown and the latest job state, reports uncertainty once, keeps startup notices actionable with accurate guidance, and opens the selected part after a failed Respawn, removing the abandoned tab and notice. A timed-out Respawn blocks duplicate retries while its worker may still appear; one that never started reports its error and allows an immediate retry, including Respawn again. (#1456)
-
-## v0.1.1-beta.1 — 2026-12-26
-
-### Fixed
 - A background session resumed with `claude --bg --resume`, outside Switchboard or from Resume in background, takes its pin, name and archive state to the new session once, without overriding what you set on the new session; the old row shows **Resumed as** with an **Attach** button that reaches the new job before its first prompt, and startup attaches the new job in place of the old one when its worker is running, without taking focus from a tab you selected meanwhile. (#1460)
 - Lost background jobs marked Done now offer Resume in background from their transcript in Agents, the sidebar and refused startup restore, except when completed work lets startup silently remove the saved tab; choosing Respawn or another part from a clicked row opens its tab. Stopped jobs with dead workers leave the open sessions with one informational notice: a single actionable job gets a Resume button with Resume and Respawn choices that remain available after cancellation, while two or more jobs say "Resume them from the Agents view" without a button. (#1459)
 - Failed or stopped background jobs with no live carrier offer Resume in background from Agents, the sidebar and refused startup restore, regardless of Respawn's error text. This continues from the job's transcript in a new background session, retaining its base name, permission mode and model. The old row records the new job and warns before another Respawn; startup removes its obsolete open entry so the old restore error does not return. (#1454)
